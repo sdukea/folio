@@ -100,6 +100,8 @@ for d in ready:
     if d["resource"]["minutes"] > tm["learn_min"]:
         warnings.append(f"{d['id']}: resource ({d['resource']['minutes']} min) is longer than the learning slot")
     if d["kind"] == "build":
+        if tm["build_min"] > 40:
+            errors.append(f"{d['id']}: build_min {tm['build_min']} > 40 on a build day")
         task_min = sum(x["minutes"] for x in d["implementation"]["tasks"])
         if task_min > tm["build_min"]:
             errors.append(f"{d['id']}: build tasks add up to {task_min} min > build_min {tm['build_min']}")

@@ -20,7 +20,7 @@
       "required": ["learn_min", "build_min"],
       "properties": {
         "learn_min": { "type": "integer", "minimum": 5, "maximum": 30 },
-        "build_min": { "type": "integer", "minimum": 0, "maximum": 45 }
+        "build_min": { "type": "integer", "minimum": 0, "maximum": 50, "description": "Build days: <= 40 (enforced by validate.py). Integration days: merge + teach-back + review, up to 50." }
       },
       "additionalProperties": false
     },
