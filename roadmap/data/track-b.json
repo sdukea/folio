@@ -1,0 +1,1059 @@
+{
+  "track": "B",
+  "name": "Engine: scheduler & memory",
+  "summary": "Build the request lifecycle, the engine step loop, static then continuous batching, the block allocator, the memory budget with admission and preemption, and scheduling policies.",
+  "owns": [
+    "folio/engine/",
+    "folio/interfaces.py (shared)"
+  ],
+  "weeks": [
+    {
+      "week": 1,
+      "theme": "Shared foundations",
+      "milestone": "HF baseline runs on every laptop; `interfaces.py` merged; CI green"
+    },
+    {
+      "week": 2,
+      "theme": "Parallel start on fakes",
+      "milestone": "A: embed/RMSNorm/RoPE/attention match HF modules · B: fake engine serves many requests (FIFO) · C: curl + OpenAI SDK stream from FakeEngine"
+    },
+    {
+      "week": 3,
+      "theme": "Full model · static batching · real streaming",
+      "milestone": "A: full-model logits match HF · B: static batching passes · C: real model streams through the API"
+    },
+    {
+      "week": 4,
+      "theme": "KV cache · continuous batching · metrics",
+      "milestone": "A: greedy token-identical to HF; cache speedup measured · B: continuous batching on the fake model · C: naive + KV-cache baselines"
+    },
+    {
+      "week": 5,
+      "theme": "Packed batching + first integration",
+      "milestone": "Real continuous batching end to end; progression chart up to continuous"
+    },
+    {
+      "week": 6,
+      "theme": "Paged memory",
+      "milestone": "A: paged = contiguous · B: allocator fully tested · C: reproducible benchmark protocol"
+    },
+    {
+      "week": 7,
+      "theme": "Memory budget",
+      "milestone": "Paged engine passes the token-match test; stays under the cap in a BurstGPT burst; memory chart (paged vs contiguous)"
+    },
+    {
+      "week": 8,
+      "theme": "INT8 + robustness",
+      "milestone": "**All Must done**: INT8 KV; WikiText-2 FP16 vs INT8 perplexity; memory-cap FP16 vs INT8; latency chart"
+    },
+    {
+      "week": 9,
+      "theme": "Consolidation",
+      "milestone": "Every developer has read and quizzed the other two tracks; property tests; design.md draft; full Colab run"
+    },
+    {
+      "week": 10,
+      "theme": "Should I",
+      "milestone": "Quality table; scheduling-policy chart; energy numbers"
+    },
+    {
+      "week": 11,
+      "theme": "Should II: experiments",
+      "milestone": "**All Should done**: experiment grid runs end to end; research results"
+    },
+    {
+      "week": 12,
+      "theme": "Stretch / buffer",
+      "milestone": "Whatever Stretch items fit (INT4, adaptive precision, chunked prefill, prefix caching, LMSYS, Azure)"
+    },
+    {
+      "week": 13,
+      "theme": "Finish",
+      "milestone": "Final charts, README, design.md, demo script, blog outline, Q&A rehearsal"
+    }
+  ],
+  "days": [
+    {
+      "id": "B-W1-D1",
+      "track": "B",
+      "week": 1,
+      "day": 1,
+      "title": "Tokens & tokenization · build: env + tokenizer exploration",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "B-W1-D2",
+      "track": "B",
+      "week": 1,
+      "day": 2,
+      "title": "Embeddings, unembedding, logits, softmax with temperature · build: `SamplingParams`, `SequenceStatus` drafts",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "B-W1-D3",
+      "track": "B",
+      "week": 1,
+      "day": 3,
+      "title": "Self-attention: Q/K/V, attention pattern, masking · build: `Sequence` dataclass + state-machine diagram",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "B-W1-D4",
+      "track": "B",
+      "week": 1,
+      "day": 4,
+      "title": "Multi-head → grouped-query attention; the decoder block · build: `SchedulerOutput`, `ModelRunner`/`Engine` protocols in `interfaces.py`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "B-W1-D5",
+      "track": "B",
+      "week": 1,
+      "day": 5,
+      "title": "Autoregressive generation, prefill vs decode, the KV cache idea · build: run baseline; stub `FakeModelRunner` signature",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "B-W1-D6",
+      "track": "B",
+      "week": 1,
+      "day": 6,
+      "title": "Integration: merge interfaces.py, CI green, everyone runs the baseline, tag v0.1",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "B-W2-D1",
+      "track": "B",
+      "week": 2,
+      "day": 1,
+      "title": "Request lifecycle: Sequence methods and legal state transitions",
+      "tier": "Must",
+      "kind": "build",
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "Every request Folio serves becomes a [[sequence]] object that the scheduler moves between queues thousands of times. If a sequence can silently jump from FINISHED back to RUNNING, or its token counts drift, every later feature (batching, block allocation, preemption) inherits the bug. Today you make the `Sequence` you drafted in Week 1 enforce its own [[state-machine|state machine]]. This is the foundation of the Week 2 milestone: the fake engine serves many requests correctly.",
+      "explainer": "**Intuition.** Think of a busy restaurant. A party joins the *waiting* list, gets *seated*, and eats. If a huge booking arrives, the manager may ask them to give up the table and wait again (*preempted*). Eventually they *leave*: finished eating, ran out of time, or walked out. The rules are obvious to a person (nobody leaves before arriving, nobody returns after paying), but code needs them written down.\n\n**Mechanics.** A `Sequence` holds one request's state:\n\n- `prompt_token_ids` and `output_token_ids` (both lists of ints). nano-vllm keeps a single list with a boundary index; we keep two lists because it makes [[preemption]] by recompute simpler: on resume we re-run prefill over prompt + output so far.\n- `status`: a `SequenceStatus`. Ours has more states than nano-vllm's three: `WAITING`, `RUNNING`, `PREEMPTED`, `FINISHED_STOPPED` (hit EOS or a stop string), `FINISHED_LENGTH` (hit `max_tokens`) and `FINISHED_ABORTED` (the client disconnected). The separate finish reasons map directly onto OpenAI's `finish_reason` field, which Track C needs.\n- `block_table`: empty for now; Week 6 fills it.\n\n**The rule table.** A transition is legal only if it appears in `ALLOWED_TRANSITIONS`:\n\n```\nWAITING   → RUNNING | FINISHED_ABORTED\nRUNNING   → PREEMPTED | FINISHED_STOPPED | FINISHED_LENGTH | FINISHED_ABORTED\nPREEMPTED → RUNNING | FINISHED_ABORTED\nFINISHED_* → (nothing: terminal)\n```\n\n`set_status(new)` raises `InvalidTransition` for anything else. That one check turns a whole class of silent scheduler bugs into loud test failures.\n\n**Numbers to keep in mind.** `num_tokens = len(prompt) + len(output)`. That count drives everything memory-related later: at 12,288 bytes of KV cache per token (Qwen2.5-0.5B, FP16), a 1,000-token sequence holds 12 MB of [[kv-cache|KV cache]]. That's why the scheduler watches these counts so closely.\n\n**In Folio.** `Sequence` lives in `folio/interfaces.py` because all three tracks share it. Track C's server reads `status` to fill `finish_reason`, and Track A's runner reads the token ids.",
+      "eighty_twenty": {
+        "focus": [
+          "A sequence is the request's whole state: tokens, status, timing, and later its block table.",
+          "Legal transitions live in one table, and `set_status` enforces it.",
+          "Finished states are terminal; PREEMPTED goes back to RUNNING via re-prefill."
+        ],
+        "skip": [
+          "Block tables and `num_blocks`. That's Week 6.",
+          "Pickling (`__getstate__`) in nano-vllm. It's for multi-process tensor parallelism, which Folio doesn't use.",
+          "Prefix caching fields (`num_cached_tokens`). Week 12, Stretch."
+        ]
+      },
+      "resource": {
+        "title": "nano-vllm: nanovllm/engine/sequence.py",
+        "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
+        "type": "code",
+        "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/sequence.py#L1-L71",
+        "locator": "Lines 1–71 at commit bb823b3: `SequenceStatus` (line 8), `Sequence.__init__` and its properties (line 14 on), `append_token` (line 67). Stop before `__getstate__` (line 72).",
+        "minutes": 12,
+        "focus": [
+          "How one `token_ids` list plus `num_prompt_tokens` gives both the prompt and the completion (the `prompt_token_ids` / `completion_token_ids` properties).",
+          "Which fields change on every decode step (`append_token`) and which are fixed at creation.",
+          "That the status enum has only 3 states. Write down one thing Folio needs that it can't express (e.g. *why* a request finished).",
+          "`num_blocks` uses ceiling division. You'll reuse this in Week 6 with block_size 16 (nano-vllm uses 256)."
+        ],
+        "skip": [
+          "`__getstate__` / `__setstate__` (lines 72 to the end).",
+          "`num_cached_tokens` and `num_scheduled_tokens`."
+        ],
+        "verified": {
+          "date": "2026-11-26",
+          "how": "Read the file at commit bb823b3e (83 lines) and checked the line numbers with grep."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/interfaces.py",
+            "action": "edit",
+            "note": "add methods to Sequence + ALLOWED_TRANSITIONS"
+          },
+          {
+            "path": "tests/engine/test_sequence.py",
+            "action": "create"
+          },
+          {
+            "path": "notes/b/W2D1.md",
+            "action": "create",
+            "note": "Feynman note"
+          }
+        ],
+        "signatures": "class InvalidTransition(Exception):\n    \"\"\"Raised when a Sequence is moved to a status the state machine forbids.\"\"\"\n\nALLOWED_TRANSITIONS: dict[SequenceStatus, frozenset[SequenceStatus]]\n\n@dataclass\nclass Sequence:\n    @property\n    def num_prompt_tokens(self) -> int: ...\n    @property\n    def num_output_tokens(self) -> int: ...\n    @property\n    def num_tokens(self) -> int: ...\n    @property\n    def all_token_ids(self) -> list[int]:\n        \"\"\"Prompt followed by output; what a re-prefill after preemption must process.\"\"\"\n    @property\n    def is_finished(self) -> bool: ...\n    def append_token(self, token_id: int) -> None:\n        \"\"\"Add one generated token. Only legal while RUNNING.\"\"\"\n    def set_status(self, new: SequenceStatus) -> None:\n        \"\"\"Move to `new`, or raise InvalidTransition.\"\"\"",
+        "tasks": [
+          {
+            "id": "branch",
+            "text": "Pull main (with the merged Week 1 `interfaces.py`) and create the branch.",
+            "minutes": 2
+          },
+          {
+            "id": "props",
+            "text": "Add the five read-only properties (`num_prompt_tokens` … `is_finished`).",
+            "minutes": 7
+          },
+          {
+            "id": "table",
+            "text": "Write `ALLOWED_TRANSITIONS` from the rule table in the explainer, and `InvalidTransition`.",
+            "minutes": 7
+          },
+          {
+            "id": "methods",
+            "text": "Implement `set_status` and `append_token` (which must refuse unless RUNNING).",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Write the parametrized tests below: every legal transition passes, a sample of illegal ones raise.",
+            "minutes": 11
+          },
+          {
+            "id": "ship",
+            "text": "Run `pytest -q && ruff check . && ruff format --check .`, then commit, push and open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/interfaces.py (additions)",
+            "lang": "python",
+            "code": "class InvalidTransition(Exception):\n    \"\"\"Raised when a Sequence is moved to a status the state machine forbids.\"\"\"\n\n\nS = SequenceStatus\nFINISHED = frozenset({S.FINISHED_STOPPED, S.FINISHED_LENGTH, S.FINISHED_ABORTED})\n\nALLOWED_TRANSITIONS: dict[SequenceStatus, frozenset[SequenceStatus]] = {\n    S.WAITING: frozenset({S.RUNNING, S.FINISHED_ABORTED}),\n    # TODO: RUNNING, PREEMPTED, and each FINISHED_* status (terminal: empty set)\n}\n\n\n# Inside @dataclass class Sequence (fields from Week 1 stay as they are):\n\n    @property\n    def num_prompt_tokens(self) -> int:\n        return len(self.prompt_token_ids)\n\n    @property\n    def num_output_tokens(self) -> int:\n        ...  # TODO\n\n    @property\n    def num_tokens(self) -> int:\n        ...  # TODO\n\n    @property\n    def all_token_ids(self) -> list[int]:\n        ...  # TODO: return a NEW list (callers must not mutate our state)\n\n    @property\n    def is_finished(self) -> bool:\n        ...  # TODO: use FINISHED\n\n    def set_status(self, new: SequenceStatus) -> None:\n        # TODO: if new not in ALLOWED_TRANSITIONS[self.status]: raise InvalidTransition(f\"{self.status.name} -> {new.name}\")\n        ...\n\n    def append_token(self, token_id: int) -> None:\n        # TODO: refuse unless self.status is RUNNING, then append to output_token_ids\n        ...\n"
+          },
+          {
+            "path": "tests/engine/test_sequence.py",
+            "lang": "python",
+            "code": "import pytest\n\nfrom folio.interfaces import (ALLOWED_TRANSITIONS, InvalidTransition, SamplingParams,\n                              Sequence, SequenceStatus as S)\n\n\ndef make_seq(prompt=(1, 2, 3)) -> Sequence:\n    return Sequence(request_id=\"r0\", prompt_token_ids=list(prompt),\n                    sampling_params=SamplingParams(max_tokens=8))\n\n\nLEGAL = [(src, dst) for src, dsts in ALLOWED_TRANSITIONS.items() for dst in dsts]\n\n\n@pytest.mark.parametrize(\"src,dst\", LEGAL)\ndef test_legal_transitions(src, dst):\n    seq = make_seq()\n    seq.status = src          # test setup only: jump straight to src\n    seq.set_status(dst)\n    assert seq.status is dst\n\n\n@pytest.mark.parametrize(\"src,dst\", [\n    (S.WAITING, S.FINISHED_LENGTH),\n    (S.FINISHED_STOPPED, S.RUNNING),\n    # TODO: add at least 3 more illegal pairs\n])\ndef test_illegal_transitions(src, dst):\n    ...  # TODO: pytest.raises(InvalidTransition)\n\n\ndef test_token_counts():\n    ...  # TODO: 3-token prompt, start RUNNING, append 2 tokens -> 3 / 2 / 5\n\n\ndef test_append_requires_running():\n    ...  # TODO: a WAITING sequence refuses append_token\n"
+          }
+        ],
+        "acceptance": [
+          "Every transition in `ALLOWED_TRANSITIONS` passes and at least 5 illegal ones raise `InvalidTransition`.",
+          "`append_token` raises unless the sequence is RUNNING.",
+          "`all_token_ids` returns a copy (mutating it doesn't change the sequence).",
+          "CI is green, and `FakeModelRunner` work tomorrow can rely on these methods."
+        ],
+        "tests": [
+          {
+            "name": "test_legal_transitions",
+            "cases": "Parametrized over all 8 legal (src, dst) pairs in the table: WAITING has 2, RUNNING 4, PREEMPTED 2, the finished states 0."
+          },
+          {
+            "name": "test_illegal_transitions",
+            "cases": "At least 5 pairs, e.g. WAITING→FINISHED_LENGTH, FINISHED_STOPPED→RUNNING, PREEMPTED→FINISHED_LENGTH, FINISHED_ABORTED→WAITING, RUNNING→WAITING."
+          },
+          {
+            "name": "test_token_counts",
+            "cases": "Prompt `[1, 2, 3]`, RUNNING, append 7 and 8: `num_prompt_tokens == 3`, `num_output_tokens == 2`, `num_tokens == 5`, `all_token_ids == [1, 2, 3, 7, 8]`."
+          },
+          {
+            "name": "test_append_requires_running",
+            "cases": "A fresh (WAITING) sequence raises on `append_token(5)`."
+          }
+        ],
+        "hints": [
+          "Why can't RUNNING go straight back to WAITING? Because then you'd lose the information that this request was preempted and needs a re-prefill of its output tokens too. PREEMPTED keeps that fact visible.",
+          "Count your pairs before running: WAITING 2, RUNNING 4, PREEMPTED 2, each FINISHED_* 0, so 8 in total. pytest should report exactly 8 passing cases for `test_legal_transitions`; a different number means the table doesn't match the rules."
+        ]
+      },
+      "git": {
+        "branch": "b/w2d1-sequence-lifecycle",
+        "commits": [
+          "feat(engine): enforce Sequence state transitions",
+          "test(engine): cover legal and illegal Sequence transitions"
+        ],
+        "pr_title": "feat(engine): Sequence lifecycle and transition table (B-W2-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W2-D1 · Request lifecycle: Sequence methods and legal state transitions",
+          "body": "Add token-count properties, `append_token`, `set_status` and `ALLOWED_TRANSITIONS` to `Sequence` in `folio/interfaces.py`.\n\n- [ ] all legal transitions tested\n- [ ] >= 5 illegal transitions raise\n- [ ] notes/b/W2D1.md committed\n\nMilestone: Week 2 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which states can a PREEMPTED sequence move to?",
+          "a": "RUNNING (when it's rescheduled and re-prefilled) or FINISHED_ABORTED (if the client disconnects while it waits). Nothing else."
+        },
+        {
+          "kind": "why",
+          "q": "Why does Folio have three FINISHED_* states instead of one FINISHED like nano-vllm?",
+          "a": "The reason a request ended matters downstream: the API's `finish_reason` must say `stop` vs `length`, and aborted requests must free their memory without being counted as completed in benchmarks. One state would throw that information away."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would break if `append_token` were allowed on a FINISHED sequence?",
+          "a": "A late decode step (e.g. one already in flight when the client aborted) could add tokens after the request ended. Token counts would drift, the server might stream text after `[DONE]`, and in Week 6 the sequence could try to grow its block table after its blocks were freed, corrupting another request's KV cache."
+        },
+        {
+          "kind": "apply",
+          "q": "A sequence has a 1,000-token prompt and has generated 500 tokens. How much FP16 KV cache does it hold?",
+          "a": "1,500 tokens × 12,288 B = 18,432,000 B ≈ 17.6 MiB."
+        }
+      ],
+      "feynman": "In `notes/b/W2D1.md`, explain the lifecycle of a Folio request using a restaurant (or other) analogy, then map each step of the analogy to a `SequenceStatus` transition.",
+      "interview": [
+        {
+          "q": "How would you model the lifecycle of requests in an LLM serving engine, and how do you keep it correct?",
+          "a": "As an explicit state machine: WAITING → RUNNING → FINISHED, with a PREEMPTED state for requests whose memory was reclaimed. The legal transitions live in one table, and the only way to change status is a method that checks it, so illegal moves fail loudly in tests instead of corrupting scheduler queues. Separate terminal states record why a request finished (stop, length, abort), which the API and the metrics both need."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W1-D3",
+            "note": "the Sequence dataclass and SequenceStatus enum merged in Week 1"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W2-D2",
+            "note": "FakeModelRunner appends tokens through these methods"
+          },
+          {
+            "id": "C-W2-D4",
+            "note": "finish_reason comes from the FINISHED_* states"
+          }
+        ]
+      }
+    },
+    {
+      "id": "B-W2-D2",
+      "track": "B",
+      "week": 2,
+      "day": 2,
+      "title": "Fakes vs mocks; deterministic `FakeModelRunner` with configurable latency",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W2-D3",
+      "track": "B",
+      "week": 2,
+      "day": 3,
+      "title": "`Engine.add_request / step / abort` with a FIFO scheduler",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W2-D4",
+      "track": "B",
+      "week": 2,
+      "day": 4,
+      "title": "Stop conditions (max_tokens, EOS ids, stop strings); `RequestOutput` deltas",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W2-D5",
+      "track": "B",
+      "week": 2,
+      "day": 5,
+      "title": "State-transition tests (pytest parametrize)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W2-D6",
+      "track": "B",
+      "week": 2,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W3-D1",
+      "track": "B",
+      "week": 3,
+      "day": 1,
+      "title": "Why batch: GPU utilization; static batching intro (Anyscale blog, first half)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W3-D2",
+      "track": "B",
+      "week": 3,
+      "day": 2,
+      "title": "Static batch scheduler: `max_batch_size`, run-to-completion, wasted-slots metric",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W3-D3",
+      "track": "B",
+      "week": 3,
+      "day": 3,
+      "title": "`SchedulerOutput` for prefill vs decode steps (packed interface)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W3-D4",
+      "track": "B",
+      "week": 3,
+      "day": 4,
+      "title": "Incremental detokenization for streaming (UTF-8 partial tokens)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W3-D5",
+      "track": "B",
+      "week": 3,
+      "day": 5,
+      "title": "Static batching tests + wasted-slots numbers",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W3-D6",
+      "track": "B",
+      "week": 3,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W4-D1",
+      "track": "B",
+      "week": 4,
+      "day": 1,
+      "title": "Orca: iteration-level scheduling, selective batching",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W4-D2",
+      "track": "B",
+      "week": 4,
+      "day": 2,
+      "title": "Continuous scheduler: waiting/running queues, admit every step up to `max_num_seqs`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W4-D3",
+      "track": "B",
+      "week": 4,
+      "day": 3,
+      "title": "Retire finished sequences every step; mid-batch joins; step timeline log",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W4-D4",
+      "track": "B",
+      "week": 4,
+      "day": 4,
+      "title": "Tests: join/leave mid-batch; steps-to-drain vs static",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W4-D5",
+      "track": "B",
+      "week": 4,
+      "day": 5,
+      "title": "Timing stamps (arrival, first token, each token, finish) for TTFT/TPOT; abort mid-batch",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W4-D6",
+      "track": "B",
+      "week": 4,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W5-D1",
+      "track": "B",
+      "week": 5,
+      "day": 1,
+      "title": "Token budget `max_num_batched_tokens`; prefill/decode interference (Sarathi-Serve)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W5-D2",
+      "track": "B",
+      "week": 5,
+      "day": 2,
+      "title": "Prefill-vs-decode priority + budget enforcement tests",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W5-D3",
+      "track": "B",
+      "week": 5,
+      "day": 3,
+      "title": "Integrate A's real packed `ModelRunner`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W5-D4",
+      "track": "B",
+      "week": 5,
+      "day": 4,
+      "title": "Integrate C's async bridge: continuous batching through the API",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W5-D5",
+      "track": "B",
+      "week": 5,
+      "day": 5,
+      "title": "E2E test: 8 concurrent requests = sequential outputs",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W5-D6",
+      "track": "B",
+      "week": 5,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W6-D1",
+      "track": "B",
+      "week": 6,
+      "day": 1,
+      "title": "OS paging from first principles (OSTEP ch.18)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W6-D2",
+      "track": "B",
+      "week": 6,
+      "day": 2,
+      "title": "Fragmentation (internal/external); `BlockAllocator` free list",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W6-D3",
+      "track": "B",
+      "week": 6,
+      "day": 3,
+      "title": "`BlockTable` per sequence; slot-mapping computation",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W6-D4",
+      "track": "B",
+      "week": 6,
+      "day": 4,
+      "title": "Free on finish/abort; `can_allocate`/`can_append`; exhaustion tests",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W6-D5",
+      "track": "B",
+      "week": 6,
+      "day": 5,
+      "title": "`BlockManager` inside the scheduler (allocate on admit, append on decode) on the fake runner",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W6-D6",
+      "track": "B",
+      "week": 6,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W7-D1",
+      "track": "B",
+      "week": 7,
+      "day": 1,
+      "title": "Memory budget: bytes → blocks with the 12,288 B/token formula; `--memory`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W7-D2",
+      "track": "B",
+      "week": 7,
+      "day": 2,
+      "title": "Admission control with a watermark",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W7-D3",
+      "track": "B",
+      "week": 7,
+      "day": 3,
+      "title": "Preemption by recompute: victim choice, free, requeue at front",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W7-D4",
+      "track": "B",
+      "week": 7,
+      "day": 4,
+      "title": "\"Never exceed the cap\" invariant + randomized load test; BurstGPT burst",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W7-D5",
+      "track": "B",
+      "week": 7,
+      "day": 5,
+      "title": "Swapping vs recompute (conceptual); preemption counters; design.md notes",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W7-D6",
+      "track": "B",
+      "week": 7,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W8-D1",
+      "track": "B",
+      "week": 8,
+      "day": 1,
+      "title": "Client disconnect → abort; freeing blocks on abort",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W8-D2",
+      "track": "B",
+      "week": 8,
+      "day": 2,
+      "title": "Per-request timeouts and a maximum waiting-queue length",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W8-D3",
+      "track": "B",
+      "week": 8,
+      "day": 3,
+      "title": "Backpressure: reject with HTTP 429 when the queue is full",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W8-D4",
+      "track": "B",
+      "week": 8,
+      "day": 4,
+      "title": "Per-step engine stats (running, waiting, free blocks, preemptions) for experiments",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W8-D5",
+      "track": "B",
+      "week": 8,
+      "day": 5,
+      "title": "Overload stress test; stable under overload",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W8-D6",
+      "track": "B",
+      "week": 8,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W9-D1",
+      "track": "B",
+      "week": 9,
+      "day": 1,
+      "title": "Cross-read Track A: paged attention + INT8 cache, alongside vLLM paper §4; write 5 questions for A",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W9-D2",
+      "track": "B",
+      "week": 9,
+      "day": 2,
+      "title": "Cross-read Track C: metrics + load generator; recompute one TTFT by hand from a results JSON",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W9-D3",
+      "track": "B",
+      "week": 9,
+      "day": 3,
+      "title": "Property-based tests (Hypothesis) for allocator and scheduler invariants",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W9-D4",
+      "track": "B",
+      "week": 9,
+      "day": 4,
+      "title": "`docs/design.md` draft: engine decisions in ADR format",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W9-D5",
+      "track": "B",
+      "week": 9,
+      "day": 5,
+      "title": "Catch-up slot, then a full-engine BurstGPT run on Colab",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W9-D6",
+      "track": "B",
+      "week": 9,
+      "day": 6,
+      "title": "Integration day + mid-project review",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W10-D1",
+      "track": "B",
+      "week": 10,
+      "day": 1,
+      "title": "Scheduling theory: FCFS, SJF, starvation, Little's law (OSTEP ch.7)",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W10-D2",
+      "track": "B",
+      "week": 10,
+      "day": 2,
+      "title": "Pluggable policy interface; FCFS policy",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W10-D3",
+      "track": "B",
+      "week": 10,
+      "day": 3,
+      "title": "SJF by prompt length; aging against starvation",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W10-D4",
+      "track": "B",
+      "week": 10,
+      "day": 4,
+      "title": "TTFT-SLO attainment runs with C's load generator",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W10-D5",
+      "track": "B",
+      "week": 10,
+      "day": 5,
+      "title": "Policy comparison chart + starvation write-up",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W10-D6",
+      "track": "B",
+      "week": 10,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W11-D1",
+      "track": "B",
+      "week": 11,
+      "day": 1,
+      "title": "Policy × memory cap runs",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W11-D2",
+      "track": "B",
+      "week": 11,
+      "day": 2,
+      "title": "Preemption cost: recomputed tokens and the TTFT they cost",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W11-D3",
+      "track": "B",
+      "week": 11,
+      "day": 3,
+      "title": "Sweep `max_num_seqs` / `max_num_batched_tokens` under a cap",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W11-D4",
+      "track": "B",
+      "week": 11,
+      "day": 4,
+      "title": "Fairness and starvation analysis on BurstGPT",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W11-D5",
+      "track": "B",
+      "week": 11,
+      "day": 5,
+      "title": "B's results section for `docs/design.md`",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W11-D6",
+      "track": "B",
+      "week": 11,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W12-D1",
+      "track": "B",
+      "week": 12,
+      "day": 1,
+      "title": "Adaptive-precision trigger under memory pressure",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W12-D2",
+      "track": "B",
+      "week": 12,
+      "day": 2,
+      "title": "Slack-based SLO policy (goodput)",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W12-D3",
+      "track": "B",
+      "week": 12,
+      "day": 3,
+      "title": "Chunked prefill (Sarathi-Serve)",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W12-D4",
+      "track": "B",
+      "week": 12,
+      "day": 4,
+      "title": "Prefix caching I: block hashing and reference counts",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W12-D5",
+      "track": "B",
+      "week": 12,
+      "day": 5,
+      "title": "Prefix caching II: reuse on shared system prompts; measure hits",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W12-D6",
+      "track": "B",
+      "week": 12,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "B-W13-D1",
+      "track": "B",
+      "week": 13,
+      "day": 1,
+      "title": "Final scheduling runs",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W13-D2",
+      "track": "B",
+      "week": 13,
+      "day": 2,
+      "title": "Final `docs/design.md` B sections",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W13-D3",
+      "track": "B",
+      "week": 13,
+      "day": 3,
+      "title": "Q&A rehearsal I: own track",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W13-D4",
+      "track": "B",
+      "week": 13,
+      "day": 4,
+      "title": "Cross-teach: explain A's paged attention/quant and C's bridge",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W13-D5",
+      "track": "B",
+      "week": 13,
+      "day": 5,
+      "title": "Demo rehearsal + resume bullet",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "B-W13-D6",
+      "track": "B",
+      "week": 13,
+      "day": 6,
+      "title": "Final integration: v1.0",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    }
+  ]
+}

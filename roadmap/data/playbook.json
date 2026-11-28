@@ -1,0 +1,40 @@
+{
+  "sections": [
+    {
+      "id": "setup",
+      "title": "One-time setup (Week 1)",
+      "status": "planned",
+      "summary": "VS Code, extensions, repo files, branch protection, Projects board, labels, milestones."
+    },
+    {
+      "id": "daily-flow",
+      "title": "Daily flow",
+      "status": "ready",
+      "md": "```bash\ngit checkout main && git pull\ngit checkout -b a/w2d3-rope-cache        # <track>/w<week>d<day>-<slug>\n# ... work, then run the same checks CI runs:\npytest -q && ruff check . && ruff format --check .\ngit add -p                               # review each hunk before staging\ngit commit -m \"feat(model): add RoPE frequencies and cos/sin cache\"\ngit push -u origin a/w2d3-rope-cache\n# open the PR in VS Code (GitHub Pull Requests extension): fill the template,\n# request your teammate's review, and write \"Closes #<issue>\" in the description\n```\n\nEvery day card shows these commands with that day's branch name and commit messages filled in."
+    },
+    {
+      "id": "commits",
+      "title": "Commit messages and PRs",
+      "status": "ready",
+      "md": "Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): summary`. The types are `feat`, `fix`, `test`, `refactor`, `perf`, `docs`, `chore` and `bench`; the scope is the package you touched (`model`, `cache`, `engine`, `server`, `bench`).\n\n- Keep PRs small: under about 300 changed lines.\n- Squash-merge, then delete the branch.\n- One GitHub issue per day per track; the PR closes it with `Closes #N`."
+    },
+    {
+      "id": "workflows",
+      "title": "GitHub Actions workflows",
+      "status": "planned",
+      "summary": "ci.yml, model-tests.yml, bench-smoke.yml and pages.yml, with copy buttons."
+    },
+    {
+      "id": "markers",
+      "title": "pytest markers",
+      "status": "planned",
+      "summary": "model, slow and gpu: what runs on every PR and what runs nightly."
+    },
+    {
+      "id": "releases",
+      "title": "Weekly tags",
+      "status": "ready",
+      "md": "On each integration day, after the integration test passes on `main`:\n\n```bash\ngit checkout main && git pull\ngit tag -a v0.3 -m \"Week 3: full-model logits match HF; static batching; real model streams\"\ngit push origin v0.3\n```\n\nThen write a short GitHub release note: the milestone, any benchmark numbers, and known issues. Week 13 is tagged `v1.0`."
+    }
+  ]
+}

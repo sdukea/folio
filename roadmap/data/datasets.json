@@ -1,0 +1,158 @@
+{
+  "intro": "Datasets are never committed. `bash scripts/download_data.sh` fetches them into `data/raw/` (add `--model` for the weights), and `.venv/bin/python scripts/preprocess_data.py` writes benchmark-ready files to `data/processed/`. Both scripts are safe to re-run.",
+  "datasets": [
+    {
+      "id": "sharegpt",
+      "name": "ShareGPT V3 (unfiltered, cleaned split)",
+      "tier": "Must",
+      "purpose": "Main workload: real user prompts with realistic prompt and output lengths.",
+      "url": "https://huggingface.co/datasets/anon8231489123/ShareGPT_Vicuna_unfiltered",
+      "size": "642 MB",
+      "fetch": "scripts/download_data.sh (ShareGPT_V3_unfiltered_cleaned_split.json)",
+      "fields": [
+        "id",
+        "conversations[].from (human / gpt)",
+        "conversations[].value"
+      ],
+      "processed": "data/processed/sharegpt.jsonl (first human turn, Qwen token lengths, vLLM-style length filter) and sharegpt_sample_1000_seed0.jsonl",
+      "days": [
+        "C-W3-D4",
+        "C-W4-D5",
+        "C-W5-D3",
+        "A-W11-D2"
+      ]
+    },
+    {
+      "id": "burstgpt",
+      "name": "BurstGPT v1.1 (without failures)",
+      "tier": "Must",
+      "purpose": "Bursty real-world arrival times and token counts, replayed to stress the scheduler and the memory cap.",
+      "url": "https://github.com/HPMLL/BurstGPT",
+      "size": "136 MB",
+      "fetch": "scripts/download_data.sh (BurstGPT_without_fails_2.csv)",
+      "fields": [
+        "Timestamp",
+        "Model",
+        "Request tokens",
+        "Response tokens",
+        "Total tokens",
+        "Log Type"
+      ],
+      "processed": "data/processed/burstgpt.parquet (t seconds from first request, token counts)",
+      "days": [
+        "C-W5-D1",
+        "B-W7-D4",
+        "B-W11-D4"
+      ]
+    },
+    {
+      "id": "wikitext2",
+      "name": "WikiText-2 (raw)",
+      "tier": "Must",
+      "purpose": "Output quality: perplexity of FP16 vs INT8 vs INT4 KV caches.",
+      "url": "https://huggingface.co/datasets/Salesforce/wikitext",
+      "size": "7.7 MB (3 parquet splits)",
+      "fetch": "scripts/download_data.sh (wikitext-2-raw-v1 parquet)",
+      "fields": [
+        "text"
+      ],
+      "processed": "data/processed/wikitext2_test.txt (test split joined with blank lines)",
+      "stats": {
+        "lines": 4358,
+        "chars": 1294336,
+        "qwen_tokens": 299078
+      },
+      "days": [
+        "A-W8-D5",
+        "A-W10-D1",
+        "A-W11-D3"
+      ]
+    },
+    {
+      "id": "azure",
+      "name": "Azure LLM Inference Trace 2023",
+      "tier": "Stretch",
+      "purpose": "Production arrival pattern for conversation and coding services.",
+      "url": "https://github.com/Azure/AzurePublicDataset",
+      "size": "1 MB",
+      "fetch": "scripts/download_data.sh (AzureLLMInferenceTrace_conv.csv, _code.csv)",
+      "fields": [
+        "TIMESTAMP",
+        "ContextTokens",
+        "GeneratedTokens"
+      ],
+      "processed": "data/processed/azure_conv.parquet, azure_code.parquet",
+      "stats": {
+        "conv": {
+          "requests": 19366,
+          "span_hours": 0.97,
+          "mean_rate_per_s": 5.5304,
+          "interarrival_cv": 1.09,
+          "context_tokens": {
+            "n": 19366,
+            "mean": 1154.7,
+            "p50": 1020.0,
+            "p90": 2734.5,
+            "p99": 4142.0,
+            "max": 14050.0
+          },
+          "generated_tokens": {
+            "n": 19366,
+            "mean": 211.1,
+            "p50": 129.0,
+            "p90": 424.0,
+            "p99": 601.0,
+            "max": 1000.0
+          }
+        },
+        "code": {
+          "requests": 8819,
+          "span_hours": 0.95,
+          "mean_rate_per_s": 2.5667,
+          "interarrival_cv": 13.15,
+          "context_tokens": {
+            "n": 8819,
+            "mean": 2047.8,
+            "p50": 1469.0,
+            "p90": 5187.5999999999985,
+            "p99": 7436.0,
+            "max": 7437.0
+          },
+          "generated_tokens": {
+            "n": 8819,
+            "mean": 27.9,
+            "p50": 13.0,
+            "p90": 55.0,
+            "p99": 251.45999999999913,
+            "max": 1899.0
+          }
+        }
+      },
+      "days": [
+        "C-W12-D2",
+        "C-W12-D4"
+      ]
+    },
+    {
+      "id": "lmsys",
+      "name": "LMSYS-Chat-1M",
+      "tier": "Stretch",
+      "gated": true,
+      "purpose": "Second prompt workload, to check results aren't ShareGPT-specific.",
+      "url": "https://huggingface.co/datasets/lmsys/lmsys-chat-1m",
+      "size": "≈ 2.4 GB",
+      "fetch": "Accept the terms on Hugging Face, run `hf auth login`, then fetch on C-W12-D1.",
+      "fields": [
+        "conversation_id",
+        "model",
+        "conversation",
+        "language"
+      ],
+      "processed": "Not yet (Stretch).",
+      "days": [
+        "C-W12-D1",
+        "C-W12-D4"
+      ]
+    }
+  ]
+}

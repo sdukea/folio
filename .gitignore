@@ -1,7 +1,7 @@
 # Datasets and model weights are fetched by scripts/download_data.sh — never committed.
-data/
-models/
-results/raw/
+/data/
+/models/
+/results/raw/
 
 # Python
 .venv/

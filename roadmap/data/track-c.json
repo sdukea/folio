@@ -1,0 +1,1071 @@
+{
+  "track": "C",
+  "name": "Serving & Evaluation",
+  "summary": "Build the repo and CI, the OpenAI-compatible streaming server, the async engine bridge, dataset loaders, the load generator, metrics, memory and energy measurement, and every chart.",
+  "owns": [
+    "folio/server/",
+    "folio/bench/",
+    ".github/",
+    "scripts/"
+  ],
+  "weeks": [
+    {
+      "week": 1,
+      "theme": "Shared foundations",
+      "milestone": "HF baseline runs on every laptop; `interfaces.py` merged; CI green"
+    },
+    {
+      "week": 2,
+      "theme": "Parallel start on fakes",
+      "milestone": "A: embed/RMSNorm/RoPE/attention match HF modules · B: fake engine serves many requests (FIFO) · C: curl + OpenAI SDK stream from FakeEngine"
+    },
+    {
+      "week": 3,
+      "theme": "Full model · static batching · real streaming",
+      "milestone": "A: full-model logits match HF · B: static batching passes · C: real model streams through the API"
+    },
+    {
+      "week": 4,
+      "theme": "KV cache · continuous batching · metrics",
+      "milestone": "A: greedy token-identical to HF; cache speedup measured · B: continuous batching on the fake model · C: naive + KV-cache baselines"
+    },
+    {
+      "week": 5,
+      "theme": "Packed batching + first integration",
+      "milestone": "Real continuous batching end to end; progression chart up to continuous"
+    },
+    {
+      "week": 6,
+      "theme": "Paged memory",
+      "milestone": "A: paged = contiguous · B: allocator fully tested · C: reproducible benchmark protocol"
+    },
+    {
+      "week": 7,
+      "theme": "Memory budget",
+      "milestone": "Paged engine passes the token-match test; stays under the cap in a BurstGPT burst; memory chart (paged vs contiguous)"
+    },
+    {
+      "week": 8,
+      "theme": "INT8 + robustness",
+      "milestone": "**All Must done**: INT8 KV; WikiText-2 FP16 vs INT8 perplexity; memory-cap FP16 vs INT8; latency chart"
+    },
+    {
+      "week": 9,
+      "theme": "Consolidation",
+      "milestone": "Every developer has read and quizzed the other two tracks; property tests; design.md draft; full Colab run"
+    },
+    {
+      "week": 10,
+      "theme": "Should I",
+      "milestone": "Quality table; scheduling-policy chart; energy numbers"
+    },
+    {
+      "week": 11,
+      "theme": "Should II: experiments",
+      "milestone": "**All Should done**: experiment grid runs end to end; research results"
+    },
+    {
+      "week": 12,
+      "theme": "Stretch / buffer",
+      "milestone": "Whatever Stretch items fit (INT4, adaptive precision, chunked prefill, prefix caching, LMSYS, Azure)"
+    },
+    {
+      "week": 13,
+      "theme": "Finish",
+      "milestone": "Final charts, README, design.md, demo script, blog outline, Q&A rehearsal"
+    }
+  ],
+  "days": [
+    {
+      "id": "C-W1-D1",
+      "track": "C",
+      "week": 1,
+      "day": 1,
+      "title": "Tokens & tokenization · build: **repo skeleton** (layout, `pyproject.toml`, `.gitignore`, README stub), first commit",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "C-W1-D2",
+      "track": "C",
+      "week": 1,
+      "day": 2,
+      "title": "Embeddings, unembedding, logits, softmax with temperature · build: ruff + pytest + markers; `ci.yml`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "C-W1-D3",
+      "track": "C",
+      "week": 1,
+      "day": 3,
+      "title": "Self-attention: Q/K/V, attention pattern, masking · build: `scripts/download_data.sh`, `.vscode/`, PR/issue templates, CODEOWNERS",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "C-W1-D4",
+      "track": "C",
+      "week": 1,
+      "day": 4,
+      "title": "Multi-head → grouped-query attention; the decoder block · build: branch protection, Projects board, milestones, labels",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "C-W1-D5",
+      "track": "C",
+      "week": 1,
+      "day": 5,
+      "title": "Autoregressive generation, prefill vs decode, the KV cache idea · build: run baseline; stub `FakeEngine` signature",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "C-W1-D6",
+      "track": "C",
+      "week": 1,
+      "day": 6,
+      "title": "Integration: merge interfaces.py, CI green, everyone runs the baseline, tag v0.1",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "C-W2-D1",
+      "track": "C",
+      "week": 2,
+      "day": 1,
+      "title": "HTTP + FastAPI first steps; app factory, `/health`, `FakeEngine`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W2-D2",
+      "track": "C",
+      "week": 2,
+      "day": 2,
+      "title": "OpenAI request/response schemas with pydantic",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W2-D3",
+      "track": "C",
+      "week": 2,
+      "day": 3,
+      "title": "Server-Sent Events: streaming /v1/completions",
+      "tier": "Must",
+      "kind": "build",
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "Users judge an LLM by how fast the first words appear, not by when the whole answer is done. [[sse|Server-Sent Events]] let Folio send each token the moment it's generated, which is what makes [[ttft|time to first token]] meaningful. Today `/v1/completions` learns to stream in exactly the format the OpenAI SDK expects. That's the core of this week's milestone: curl and the OpenAI SDK stream tokens from Folio.",
+      "explainer": "**Intuition.** A normal HTTP response is a letter: you wait, then get the whole thing. SSE is a radio broadcast over the same HTTP connection. The server keeps the response open and sends short messages as they happen; the client reads them one by one. It's one-way (server → client), which is all token streaming needs, and it's plain HTTP, so curl, proxies and the OpenAI SDK all understand it. WebSockets would also work but add a second protocol for no benefit here.\n\n**The wire format.** The response has `Content-Type: text/event-stream`. The body is a series of *events*. Each event is one or more `field: value` lines followed by a blank line. OpenAI-style streaming uses only the `data` field:\n\n```\ndata: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"choices\":[{\"index\":0,\"text\":\"Hel\",\"finish_reason\":null}]}\n\ndata: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"choices\":[{\"index\":0,\"text\":\"lo\",\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n```\n\nThe blank line (`\\n\\n`) ends an event. Because `json.dumps` escapes newlines inside strings as `\\n`, a generated newline can never break the framing.\n\n**In FastAPI.** `StreamingResponse` takes an async generator and sends every chunk it yields straight to the client. Our generator loops over the engine's outputs, wraps each `delta_text` in a completion chunk, encodes it with `sse_event`, and finishes with `data: [DONE]`. The Week 1 `FakeEngine` yields canned text with a small delay, so you can see streaming work today, long before the real model is wired in (Week 3).\n\n**In Folio.** `folio/server/sse.py` holds the encoder and the stream generator; `folio/server/app.py` picks streaming or a single JSON response based on the request's `stream` flag. Later, Track C's load generator timestamps each `data:` line as it arrives. That's how [[ttft|TTFT]] and [[tpot|TPOT]] are measured.",
+      "eighty_twenty": {
+        "focus": [
+          "An SSE event is `data: <payload>` followed by a blank line; the stream ends with `data: [DONE]`.",
+          "`StreamingResponse` + an async generator = one HTTP response sent in pieces.",
+          "Each chunk is a small OpenAI-shaped JSON object carrying only the new text."
+        ],
+        "skip": [
+          "The `event`, `id` and `retry` fields: OpenAI streaming doesn't use them.",
+          "The browser `EventSource` API: our clients are curl, the OpenAI SDK and httpx.",
+          "Client disconnects. That's C-W3-D5."
+        ]
+      },
+      "resource": {
+        "title": "Using server-sent events",
+        "author": "MDN Web Docs",
+        "type": "docs",
+        "url": "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events",
+        "locator": "Section \"Event stream format\" with its subsections \"Fields\" and \"Examples\" (near the end of the page, after \"Closing event streams\").",
+        "minutes": 10,
+        "focus": [
+          "What ends an event (a blank line) and what a comment line looks like (starts with `:`).",
+          "The `data` field: multiple `data:` lines in one event are joined with newlines.",
+          "The examples \"Data-only messages\" and \"Mixing and matching\": compare them with the OpenAI stream above.",
+          "The required MIME type `text/event-stream`."
+        ],
+        "skip": [
+          "\"Receiving events from the server\" (EventSource in the browser).",
+          "\"Sending events from the server\" (a PHP example).",
+          "The `retry` and `id` fields."
+        ],
+        "verified": {
+          "date": "2026-11-26",
+          "how": "Fetched the page and listed its section anchors: event_stream_format, fields, examples."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/sse.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/app.py",
+            "action": "edit",
+            "note": "stream when request.stream is true"
+          },
+          {
+            "path": "tests/server/test_streaming.py",
+            "action": "create"
+          },
+          {
+            "path": "notes/c/W2D3.md",
+            "action": "create",
+            "note": "Feynman note"
+          }
+        ],
+        "signatures": "def sse_event(payload: dict | str) -> bytes:\n    \"\"\"Encode one SSE event: b'data: <compact json or raw string>\\n\\n'.\"\"\"\n\nasync def completion_stream(engine: EngineClient, request_id: str, model: str,\n                            prompt: str, params: SamplingParams) -> AsyncIterator[bytes]:\n    \"\"\"Yield one OpenAI `text_completion` chunk per engine output, then b'data: [DONE]\\n\\n'.\"\"\"",
+        "tasks": [
+          {
+            "id": "branch",
+            "text": "Create the branch and the `folio/server/sse.py` skeleton.",
+            "minutes": 2
+          },
+          {
+            "id": "encoder",
+            "text": "Implement `sse_event` with compact JSON (`separators=(\",\", \":\")`).",
+            "minutes": 5
+          },
+          {
+            "id": "generator",
+            "text": "Implement `completion_stream`: one chunk per `RequestOutput`, `finish_reason` on the last one, then `[DONE]`.",
+            "minutes": 12
+          },
+          {
+            "id": "route",
+            "text": "In `app.py`, return `StreamingResponse(..., media_type=\"text/event-stream\")` when `req.stream` is true.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Write the three tests below with FastAPI's `TestClient.stream`.",
+            "minutes": 10
+          },
+          {
+            "id": "curl",
+            "text": "Run the server and watch the stream: `curl -N localhost:8000/v1/completions -H 'content-type: application/json' -d '{\"model\":\"folio\",\"prompt\":\"Hi\",\"stream\":true}'`. Then commit, push and open the PR.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/sse.py",
+            "lang": "python",
+            "code": "\"\"\"Server-Sent Events encoding for OpenAI-compatible streaming.\"\"\"\n\nfrom __future__ import annotations\n\nimport json\nimport time\nfrom collections.abc import AsyncIterator\n\nfrom folio.interfaces import EngineClient, SamplingParams\n\n\ndef sse_event(payload: dict | str) -> bytes:\n    \"\"\"Encode one SSE event: b'data: <payload>\\n\\n'.\"\"\"\n    # TODO: dicts -> json.dumps(payload, separators=(\",\", \":\")); strings pass through as-is\n    # TODO: return f\"data: {text}\\n\\n\".encode()\n    raise NotImplementedError\n\n\nasync def completion_stream(engine: EngineClient, request_id: str, model: str,\n                            prompt: str, params: SamplingParams) -> AsyncIterator[bytes]:\n    created = int(time.time())\n    async for out in engine.generate(request_id, prompt, params):\n        chunk = {\n            \"id\": request_id,\n            \"object\": \"text_completion\",\n            \"created\": created,\n            \"model\": model,\n            # TODO: one choice: index 0, text = out.delta_text, logprobs None,\n            #       finish_reason = out.finish_reason (None until the last output)\n            \"choices\": [],\n        }\n        yield sse_event(chunk)\n    # TODO: yield the terminating [DONE] event\n"
+          },
+          {
+            "path": "folio/server/app.py (route change)",
+            "lang": "python",
+            "code": "from fastapi.responses import StreamingResponse\n\nfrom folio.server.sse import completion_stream\n\n\n@app.post(\"/v1/completions\")\nasync def completions(req: CompletionRequest):\n    request_id = f\"cmpl-{uuid.uuid4().hex[:12]}\"\n    params = req.to_sampling_params()\n    if req.stream:\n        return StreamingResponse(\n            completion_stream(app.state.engine, request_id, req.model, req.prompt, params),\n            media_type=\"text/event-stream\",\n            headers={\"Cache-Control\": \"no-cache\"},\n        )\n    # non-streaming path from C-W2-D2 stays below unchanged\n    ...\n"
+          },
+          {
+            "path": "tests/server/test_streaming.py",
+            "lang": "python",
+            "code": "import json\n\nfrom fastapi.testclient import TestClient\n\nfrom folio.server.app import create_app\nfrom folio.server.sse import sse_event\n\n\ndef test_sse_event_format():\n    assert sse_event({\"a\": 1}) == b'data: {\"a\":1}\\n\\n'\n    # TODO: sse_event(\"[DONE]\") == b\"data: [DONE]\\n\\n\"\n\n\ndef stream_lines(client, body):\n    with client.stream(\"POST\", \"/v1/completions\", json=body) as r:\n        assert r.headers[\"content-type\"].startswith(\"text/event-stream\")\n        return [line for line in r.iter_lines() if line]\n\n\ndef test_stream_reassembles_fake_text():\n    app = create_app(fake=True)          # FakeEngine yields \"Hello from Folio!\" in pieces\n    with TestClient(app) as client:\n        lines = stream_lines(client, {\"model\": \"folio\", \"prompt\": \"Hi\", \"stream\": True})\n    # TODO: last line is \"data: [DONE]\"; every other line starts with \"data: {\"\n    # TODO: joining choices[0].text across chunks == \"Hello from Folio!\"\n\n\ndef test_only_last_chunk_has_finish_reason():\n    ...  # TODO\n"
+          }
+        ],
+        "acceptance": [
+          "`curl -N` shows chunks arriving one at a time, ending with `data: [DONE]`.",
+          "The concatenated chunk texts equal the FakeEngine's full output.",
+          "Only the last content chunk has a non-null `finish_reason`.",
+          "Non-streaming requests (`stream: false`) still return one JSON body (yesterday's test still passes)."
+        ],
+        "tests": [
+          {
+            "name": "test_sse_event_format",
+            "cases": "`sse_event({\"a\": 1}) == b'data: {\"a\":1}\\n\\n'` and `sse_event(\"[DONE]\") == b'data: [DONE]\\n\\n'`."
+          },
+          {
+            "name": "test_stream_reassembles_fake_text",
+            "cases": "Content type starts with `text/event-stream`; last line `data: [DONE]`; joined texts equal `\"Hello from Folio!\"`."
+          },
+          {
+            "name": "test_only_last_chunk_has_finish_reason",
+            "cases": "All chunks but the last have `finish_reason: null`; the last has `\"stop\"` (FakeEngine ends with a stop)."
+          }
+        ],
+        "hints": [
+          "If curl prints everything at once at the end, add `-N` (no buffering). If it still arrives in one piece, check that your FakeEngine actually `await asyncio.sleep(...)`s between pieces.",
+          "`iter_lines()` drops the newlines, so each event shows up as a non-empty line followed by an empty one. That's why the helper filters out empty lines."
+        ]
+      },
+      "git": {
+        "branch": "c/w2d3-sse-streaming",
+        "commits": [
+          "feat(server): stream /v1/completions over server-sent events",
+          "test(server): check SSE framing and stream reassembly"
+        ],
+        "pr_title": "feat(server): SSE streaming for /v1/completions (C-W2-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W2-D3 · Server-Sent Events: streaming /v1/completions",
+          "body": "Add `folio/server/sse.py` and stream `/v1/completions` when `stream: true`.\n\n- [ ] SSE framing tests pass\n- [ ] curl -N shows incremental chunks ending in [DONE]\n- [ ] notes/c/W2D3.md committed\n\nMilestone: Week 2 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What marks the end of one SSE event?",
+          "a": "A blank line: the event's last line is followed by `\\n\\n`."
+        },
+        {
+          "kind": "why",
+          "q": "Why does streaming matter for an LLM server even though total generation time is the same?",
+          "a": "Users perceive responsiveness by when output starts (TTFT), and can begin reading while the rest generates. Streaming also lets a benchmark measure TTFT and per-token latency; a single final response hides both."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if you send `text/plain` instead of `text/event-stream`?",
+          "a": "SSE clients (including the OpenAI SDK's streaming parser) expect `text/event-stream`. They may refuse the response or wait for it to finish, and some proxies buffer non-event-stream responses, so tokens no longer arrive incrementally."
+        },
+        {
+          "kind": "apply",
+          "q": "The model generates the text `a\\nb` as one delta. What exactly goes on the wire?",
+          "a": "`json.dumps` escapes the newline, so the payload contains the two characters `\\` and `n`: `data: {...\"text\":\"a\\nb\"...}` followed by a blank line. The event framing stays intact."
+        }
+      ],
+      "feynman": "In `notes/c/W2D3.md`, explain what happens on the wire between Folio and a client from the moment a streaming request arrives until `[DONE]`, as if to someone who has only used normal REST APIs.",
+      "interview": [
+        {
+          "q": "How do LLM APIs stream tokens to clients, and why SSE rather than WebSockets?",
+          "a": "They keep one HTTP response open with `Content-Type: text/event-stream` and write each new piece of text as an event: a `data:` line carrying a small JSON chunk, then a blank line, ending with `data: [DONE]`. SSE fits because the traffic is one-way, it's ordinary HTTP (works through proxies, load balancers, curl), and clients get simple line-based parsing. WebSockets add a bidirectional protocol and upgrade handshake that token streaming doesn't need."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W2-D1",
+            "note": "app factory and FakeEngine"
+          },
+          {
+            "id": "C-W2-D2",
+            "note": "CompletionRequest schema and the non-streaming path"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W2-D4",
+            "note": "chat completions reuse the same stream generator"
+          },
+          {
+            "id": "C-W4-D2",
+            "note": "the load generator timestamps each data: line"
+          }
+        ]
+      }
+    },
+    {
+      "id": "C-W2-D4",
+      "track": "C",
+      "week": 2,
+      "day": 4,
+      "title": "`/v1/chat/completions` + `apply_chat_template`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W2-D5",
+      "track": "C",
+      "week": 2,
+      "day": 5,
+      "title": "Test with curl, the OpenAI Python SDK and httpx",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W2-D6",
+      "track": "C",
+      "week": 2,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W3-D1",
+      "track": "C",
+      "week": 3,
+      "day": 1,
+      "title": "asyncio: event loop, tasks, queues",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W3-D2",
+      "track": "C",
+      "week": 3,
+      "day": 2,
+      "title": "Async engine bridge: background loop, `asyncio.to_thread(engine.step)`, per-request queues",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W3-D3",
+      "track": "C",
+      "week": 3,
+      "day": 3,
+      "title": "FastAPI lifespan starts the loop; wire A's no-cache runner",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W3-D4",
+      "track": "C",
+      "week": 3,
+      "day": 4,
+      "title": "ShareGPT loader: fields, filters, Qwen length stats, seed=0 sampling",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W3-D5",
+      "track": "C",
+      "week": 3,
+      "day": 5,
+      "title": "Real model streams through the API; disconnect handling",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W3-D6",
+      "track": "C",
+      "week": 3,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W4-D1",
+      "track": "C",
+      "week": 4,
+      "day": 1,
+      "title": "Metrics: TTFT, TPOT, ITL, E2E, throughput (Databricks blog)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W4-D2",
+      "track": "C",
+      "week": 4,
+      "day": 2,
+      "title": "Async load-generator client with per-chunk timestamps",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W4-D3",
+      "track": "C",
+      "week": 4,
+      "day": 3,
+      "title": "Poisson arrivals (exponential gaps, seeded)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W4-D4",
+      "track": "C",
+      "week": 4,
+      "day": 4,
+      "title": "Percentiles p50/p99; results JSON schema",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W4-D5",
+      "track": "C",
+      "week": 4,
+      "day": 5,
+      "title": "Naive vs KV-cache baseline numbers",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W4-D6",
+      "track": "C",
+      "week": 4,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W5-D1",
+      "track": "C",
+      "week": 5,
+      "day": 1,
+      "title": "BurstGPT replay with time scaling",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W5-D2",
+      "track": "C",
+      "week": 5,
+      "day": 2,
+      "title": "Request-rate sweep harness",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W5-D3",
+      "track": "C",
+      "week": 5,
+      "day": 3,
+      "title": "Static vs continuous benchmark",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W5-D4",
+      "track": "C",
+      "week": 5,
+      "day": 4,
+      "title": "matplotlib progression chart",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W5-D5",
+      "track": "C",
+      "week": 5,
+      "day": 5,
+      "title": "`bench-smoke.yml` CI job uploading results JSON",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W5-D6",
+      "track": "C",
+      "week": 5,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W6-D1",
+      "track": "C",
+      "week": 6,
+      "day": 1,
+      "title": "Benchmark methodology: warmup, repeats, variance",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W6-D2",
+      "track": "C",
+      "week": 6,
+      "day": 2,
+      "title": "Memory tracking: CUDA stats, MPS, psutil RSS",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W6-D3",
+      "track": "C",
+      "week": 6,
+      "day": 3,
+      "title": "Repeats + confidence intervals; environment capture",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W6-D4",
+      "track": "C",
+      "week": 6,
+      "day": 4,
+      "title": "Colab/Kaggle runner notebook; `docs/benchmarking.md` protocol",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W6-D5",
+      "track": "C",
+      "week": 6,
+      "day": 5,
+      "title": "Goodput + TTFT-SLO attainment computation",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W6-D6",
+      "track": "C",
+      "week": 6,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W7-D1",
+      "track": "C",
+      "week": 7,
+      "day": 1,
+      "title": "Memory-cap experiment design: defining \"max simultaneous users\"",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W7-D2",
+      "track": "C",
+      "week": 7,
+      "day": 2,
+      "title": "Contiguous vs paged configs under a cap",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W7-D3",
+      "track": "C",
+      "week": 7,
+      "day": 3,
+      "title": "Run the memory-cap experiment",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W7-D4",
+      "track": "C",
+      "week": 7,
+      "day": 4,
+      "title": "Memory chart",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W7-D5",
+      "track": "C",
+      "week": 7,
+      "day": 5,
+      "title": "Add paged point to the progression chart",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W7-D6",
+      "track": "C",
+      "week": 7,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W8-D1",
+      "track": "C",
+      "week": 8,
+      "day": 1,
+      "title": "Latency chart: p50/p99 TTFT vs request rate on the paged engine",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W8-D2",
+      "track": "C",
+      "week": 8,
+      "day": 2,
+      "title": "API polish: `usage`, `finish_reason`, stop, error responses, 429",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W8-D3",
+      "track": "C",
+      "week": 8,
+      "day": 3,
+      "title": "One command regenerates every chart from results JSON",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W8-D4",
+      "track": "C",
+      "week": 8,
+      "day": 4,
+      "title": "README skeleton with chart slots + reproduction commands",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W8-D5",
+      "track": "C",
+      "week": 8,
+      "day": 5,
+      "title": "Memory-cap experiment FP16 vs INT8 (memory chart, INT8 axis)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W8-D6",
+      "track": "C",
+      "week": 8,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W9-D1",
+      "track": "C",
+      "week": 9,
+      "day": 1,
+      "title": "Cross-read Track A: forward pass + INT8 cache; write 5 questions for A",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W9-D2",
+      "track": "C",
+      "week": 9,
+      "day": 2,
+      "title": "Cross-read Track B: scheduler + preemption, alongside the Anyscale blog; write 5 questions for B",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W9-D3",
+      "track": "C",
+      "week": 9,
+      "day": 3,
+      "title": "Reproducibility audit: rerun one benchmark, compare variance to the protocol",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W9-D4",
+      "track": "C",
+      "week": 9,
+      "day": 4,
+      "title": "`docs/design.md` draft: serving and evaluation decisions in ADR format",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W9-D5",
+      "track": "C",
+      "week": 9,
+      "day": 5,
+      "title": "Catch-up slot, then the full benchmark suite on Colab",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W9-D6",
+      "track": "C",
+      "week": 9,
+      "day": 6,
+      "title": "Integration day + mid-project review",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W10-D1",
+      "track": "C",
+      "week": 10,
+      "day": 1,
+      "title": "Power vs energy; measurement methods (Zeus docs)",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W10-D2",
+      "track": "C",
+      "week": 10,
+      "day": 2,
+      "title": "Energy meter abstraction; NVML via Zeus on Colab",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W10-D3",
+      "track": "C",
+      "week": 10,
+      "day": 3,
+      "title": "Idle-baseline subtraction; tokens per joule",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W10-D4",
+      "track": "C",
+      "week": 10,
+      "day": 4,
+      "title": "Energy runs FP16 vs INT8",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W10-D5",
+      "track": "C",
+      "week": 10,
+      "day": 5,
+      "title": "Energy vs number of simultaneous users",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W10-D6",
+      "track": "C",
+      "week": 10,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W11-D1",
+      "track": "C",
+      "week": 11,
+      "day": 1,
+      "title": "Config-driven experiment harness (YAML grid)",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W11-D2",
+      "track": "C",
+      "week": 11,
+      "day": 2,
+      "title": "Grid runner: precision × users × memory cap",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W11-D3",
+      "track": "C",
+      "week": 11,
+      "day": 3,
+      "title": "Grid runs on Colab",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W11-D4",
+      "track": "C",
+      "week": 11,
+      "day": 4,
+      "title": "Research results: analysis + charts",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W11-D5",
+      "track": "C",
+      "week": 11,
+      "day": 5,
+      "title": "Goodput and SLO attainment across the grid",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W11-D6",
+      "track": "C",
+      "week": 11,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W12-D1",
+      "track": "C",
+      "week": 12,
+      "day": 1,
+      "title": "LMSYS-Chat-1M loader (gated)",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W12-D2",
+      "track": "C",
+      "week": 12,
+      "day": 2,
+      "title": "Azure trace replay",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W12-D3",
+      "track": "C",
+      "week": 12,
+      "day": 3,
+      "title": "`/metrics` endpoint (Prometheus format)",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W12-D4",
+      "track": "C",
+      "week": 12,
+      "day": 4,
+      "title": "Second-workload runs (LMSYS / Azure)",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W12-D5",
+      "track": "C",
+      "week": 12,
+      "day": 5,
+      "title": "INT4 points on the memory chart",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W12-D6",
+      "track": "C",
+      "week": 12,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "C-W13-D1",
+      "track": "C",
+      "week": 13,
+      "day": 1,
+      "title": "Final runs on the benchmark GPU",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W13-D2",
+      "track": "C",
+      "week": 13,
+      "day": 2,
+      "title": "Final charts",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W13-D3",
+      "track": "C",
+      "week": 13,
+      "day": 3,
+      "title": "README with charts",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W13-D4",
+      "track": "C",
+      "week": 13,
+      "day": 4,
+      "title": "Demo video script + blog outline",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W13-D5",
+      "track": "C",
+      "week": 13,
+      "day": 5,
+      "title": "Q&A rehearsal + resume bullet",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "C-W13-D6",
+      "track": "C",
+      "week": 13,
+      "day": 6,
+      "title": "Final integration: v1.0",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    }
+  ]
+}

@@ -1,0 +1,1080 @@
+{
+  "track": "A",
+  "name": "Model & Quantization",
+  "summary": "Build Folio's own Qwen2 forward pass, the KV cache in contiguous and paged form, packed batching and INT8/INT4 KV quantization, and measure output quality.",
+  "owns": [
+    "folio/model/",
+    "folio/cache/",
+    "quality evaluation (perplexity, lm-eval)"
+  ],
+  "weeks": [
+    {
+      "week": 1,
+      "theme": "Shared foundations",
+      "milestone": "HF baseline runs on every laptop; `interfaces.py` merged; CI green"
+    },
+    {
+      "week": 2,
+      "theme": "Parallel start on fakes",
+      "milestone": "A: embed/RMSNorm/RoPE/attention match HF modules · B: fake engine serves many requests (FIFO) · C: curl + OpenAI SDK stream from FakeEngine"
+    },
+    {
+      "week": 3,
+      "theme": "Full model · static batching · real streaming",
+      "milestone": "A: full-model logits match HF · B: static batching passes · C: real model streams through the API"
+    },
+    {
+      "week": 4,
+      "theme": "KV cache · continuous batching · metrics",
+      "milestone": "A: greedy token-identical to HF; cache speedup measured · B: continuous batching on the fake model · C: naive + KV-cache baselines"
+    },
+    {
+      "week": 5,
+      "theme": "Packed batching + first integration",
+      "milestone": "Real continuous batching end to end; progression chart up to continuous"
+    },
+    {
+      "week": 6,
+      "theme": "Paged memory",
+      "milestone": "A: paged = contiguous · B: allocator fully tested · C: reproducible benchmark protocol"
+    },
+    {
+      "week": 7,
+      "theme": "Memory budget",
+      "milestone": "Paged engine passes the token-match test; stays under the cap in a BurstGPT burst; memory chart (paged vs contiguous)"
+    },
+    {
+      "week": 8,
+      "theme": "INT8 + robustness",
+      "milestone": "**All Must done**: INT8 KV; WikiText-2 FP16 vs INT8 perplexity; memory-cap FP16 vs INT8; latency chart"
+    },
+    {
+      "week": 9,
+      "theme": "Consolidation",
+      "milestone": "Every developer has read and quizzed the other two tracks; property tests; design.md draft; full Colab run"
+    },
+    {
+      "week": 10,
+      "theme": "Should I",
+      "milestone": "Quality table; scheduling-policy chart; energy numbers"
+    },
+    {
+      "week": 11,
+      "theme": "Should II: experiments",
+      "milestone": "**All Should done**: experiment grid runs end to end; research results"
+    },
+    {
+      "week": 12,
+      "theme": "Stretch / buffer",
+      "milestone": "Whatever Stretch items fit (INT4, adaptive precision, chunked prefill, prefix caching, LMSYS, Azure)"
+    },
+    {
+      "week": 13,
+      "theme": "Finish",
+      "milestone": "Final charts, README, design.md, demo script, blog outline, Q&A rehearsal"
+    }
+  ],
+  "days": [
+    {
+      "id": "A-W1-D1",
+      "track": "A",
+      "week": 1,
+      "day": 1,
+      "title": "Tokens & tokenization · build: env + Qwen tokenizer exploration notebook",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "A-W1-D2",
+      "track": "A",
+      "week": 1,
+      "day": 2,
+      "title": "Embeddings, unembedding, logits, softmax with temperature · build: `scripts/inspect_model.py`: config + state_dict shapes",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "A-W1-D3",
+      "track": "A",
+      "week": 1,
+      "day": 3,
+      "title": "Self-attention: Q/K/V, attention pattern, masking · build: weight→role map + param count (`docs/model-map.md`)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "A-W1-D4",
+      "track": "A",
+      "week": 1,
+      "day": 4,
+      "title": "Multi-head → grouped-query attention; the decoder block · build: compute KV bytes/token from config in code (`folio/utils/memory.py`)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "A-W1-D5",
+      "track": "A",
+      "week": 1,
+      "day": 5,
+      "title": "Autoregressive generation, prefill vs decode, the KV cache idea · build: `scripts/hf_baseline.py`: HF `generate()` + timing (shared script)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "A-W1-D6",
+      "track": "A",
+      "week": 1,
+      "day": 6,
+      "title": "Integration: merge interfaces.py, CI green, everyone runs the baseline, tag v0.1",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned",
+      "shared": true
+    },
+    {
+      "id": "A-W2-D1",
+      "track": "A",
+      "week": 2,
+      "day": 1,
+      "title": "Reading `modeling_qwen2.py` + safetensors weight loader (`folio/model/loader.py`), tiny random config for CI",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W2-D2",
+      "track": "A",
+      "week": 2,
+      "day": 2,
+      "title": "Token embedding + RMSNorm, equivalence tests vs `Qwen2RMSNorm`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W2-D3",
+      "track": "A",
+      "week": 2,
+      "day": 3,
+      "title": "RoPE I: rotation speeds and the cos/sin cache",
+      "tier": "Must",
+      "kind": "build",
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "Attention by itself has no idea which token came first: shuffle the words and the scores don't change. Qwen2 fixes this with [[rope|rotary position embeddings]], which rotate each [[query-key-value|query and key]] vector by an angle that depends on its position. Today you build the table of angles (the cos/sin cache) that every attention layer will read from. Tomorrow you apply it. This is on the path to the Week 2 milestone: every module matches Hugging Face.",
+      "explainer": "**Intuition.** Picture a clock hand for every pair of numbers in a query vector. At position 0 the hand is where the model left it. At position 1 it has turned a little, at position 2 a little more. Two tokens that are 5 apart always differ by the same amount of turning, wherever they sit in the text. Attention compares queries and keys with a dot product, and the dot product of two rotated vectors depends only on the *difference* of their angles. So attention ends up seeing *relative* distance for free.\n\n**Mechanics.** A Qwen2 attention head works on vectors of size [[head-dim|head_dim]] = 64 (896 hidden / 14 heads). RoPE splits those 64 numbers into 32 pairs and gives each pair its own rotation speed ω<sub>i</sub>. Pair 0 spins fast, pair 31 barely moves. Fast pairs tell apart neighbouring tokens; slow pairs tell apart tokens thousands of positions apart.\n\n**The math you need.** For pair *i* (0…31) and position *p*:\n\n```\nω_i   = θ^(−2i / 64)          θ = rope_theta = 1,000,000 for Qwen2.5\nangle = p · ω_i\n```\n\nWith real numbers: ω<sub>0</sub> = 1.0 radian per token (a full turn every 6.3 tokens). ω<sub>1</sub> ≈ 0.649. ω<sub>31</sub> = 10<sup>−5.8125</sup> ≈ 1.54 × 10<sup>−6</sup>, which takes about 4 million tokens to turn once. Qwen uses θ = 1,000,000 instead of the original 10,000 so that its slowest pairs still haven't wrapped around at its 32,768-token context.\n\n**The cache.** The angles never change, so we compute them once. Build `freqs = outer(positions, ω)` with shape `[max_positions, 32]`. Then concatenate it with itself to get `[max_positions, 64]`, and store `cos` and `sin` of that. The concatenation (rather than interleaving) matters: Hugging Face's Qwen2 pairs dimension *j* with dimension *j + 32* (the \"rotate_half\" layout). The pretrained weights were trained with that pairing, so we must copy it exactly.\n\n**In Folio.** `folio/model/rope.py` holds a `RotaryCache` built once per model from `config.rope_theta` and `head_dim`. At every forward step, attention asks it for the rows matching each token's [[position]]. That's why positions are an explicit input to `ModelRunner.forward`: in a batch, every sequence has its own positions.",
+      "eighty_twenty": {
+        "focus": [
+          "Rotation by position makes the q·k dot product depend on the *distance* between tokens.",
+          "32 pairs, 32 speeds: ω_i = θ^(−2i/64), from fast (1 rad/token) to very slow.",
+          "The cache is just cos and sin of `positions × ω`, laid out as `cat(freqs, freqs)` to match HF."
+        ],
+        "skip": [
+          "The complex-number derivation in the RoFormer paper.",
+          "RoPE scaling variants (YaRN, NTK, dynamic): Qwen2.5-0.5B uses plain RoPE.",
+          "Applying the rotation to q and k. That's tomorrow."
+        ]
+      },
+      "resource": {
+        "title": "Rotary Positional Embeddings: Combining Absolute and Relative",
+        "author": "Efficient NLP (YouTube)",
+        "type": "video",
+        "url": "https://www.youtube.com/watch?v=o29P0Kpobz0",
+        "locator": "00:00–10:38: chapters Introduction, Absolute positional embeddings (1:22), Relative positional embeddings (3:19), Rotary positional embeddings (5:51), Matrix formulation (7:56), Implementation (9:31). Stop at \"Experiments and conclusion\" (10:38).",
+        "minutes": 13,
+        "focus": [
+          "Why absolute embeddings (added vectors) don't generalize to unseen positions (1:22–3:19).",
+          "The 2D picture at 5:51: rotating a vector by m·θ, and why the angle between two rotated vectors depends only on the position difference.",
+          "The block-diagonal rotation matrix at 7:56: each pair of dimensions gets its own speed.",
+          "The implementation chapter (9:31): you never build the matrix; you multiply by cos and sin element-wise."
+        ],
+        "skip": [
+          "Experiments and conclusion (10:38 to the end).",
+          "Don't pause to re-derive the matrix algebra; the 2D picture is enough today."
+        ],
+        "verified": {
+          "date": "2026-11-26",
+          "how": "Chapter list from the video's description, fetched from youtube.com; length 11 min."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/rope.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_rope.py",
+            "action": "create"
+          },
+          {
+            "path": "notes/a/W2D3.md",
+            "action": "create",
+            "note": "Feynman note"
+          }
+        ],
+        "signatures": "def rope_inv_freq(head_dim: int, theta: float) -> torch.Tensor:\n    \"\"\"Rotation speed of each dimension pair: theta ** (-2i / head_dim), i = 0..head_dim/2 - 1.\n\n    Returns float32 tensor of shape [head_dim // 2]. For Qwen2.5-0.5B: shape [32],\n    first value 1.0, last value ~1.54e-6.\n    \"\"\"\n\nclass RotaryCache:\n    \"\"\"Precomputed cos/sin tables for rotary position embeddings (HF rotate_half layout).\"\"\"\n\n    def __init__(self, head_dim: int, theta: float, max_positions: int,\n                 device: torch.device | None = None) -> None: ...\n\n    def lookup(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:\n        \"\"\"positions: int64 [num_tokens] -> (cos, sin), each float32 [num_tokens, head_dim].\"\"\"",
+        "tasks": [
+          {
+            "id": "skeleton",
+            "text": "Create the branch and paste the starter files below.",
+            "minutes": 3
+          },
+          {
+            "id": "inv-freq",
+            "text": "Implement `rope_inv_freq` (one line of tensor math). Check that `rope_inv_freq(64, 1e6)[:2]` prints `tensor([1.0000, 0.6494])`.",
+            "minutes": 7
+          },
+          {
+            "id": "cache",
+            "text": "Build `freqs`, `emb = cat(freqs, freqs)` and store `self.cos` and `self.sin` in `RotaryCache.__init__`.",
+            "minutes": 10
+          },
+          {
+            "id": "lookup",
+            "text": "Implement `lookup` by indexing the tables with `positions`.",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Write the four tests below, including the comparison with HF's `Qwen2RotaryEmbedding`.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Run `pytest -q tests/model/test_rope.py && ruff check . && ruff format --check .`, then commit, push and open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/rope.py",
+            "lang": "python",
+            "code": "\"\"\"Rotary position embeddings (RoPE) for Qwen2: frequencies and the cos/sin cache.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\n\ndef rope_inv_freq(head_dim: int, theta: float) -> torch.Tensor:\n    \"\"\"Rotation speed of each dimension pair: theta ** (-2i / head_dim).\"\"\"\n    assert head_dim % 2 == 0, \"RoPE rotates pairs, so head_dim must be even\"\n    # TODO: exponents = torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim\n    # TODO: return 1.0 / (theta ** exponents)      -> shape [head_dim // 2]\n    raise NotImplementedError\n\n\nclass RotaryCache:\n    \"\"\"Precomputed cos/sin tables, HF 'rotate_half' layout: dim j pairs with dim j + head_dim/2.\"\"\"\n\n    def __init__(self, head_dim: int, theta: float, max_positions: int,\n                 device: torch.device | None = None) -> None:\n        self.head_dim = head_dim\n        self.max_positions = max_positions\n        inv_freq = rope_inv_freq(head_dim, theta).to(device)\n        # TODO: positions = torch.arange(max_positions, dtype=torch.float32, device=device)\n        # TODO: freqs = torch.outer(positions, inv_freq)        -> [max_positions, head_dim // 2]\n        # TODO: emb = torch.cat([freqs, freqs], dim=-1)         -> [max_positions, head_dim]\n        # TODO: self.cos = emb.cos(); self.sin = emb.sin()\n        raise NotImplementedError\n\n    def lookup(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:\n        \"\"\"positions: int64 [num_tokens] -> (cos, sin), each [num_tokens, head_dim].\"\"\"\n        if positions.max().item() >= self.max_positions:\n            raise ValueError(\"position beyond the RoPE cache; raise max_positions\")\n        # TODO: return self.cos[positions], self.sin[positions]\n        raise NotImplementedError\n"
+          },
+          {
+            "path": "tests/model/test_rope.py",
+            "lang": "python",
+            "code": "import math\n\nimport pytest\nimport torch\n\nfrom folio.model.rope import RotaryCache, rope_inv_freq\n\nHEAD_DIM, THETA = 64, 1_000_000.0  # Qwen2.5-0.5B: 896 / 14 heads, rope_theta\n\n\ndef test_inv_freq_values():\n    f = rope_inv_freq(HEAD_DIM, THETA)\n    assert f.shape == (32,) and f.dtype == torch.float32\n    # TODO: f[0] == 1.0; f[1] ~= 1e6 ** (-1/32) ~= 0.64938; f[31] ~= 10 ** -5.8125 ~= 1.5399e-6\n\n\ndef test_position_zero_is_identity():\n    cache = RotaryCache(HEAD_DIM, THETA, max_positions=128)\n    cos, sin = cache.lookup(torch.tensor([0]))\n    # TODO: cos is all ones, sin is all zeros\n\n\ndef test_rotate_half_layout():\n    cache = RotaryCache(HEAD_DIM, THETA, max_positions=128)\n    # TODO: first half of every row equals the second half (cat(freqs, freqs))\n\n\ndef test_matches_hf():\n    transformers = pytest.importorskip(\"transformers\")\n    from transformers.models.qwen2.modeling_qwen2 import Qwen2RotaryEmbedding\n    cfg = transformers.Qwen2Config(hidden_size=896, num_attention_heads=14,\n                                   num_key_value_heads=2, rope_theta=THETA)\n    hf = Qwen2RotaryEmbedding(config=cfg)\n    pos = torch.tensor([[0, 1, 5, 100, 2047]])\n    hf_cos, hf_sin = hf(torch.zeros(1, 5, HEAD_DIM), pos)   # each [1, 5, 64]\n    # TODO: compare with RotaryCache(...).lookup(pos[0]) using torch.testing.assert_close(atol=1e-6, rtol=0)\n"
+          }
+        ],
+        "equations": "```\nω_i        = θ^(−2i/d)            i = 0 … d/2 − 1,  d = 64, θ = 1e6\nfreqs[p,i] = p · ω_i               shape [P, 32]\nemb        = [freqs | freqs]       shape [P, 64]\ncos, sin   = cos(emb), sin(emb)\n```\nMemory: `P × 64 × 4 B` per table, so 1 MiB each for P = 4,096 and 8 MiB each for the full 32,768.",
+        "acceptance": [
+          "All four tests in `tests/model/test_rope.py` pass on CPU.",
+          "`RotaryCache` matches HF's `Qwen2RotaryEmbedding` to `atol=1e-6` at positions 0, 1, 5, 100 and 2047.",
+          "`lookup` raises a clear error for a position past `max_positions`.",
+          "`notes/a/W2D3.md` exists and explains RoPE in your own words."
+        ],
+        "tests": [
+          {
+            "name": "test_inv_freq_values",
+            "cases": "Shape `(32,)`, float32. `f[0] == 1.0` exactly; `f[1] ≈ 0.64938` (rtol 1e-5); `f[31] ≈ 1.5399e-6` (rtol 1e-4)."
+          },
+          {
+            "name": "test_position_zero_is_identity",
+            "cases": "`cos[0]` all 1.0 and `sin[0]` all 0.0, because the angle at position 0 is 0."
+          },
+          {
+            "name": "test_rotate_half_layout",
+            "cases": "`cache.cos[:, :32] == cache.cos[:, 32:]`, and the same for `sin`."
+          },
+          {
+            "name": "test_matches_hf",
+            "cases": "Positions `[0, 1, 5, 100, 2047]`: cos and sin equal HF's to atol 1e-6. Skipped automatically if `transformers` isn't installed."
+          }
+        ],
+        "hints": [
+          "`torch.arange(0, 64, 2)` gives `[0, 2, 4, …, 62]`: 32 values. Dividing by 64 gives the exponents `2i/64`.",
+          "`torch.outer(a, b)` returns a matrix where `out[p, i] = a[p] * b[i]`. That's exactly `position × speed`.",
+          "If `test_matches_hf` fails by a constant factor, check you used `theta ** -x` and not `theta ** x`. If it fails only in the second half of each row, you interleaved instead of concatenating."
+        ],
+        "solution": {
+          "path": "folio/model/rope.py",
+          "lang": "python",
+          "code": "def rope_inv_freq(head_dim: int, theta: float) -> torch.Tensor:\n    assert head_dim % 2 == 0\n    exponents = torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim\n    return 1.0 / (theta ** exponents)\n\n\nclass RotaryCache:\n    def __init__(self, head_dim, theta, max_positions, device=None):\n        self.head_dim, self.max_positions = head_dim, max_positions\n        inv_freq = rope_inv_freq(head_dim, theta).to(device)\n        positions = torch.arange(max_positions, dtype=torch.float32, device=device)\n        freqs = torch.outer(positions, inv_freq)\n        emb = torch.cat([freqs, freqs], dim=-1)\n        self.cos, self.sin = emb.cos(), emb.sin()\n\n    def lookup(self, positions):\n        if positions.max().item() >= self.max_positions:\n            raise ValueError(\"position beyond the RoPE cache; raise max_positions\")\n        return self.cos[positions], self.sin[positions]\n"
+        }
+      },
+      "hard_part": [
+        {
+          "step": "Compute `rope_inv_freq(64, 1e6)` in a REPL and check the first, second and last values against the numbers above.",
+          "minutes": 5
+        },
+        {
+          "step": "Build `freqs` for 8 positions and print its shape (`[8, 32]`) and row 1 (it should equal `inv_freq`).",
+          "minutes": 5
+        },
+        {
+          "step": "Concatenate to `[8, 64]`, take cos/sin, and confirm row 0 is all ones and all zeros.",
+          "minutes": 5
+        },
+        {
+          "step": "Run HF's `Qwen2RotaryEmbedding` on the same positions and diff the two. Any mismatch is a layout or sign bug.",
+          "minutes": 10
+        }
+      ],
+      "git": {
+        "branch": "a/w2d3-rope-cache",
+        "commits": [
+          "feat(model): add RoPE frequencies and cos/sin cache",
+          "test(model): compare RoPE cache with HF Qwen2RotaryEmbedding"
+        ],
+        "pr_title": "feat(model): RoPE frequencies + cos/sin cache (A-W2-D3)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W2-D3 · RoPE I: rotation speeds and the cos/sin cache",
+          "body": "Implement `rope_inv_freq` and `RotaryCache` in `folio/model/rope.py`.\n\n- [ ] inv_freq matches the worked values (1.0, 0.6494, 1.54e-6)\n- [ ] cache matches HF Qwen2RotaryEmbedding to 1e-6\n- [ ] notes/a/W2D3.md committed\n\nMilestone: Week 2 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why does `rope_inv_freq(64, θ)` return 32 values, not 64?",
+          "a": "RoPE rotates *pairs* of dimensions, and each pair needs one speed. 64 dimensions make 32 pairs. The cache duplicates the 32 angles (`cat(freqs, freqs)`) so both members of a pair see the same angle."
+        },
+        {
+          "kind": "why",
+          "q": "Why does Qwen2.5 use θ = 1,000,000 instead of the original 10,000?",
+          "a": "A larger θ makes the slowest pairs turn more slowly (ω₃₁ ≈ 1.5e-6 instead of ≈ 1.3e-4). Their angles stay unique over long distances, so positions far apart in a 32,768-token context don't alias onto each other."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would break if you built the table as interleaved `[f0, f0, f1, f1, …]` instead of `cat(freqs, freqs)`?",
+          "a": "Your pairing would differ from the one the pretrained weights were trained with (HF pairs dimension j with j + 32). The cache would still look plausible, but the rotated q and k would be wrong, logits would stop matching HF, and generated text would degrade. `test_matches_hf` catches it."
+        },
+        {
+          "kind": "apply",
+          "q": "What is the angle of pair 0 at position 100? Of pair 31?",
+          "a": "Pair 0: 100 × 1.0 = 100 rad (about 15.9 full turns). Pair 31: 100 × 1.54e-6 ≈ 1.5e-4 rad, almost no rotation at all."
+        }
+      ],
+      "feynman": "In `notes/a/W2D3.md`, explain to a friend who knows only basic linear algebra why rotating query and key vectors by a position-dependent angle lets attention see how far apart two tokens are.",
+      "interview": [
+        {
+          "q": "How does RoPE encode relative position, and why is that better than learned absolute position embeddings?",
+          "a": "RoPE rotates each pair of q and k dimensions by an angle proportional to the token's position. The dot product of a query rotated by mθ and a key rotated by nθ equals the unrotated dot product rotated by (m − n)θ, so attention scores depend on relative distance, not absolute index. Unlike learned absolute embeddings, there's no table to outgrow, nothing is added to the residual stream, and it applies inside every attention layer. Different pairs rotate at geometrically spaced speeds, so the model can resolve both nearby and distant offsets."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W2-D1",
+            "note": "the config loader provides rope_theta and head_dim"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W2-D4",
+            "note": "applying the rotation to q and k reads this cache"
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-W2-D4",
+      "track": "A",
+      "week": 2,
+      "day": 4,
+      "title": "RoPE II: `rotate_half`, applying to q/k at arbitrary positions, test vs HF `apply_rotary_pos_emb`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W2-D5",
+      "track": "A",
+      "week": 2,
+      "day": 5,
+      "title": "GQA attention I: q/k/v projections **with bias**, reshape to heads, `repeat_kv` (×7), causal mask (manual softmax)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W2-D6",
+      "track": "A",
+      "week": 2,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W3-D1",
+      "track": "A",
+      "week": 3,
+      "day": 1,
+      "title": "GQA attention II: o_proj, SDPA path, equivalence test vs `Qwen2Attention`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W3-D2",
+      "track": "A",
+      "week": 3,
+      "day": 2,
+      "title": "SwiGLU MLP (gate/up/down, SiLU), test vs `Qwen2MLP`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W3-D3",
+      "track": "A",
+      "week": 3,
+      "day": 3,
+      "title": "Decoder block: pre-norm residual stream; stack 24 layers + final norm + tied LM head",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W3-D4",
+      "track": "A",
+      "week": 3,
+      "day": 4,
+      "title": "Full-model logits vs HF; layer-by-layer diff debugging with `hidden_states`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W3-D5",
+      "track": "A",
+      "week": 3,
+      "day": 5,
+      "title": "Greedy loop (no cache) + chat template; sensible text; first `@pytest.mark.model` test",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W3-D6",
+      "track": "A",
+      "week": 3,
+      "day": 6,
+      "title": "Integration day (no-cache runner handed to C)",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W4-D1",
+      "track": "A",
+      "week": 4,
+      "day": 1,
+      "title": "Sampler: greedy, temperature, top-k, top-p, seeded generator (`folio/model/sampler.py`)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W4-D2",
+      "track": "A",
+      "week": 4,
+      "day": 2,
+      "title": "KV cache from first principles; contiguous cache class (`folio/cache/contiguous.py`)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W4-D3",
+      "track": "A",
+      "week": 4,
+      "day": 3,
+      "title": "Separate prefill and decode paths; position offsets into RoPE",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W4-D4",
+      "track": "A",
+      "week": 4,
+      "day": 4,
+      "title": "Token-identical greedy vs HF `generate(do_sample=False)`, EOS {151645, 151643}",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W4-D5",
+      "track": "A",
+      "week": 4,
+      "day": 5,
+      "title": "Cache vs no-cache speedup; decode is memory-bound (roofline intuition)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W4-D6",
+      "track": "A",
+      "week": 4,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W5-D1",
+      "track": "A",
+      "week": 5,
+      "day": 1,
+      "title": "Packed variable-length batching: concat tokens, `cu_seqlens`, per-seq positions; `AttnMetadata`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W5-D2",
+      "track": "A",
+      "week": 5,
+      "day": 2,
+      "title": "Per-sequence (block-diagonal) causal mask for packed prefill",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W5-D3",
+      "track": "A",
+      "week": 5,
+      "day": 3,
+      "title": "Packed prefill through the full model = per-sequence runs",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W5-D4",
+      "track": "A",
+      "week": 5,
+      "day": 4,
+      "title": "Packed decode (one token per seq, per-seq contiguous caches)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W5-D5",
+      "track": "A",
+      "week": 5,
+      "day": 5,
+      "title": "`ModelRunner.forward` to spec; parity tests against `FakeModelRunner` contract",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W5-D6",
+      "track": "A",
+      "week": 5,
+      "day": 6,
+      "title": "Integration day (real continuous batching end to end)",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W6-D1",
+      "track": "A",
+      "week": 6,
+      "day": 1,
+      "title": "Paged KV layout `[num_blocks, block_size, kv_heads, head_dim]` per layer; slot = block·16 + offset",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W6-D2",
+      "track": "A",
+      "week": 6,
+      "day": 2,
+      "title": "Write path: scatter K/V via `slot_mapping`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W6-D3",
+      "track": "A",
+      "week": 6,
+      "day": 3,
+      "title": "Read path: block-table gather to per-seq K/V",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W6-D4",
+      "track": "A",
+      "week": 6,
+      "day": 4,
+      "title": "Paged attention for prefill + decode; paged = contiguous test",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W6-D5",
+      "track": "A",
+      "week": 6,
+      "day": 5,
+      "title": "Edge cases: lengths 15/16/17, shuffled block tables; read nano-vllm `store_kvcache`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W6-D6",
+      "track": "A",
+      "week": 6,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W7-D1",
+      "track": "A",
+      "week": 7,
+      "day": 1,
+      "title": "Wire `ModelRunner` to `SchedulerOutput` (slot mappings + block tables from B)",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W7-D2",
+      "track": "A",
+      "week": 7,
+      "day": 2,
+      "title": "End-to-end paged token-match test through `Engine`",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W7-D3",
+      "track": "A",
+      "week": 7,
+      "day": 3,
+      "title": "`torch.profiler` basics; profile one decode step",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W7-D4",
+      "track": "A",
+      "week": 7,
+      "day": 4,
+      "title": "Top-3 hotspots → `docs/design.md` profiling section; one cheap fix",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W7-D5",
+      "track": "A",
+      "week": 7,
+      "day": 5,
+      "title": "Pre-allocate KV pool from the block count; verify bytes vs formula",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W7-D6",
+      "track": "A",
+      "week": 7,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W8-D1",
+      "track": "A",
+      "week": 8,
+      "day": 1,
+      "title": "Quantization first principles: scale, zero-point, symmetric absmax; round-trip error tests",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W8-D2",
+      "track": "A",
+      "week": 8,
+      "day": 2,
+      "title": "Granularity: per-token vs per-head vs per-channel; measure on real captured K/V",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W8-D3",
+      "track": "A",
+      "week": 8,
+      "day": 3,
+      "title": "INT8 paged cache: int8 storage + FP16 scales, quantize on write",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W8-D4",
+      "track": "A",
+      "week": 8,
+      "day": 4,
+      "title": "Dequantize on read; greedy-agreement drift test",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W8-D5",
+      "track": "A",
+      "week": 8,
+      "day": 5,
+      "title": "WikiText-2 perplexity harness (sliding window); FP16 vs INT8 perplexity",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W8-D6",
+      "track": "A",
+      "week": 8,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W9-D1",
+      "track": "A",
+      "week": 9,
+      "day": 1,
+      "title": "Cross-read Track B: scheduler + block manager, alongside nano-vllm `scheduler.py`; write 5 questions for B",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W9-D2",
+      "track": "A",
+      "week": 9,
+      "day": 2,
+      "title": "Cross-read Track C: async bridge + load generator; trace one request through the code",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W9-D3",
+      "track": "A",
+      "week": 9,
+      "day": 3,
+      "title": "Property-based tests (Hypothesis) for the paged write/gather path",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W9-D4",
+      "track": "A",
+      "week": 9,
+      "day": 4,
+      "title": "`docs/design.md` draft: model and cache decisions in ADR format",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W9-D5",
+      "track": "A",
+      "week": 9,
+      "day": 5,
+      "title": "Catch-up slot, then a full-engine run on Colab (T4) with INT8",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W9-D6",
+      "track": "A",
+      "week": 9,
+      "day": 6,
+      "title": "Integration day + mid-project review",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W10-D1",
+      "track": "A",
+      "week": 10,
+      "day": 1,
+      "title": "Quality table: perplexity across FP16/INT8 × block sizes",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W10-D2",
+      "track": "A",
+      "week": 10,
+      "day": 2,
+      "title": "Per-layer quantization error: which layers' K/V suffer most",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W10-D3",
+      "track": "A",
+      "week": 10,
+      "day": 3,
+      "title": "Profile dequantization overhead in decode (`torch.profiler`)",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W10-D4",
+      "track": "A",
+      "week": 10,
+      "day": 4,
+      "title": "Vectorize the INT8 dequant + gather hot path; re-measure",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W10-D5",
+      "track": "A",
+      "week": 10,
+      "day": 5,
+      "title": "Export `results/quality.json` for the experiment grid",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W10-D6",
+      "track": "A",
+      "week": 10,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W11-D1",
+      "track": "A",
+      "week": 11,
+      "day": 1,
+      "title": "Quality axis of the grid runs (perplexity per precision setting)",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W11-D2",
+      "track": "A",
+      "week": 11,
+      "day": 2,
+      "title": "Greedy agreement vs FP16 on the ShareGPT 1,000-prompt sample",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W11-D3",
+      "track": "A",
+      "week": 11,
+      "day": 3,
+      "title": "Perplexity vs context length under INT8",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W11-D4",
+      "track": "A",
+      "week": 11,
+      "day": 4,
+      "title": "Quality results notebook + charts",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W11-D5",
+      "track": "A",
+      "week": 11,
+      "day": 5,
+      "title": "A's results section for `docs/design.md`",
+      "tier": "Should",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W11-D6",
+      "track": "A",
+      "week": 11,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W12-D1",
+      "track": "A",
+      "week": 12,
+      "day": 1,
+      "title": "INT4 nibble packing: pack/unpack two values per byte",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W12-D2",
+      "track": "A",
+      "week": 12,
+      "day": 2,
+      "title": "INT4 KV cache with group scales",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W12-D3",
+      "track": "A",
+      "week": 12,
+      "day": 3,
+      "title": "INT4 perplexity + memory numbers",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W12-D4",
+      "track": "A",
+      "week": 12,
+      "day": 4,
+      "title": "Adaptive-precision hook (precision per block)",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W12-D5",
+      "track": "A",
+      "week": 12,
+      "day": 5,
+      "title": "lm-eval accuracy on one small task (FP16 vs INT8)",
+      "tier": "Stretch",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W12-D6",
+      "track": "A",
+      "week": 12,
+      "day": 6,
+      "title": "Integration day",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    },
+    {
+      "id": "A-W13-D1",
+      "track": "A",
+      "week": 13,
+      "day": 1,
+      "title": "Final quality runs on the benchmark GPU",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W13-D2",
+      "track": "A",
+      "week": 13,
+      "day": 2,
+      "title": "Final `docs/design.md` A sections: model, paged attention, quantization, rejected alternatives",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W13-D3",
+      "track": "A",
+      "week": 13,
+      "day": 3,
+      "title": "Q&A rehearsal I: own track",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W13-D4",
+      "track": "A",
+      "week": 13,
+      "day": 4,
+      "title": "Cross-teach: explain B's scheduler and C's metrics back to the team",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W13-D5",
+      "track": "A",
+      "week": 13,
+      "day": 5,
+      "title": "Demo rehearsal + resume bullet with real numbers",
+      "tier": "Must",
+      "kind": "build",
+      "status": "planned"
+    },
+    {
+      "id": "A-W13-D6",
+      "track": "A",
+      "week": 13,
+      "day": 6,
+      "title": "Final integration: v1.0",
+      "tier": "Must",
+      "kind": "integration",
+      "status": "planned"
+    }
+  ]
+}

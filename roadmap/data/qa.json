@@ -1,0 +1,67 @@
+{
+  "topics": [
+    "Fundamentals",
+    "Model",
+    "KV cache",
+    "Batching",
+    "Paged memory",
+    "Scheduling",
+    "Quantization",
+    "Serving",
+    "Metrics",
+    "Energy",
+    "Experiments",
+    "Design decisions"
+  ],
+  "questions": [
+    {
+      "id": "kv-bytes",
+      "topic": "KV cache",
+      "tracks": [
+        "all"
+      ],
+      "days": [
+        "A-W1-D4"
+      ],
+      "q": "How many bytes of KV cache does one token cost in Qwen2.5-0.5B at FP16, and where does each factor come from?",
+      "a": "2 (K and V) × 24 layers × 2 KV heads × 64 head_dim × 2 bytes = 12,288 bytes. Layers and KV heads come from config.json; head_dim is hidden size 896 ÷ 14 query heads. GQA is why the KV head count is 2, not 14."
+    },
+    {
+      "id": "why-rope-relative",
+      "topic": "Model",
+      "tracks": [
+        "A",
+        "all"
+      ],
+      "days": [
+        "A-W2-D3"
+      ],
+      "q": "Why does rotating queries and keys by position make attention depend on relative distance?",
+      "a": "A rotation by angle a followed by the inverse of rotation b equals a rotation by a − b. The q·k dot product after rotating q by mω and k by nω therefore depends only on (m − n)ω, the distance, not on m and n separately."
+    },
+    {
+      "id": "preempted-state",
+      "topic": "Scheduling",
+      "tracks": [
+        "B"
+      ],
+      "days": [
+        "B-W2-D1"
+      ],
+      "q": "Why does Folio's Sequence have a PREEMPTED state instead of moving preempted requests back to WAITING?",
+      "a": "A preempted request has already produced output tokens whose KV cache was freed. On resume it must re-prefill prompt + output, not just the prompt, and the metrics should count it as a preemption. A separate state keeps that fact visible to the scheduler, the runner and the benchmarks."
+    },
+    {
+      "id": "sse-vs-ws",
+      "topic": "Serving",
+      "tracks": [
+        "C"
+      ],
+      "days": [
+        "C-W2-D3"
+      ],
+      "q": "Why stream tokens with Server-Sent Events rather than WebSockets?",
+      "a": "Token streaming is one-way, and SSE is plain HTTP: it works through proxies and curl, needs no upgrade handshake, and is what the OpenAI API and SDK use. WebSockets add a bidirectional protocol Folio doesn't need."
+    }
+  ]
+}
