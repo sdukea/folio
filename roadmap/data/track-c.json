@@ -6611,60 +6611,1071 @@
       "track": "C",
       "week": 7,
       "day": 1,
-      "title": "Memory-cap experiment design: defining \"max simultaneous users\"",
+      "title": "Designing the memory-cap experiment",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "\"Paged memory lets more users fit under the same cap\" is Folio's central measurable claim. Before running anything, you define exactly what \"users that fit\" means, how it's measured, what the formula predicts, and which variables change. A sloppy definition would make the memory chart meaningless.",
+      "explainer": "**The question.** Under a fixed memory cap, how many requests can Folio serve *simultaneously*, with paged KV memory vs contiguous (reserved) KV memory?\n\n**Defining \"simultaneous users\".** Send a burst of N identical requests at once (prompt P tokens, exactly O output tokens), with `max_num_seqs` set far above N so the slot limit never binds. Folio can serve N simultaneously if, during the run, **all N run at the same time** (peak `running == N` in engine stats) **with zero preemptions**. The *maximum simultaneous users* is the largest N for which that holds, found by sweeping N.\n\n**Fixed output length.** Real models stop at EOS unpredictably, which would make lengths (and memory use) random. Benchmarks commonly force exact lengths: add `ignore_eos: bool = False` to `SamplingParams` (an `interfaces.py` change all three approve) so the engine keeps generating until `max_tokens`. vLLM's benchmarks use the same option.\n\n**Predictions from the formula** (so the experiment can confirm or refute them). With P = 512, O = 512, each request ends with 1,024 tokens = 64 blocks:\n- **paged** (blocks allocated on demand): 4,531 blocks at a 2 GiB cap ÷ 64 ≈ **70 users** (minus the watermark);\n- **reserved** (each request reserves `max_model_len` = 2,048 tokens up front, emulating per-request contiguous buffers): 4,531 ÷ 128 = **35 users**.\n\nPaging's win here comes from not reserving for tokens that never exist. If requests used their whole 2,048-token budget, the two would tie, which is why the realistic workload matters.\n\n**Variables.**\n- Independent: cap (1.5, 2, 3 GiB), KV mode (paged, reserved), later precision (FP16, INT8; C-W8-D5).\n- Dependent: max simultaneous users; for a fixed N above the limit, preemptions, throughput and TTFT p99.\n- Controls: T4 GPU, FP16, P = 512, O = 512 (`ignore_eos`), max_model_len 2,048, watermark 1%, same commit.\n\n**A second, realistic variant.** ShareGPT prompts with their real output lengths (`ignore_eos`, capped at 1,024) instead of fixed P/O. Here paged's advantage reflects real length variance.\n\n**Write it down.** `docs/experiments/memory-cap.md`: question, definition, predictions, variables, procedure, what would count as surprising. This document *is* the experiment's spec.",
+      "eighty_twenty": {
+        "focus": [
+          "Max simultaneous users = largest N where all N run at once with zero preemptions (slot limit not binding).",
+          "ignore_eos makes output lengths exact; predictions: paged ≈ 70, reserved = 35 at 2 GiB (P = O = 512).",
+          "IVs: cap, KV mode (later precision); controls fixed; write the spec first."
+        ],
+        "skip": [
+          "Energy (Week 10).",
+          "Latency targets (goodput comes later).",
+          "INT8 (C-W8-D5 adds it)."
+        ]
+      },
+      "resource": {
+        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
+        "author": "Woosuk Kwon et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2309.06180",
+        "locator": "Section 6.2 \"Basic Sampling\" (results and the figure on the average number of batched requests).",
+        "minutes": 8,
+        "focus": [
+          "How the paper relates memory efficiency to the number of requests batched together.",
+          "The workloads (ShareGPT vs Alpaca) and why length distribution matters.",
+          "How results are presented."
+        ],
+        "skip": [
+          "Parallel sampling and beam search (6.3)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (4.5 Scheduling and Preemption, 6.1 Experimental Setup, 6.2 Basic Sampling, 7.3 Comparing Recomputation and Swapping, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "docs/experiments/memory-cap.md",
+            "action": "create"
+          },
+          {
+            "path": "folio/interfaces.py",
+            "action": "edit",
+            "note": "SamplingParams.ignore_eos (all three approve)"
+          },
+          {
+            "path": "folio/engine/stop.py",
+            "action": "edit",
+            "note": "respect ignore_eos (B reviews)"
+          },
+          {
+            "path": "folio/bench/memcap.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def predict_max_users(num_blocks: int, tokens_per_request: int, mode: str, max_model_len: int = 2048, watermark_blocks: int = 0) -> int: ...\nasync def burst_once(base_url: str, n: int, prompt_tokens: int, output_tokens: int) -> dict:\n    \"\"\"Send n identical requests at once; return peak running, preemptions, completed.\"\"\"",
+        "tasks": [
+          {
+            "id": "spec",
+            "text": "Write `docs/experiments/memory-cap.md` (question, definition, predictions, variables, procedure).",
+            "minutes": 12
+          },
+          {
+            "id": "ignore-eos",
+            "text": "Add `ignore_eos` to SamplingParams and the stop checker (PR approved by A and B); expose it in the API as an extra field.",
+            "minutes": 8
+          },
+          {
+            "id": "predict",
+            "text": "Implement `predict_max_users` and test the 70 / 35 predictions.",
+            "minutes": 7
+          },
+          {
+            "id": "burst",
+            "text": "Implement `burst_once` using stats polling for peak running and the stats' preemption count.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/memcap.py",
+            "lang": "python",
+            "code": "\"\"\"The memory-cap experiment: how many requests fit simultaneously under a cap?\"\"\"\n\nfrom __future__ import annotations\n\nfrom folio.engine.blocks import num_blocks_for\n\n\ndef predict_max_users(num_blocks, tokens_per_request, mode, max_model_len=2048, watermark_blocks=0) -> int:\n    usable = num_blocks - watermark_blocks\n    per_request = num_blocks_for(tokens_per_request) if mode == \"paged\" else num_blocks_for(max_model_len)\n    # TODO: return usable // per_request\n    raise NotImplementedError\n\n\nasync def burst_once(base_url, n, prompt_tokens, output_tokens) -> dict:\n    # TODO: reset memory peaks; send n requests at once (synthetic prompts, ignore_eos, max_tokens=output_tokens)\n    # TODO: poll /v1/engine/stats every 100 ms for peak running; read preemptions at the end\n    # TODO: return {\"n\": n, \"peak_running\": ..., \"preemptions\": ..., \"completed\": ..., \"memory\": ...}\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "The experiment spec is written and reviewed by A and B.",
+          "predict_max_users gives 70 (paged, 1,024-token requests, no watermark) and 35 (reserved, max_model_len 2,048) for 4,531 blocks.",
+          "ignore_eos works end to end (a request generates exactly max_tokens). CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_predictions",
+            "cases": "4,531 blocks: paged with 1,024 tokens → 4,531 // 64 = 70; reserved with 2,048 → 4,531 // 128 = 35."
+          },
+          {
+            "name": "test_ignore_eos",
+            "cases": "FakeModelRunner with eos_after 2 and ignore_eos=True, max_tokens 5 → 5 tokens, finish_reason 'length'."
+          },
+          {
+            "name": "test_burst_once_fake",
+            "cases": "In-process fake engine, n 4 → peak_running 4, preemptions 0."
+          }
+        ],
+        "hints": [
+          "Peak running needs polling during the burst (or a `peak_running` counter in engine stats, reset with the memory reset). A counter is more reliable than polling; ask B to add it."
+        ]
+      },
+      "git": {
+        "branch": "c/w7d1-memcap-design",
+        "commits": [
+          "docs(bench): specify the memory-cap experiment",
+          "feat(interfaces): add ignore_eos to SamplingParams",
+          "feat(bench): add memory-cap predictions and burst runner"
+        ],
+        "pr_title": "docs(bench): memory-cap experiment design (C-W7-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W7-D1 · docs(bench): memory-cap experiment design",
+          "body": "Spec + ignore_eos + memcap helpers.\n\n- [ ] spec reviewed\n- [ ] predictions 70 / 35\n- [ ] ignore_eos end to end\n\nMilestone: Week 7 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How does Folio define 'maximum simultaneous users' under a cap?",
+          "a": "The largest number N of identical requests sent at once that all run at the same time (peak running = N) with zero preemptions, with the slot limit set high enough not to bind."
+        },
+        {
+          "kind": "why",
+          "q": "Why does the experiment need ignore_eos?",
+          "a": "Without it, outputs stop at unpredictable EOS tokens, so memory use per request varies run to run and between configurations, making 'how many fit' noisy and unfair. Fixed output lengths make memory demand deterministic."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if max_num_seqs is left at 8 during the sweep?",
+          "a": "Peak running can never exceed 8, so every configuration appears to max out at 8 users: you'd be measuring the slot limit, not memory."
+        },
+        {
+          "kind": "apply",
+          "q": "Cap with 9,993 blocks, P = O = 512. Predicted paged and reserved (2,048) users?",
+          "a": "Paged: 9,993 // 64 = 156; reserved: 9,993 // 128 = 78."
+        }
+      ],
+      "feynman": "In `notes/c/W7D1.md`, explain the experiment's definition and predictions so that someone could run it without you.",
+      "interview": [
+        {
+          "q": "How did you measure the effect of paged KV memory?",
+          "a": "We fixed a memory cap and hardware, sent bursts of N identical fixed-length requests (ignore_eos), and found the largest N that all ran concurrently without preemption, for paged allocation vs per-request reservation of the max context. We compared measurements with formula predictions from bytes per token and block counts, and repeated with realistic ShareGPT length distributions."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W6-D2",
+            "note": "memory endpoint"
+          },
+          {
+            "id": "B-W7-D1",
+            "note": "--memory"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W7-D2",
+            "note": "reserved mode"
+          },
+          {
+            "id": "C-W7-D3",
+            "note": "the runs"
+          }
+        ]
+      }
     },
     {
       "id": "C-W7-D2",
       "track": "C",
       "week": 7,
       "day": 2,
-      "title": "Contiguous vs paged configs under a cap",
+      "title": "A reserved (contiguous) mode to compare against",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "To show what paging buys, Folio needs a fair baseline: the same engine, but with memory managed the old way, where each request reserves room for its maximum length up front. Today you add that mode as a flag, so the comparison changes exactly one thing.",
+      "explainer": "**What the old way does.** Before PagedAttention, serving systems (Orca, FasterTransformer, as described in the Anyscale post and vLLM §3) allocated each request a contiguous KV buffer sized for the maximum possible sequence length when it started. That reservation is held until the request finishes, even if it ends after 50 tokens.\n\n**Emulating it with blocks.** Folio doesn't need a second cache implementation to model that memory behaviour. In **reserved mode**, the BlockManager allocates `num_blocks_for(max_model_len)` blocks for a request **at admission**, all at once, and never allocates more. Admission therefore asks \"are 128 blocks free?\" (for 2,048 tokens) instead of \"are the prompt's blocks free?\". Same engine, same paged runner, same kernels; only the allocation *policy* differs, which is exactly the variable the experiment isolates.\n\nThis captures the main source of waste the vLLM paper identifies (reserved but unused slots). It doesn't capture *external* fragmentation of a real contiguous allocator, so reserved mode is, if anything, slightly generous to the old approach: a conservative baseline.\n\n**What the Anyscale post adds** (today's reading): its \"PagedAttention and vLLM\" section explains how paged memory lets vLLM batch far more sequences than systems with reserved buffers, which shows up directly as higher throughput. Folio's experiment measures the memory side of that claim on edge hardware.\n\n**Flags.** `--kv-mode paged|reserved` and `--max-model-len 2048` (B-W7-D2 added max_model_len). In reserved mode:\n- requests with `prompt + max_tokens > max_model_len` are rejected (they'd overflow their reservation);\n- `may_append` never allocates (the reservation already covers every position);\n- preemption still works (it frees the whole reservation).\n\n**Report it everywhere.** `GET /v1/engine/config` shows `kv_mode`; every results file records it via the server config. A memory chart with an unlabelled baseline is useless.",
+      "eighty_twenty": {
+        "focus": [
+          "Reserved mode: allocate num_blocks_for(max_model_len) at admission, never grow.",
+          "Same engine and kernels; only the allocation policy differs (a clean single-variable comparison).",
+          "Reserved mode models reservation waste but not external fragmentation: a conservative baseline."
+        ],
+        "skip": [
+          "A separate contiguous-cache runner.",
+          "External fragmentation simulation.",
+          "Dynamic max_model_len per request."
+        ]
+      },
+      "resource": {
+        "title": "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency",
+        "author": "Cade Daniel et al. (Anyscale blog)",
+        "type": "article",
+        "url": "https://www.anyscale.com/blog/continuous-batching-llm-inference",
+        "locator": "Section \"PagedAttention and vLLM\".",
+        "minutes": 5,
+        "focus": [
+          "How reserved per-request memory limits batch size.",
+          "How paged memory raises the number of sequences batched together.",
+          "The link between memory efficiency and throughput."
+        ],
+        "skip": [
+          "Benchmark sections (read earlier)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post; the section \"PagedAttention and vLLM\" is present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/block_manager.py",
+            "action": "edit",
+            "note": "mode='paged'|'reserved' (B reviews)"
+          },
+          {
+            "path": "folio/server/__main__.py",
+            "action": "edit",
+            "note": "--kv-mode"
+          },
+          {
+            "path": "tests/engine/test_reserved_mode.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class BlockManager:\n    def __init__(self, num_blocks: int, block_size: int = 16, watermark: float = 0.01, mode: str = \"paged\", max_model_len: int | None = None) -> None: ...",
+        "tasks": [
+          {
+            "id": "mode",
+            "text": "Add `mode` and `max_model_len` to BlockManager: reserved mode allocates the full reservation at admission and never grows.",
+            "minutes": 10
+          },
+          {
+            "id": "flag",
+            "text": "Add `--kv-mode` to the server and record it in /v1/engine/config.",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Test reserved vs paged on a tiny pool: concurrency limits match predictions; reserved never calls allocate after admission.",
+            "minutes": 13
+          },
+          {
+            "id": "equal",
+            "text": "Test outputs are identical in both modes (greedy, tiny model).",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR (reviewer: B, who owns the block manager).",
+            "minutes": 6
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/block_manager.py (reserved mode sketch)",
+            "lang": "python",
+            "code": "    def _tokens_to_reserve(self, seq) -> int:\n        if self.mode == \"reserved\":\n            return self.max_model_len                     # the whole reservation, up front\n        return seq.num_tokens                             # paged: only what exists now\n\n    def can_allocate(self, seq) -> bool:\n        needed = BlockTable(self.block_size).blocks_needed(self._tokens_to_reserve(seq))\n        return self.allocator.num_free - needed >= self.watermark_blocks\n\n    def allocate(self, seq) -> None:\n        table = self.tables[seq.request_id] = BlockTable(self.block_size)\n        table.ensure_capacity(self._tokens_to_reserve(seq), self.allocator)\n        seq.block_table = list(table.blocks)\n\n    def can_append(self, seq) -> bool:\n        if self.mode == \"reserved\":\n            return True                                   # reservation covers every position\n        # ... paged logic unchanged ...\n"
+          }
+        ],
+        "acceptance": [
+          "Reserved mode reserves max_model_len worth of blocks at admission and never allocates afterwards.",
+          "On a tiny pool, reserved mode admits fewer concurrent requests than paged, matching predict_max_users.",
+          "Outputs are identical in both modes; kv_mode is in the server config. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_reserved_allocates_once",
+            "cases": "max_model_len 64, block size 16: admission allocates 4 blocks; no further allocations during 40 decode steps."
+          },
+          {
+            "name": "test_reserved_concurrency",
+            "cases": "Pool 16 blocks, max_model_len 64: reserved admits 4 requests at once; paged (requests ending at 32 tokens) admits 8."
+          },
+          {
+            "name": "test_modes_same_outputs",
+            "cases": "Tiny model, 3 requests: identical greedy tokens in both modes."
+          },
+          {
+            "name": "test_reserved_rejects_overflow",
+            "cases": "prompt 40 + max_tokens 30 > max_model_len 64 → RequestTooLarge."
+          }
+        ],
+        "hints": [
+          "Keep the paged path untouched when mode == 'paged': every existing test must still pass."
+        ]
+      },
+      "git": {
+        "branch": "c/w7d2-reserved-mode",
+        "commits": [
+          "feat(engine): add reserved KV allocation mode as a contiguous baseline",
+          "feat(server): add --kv-mode flag"
+        ],
+        "pr_title": "feat(engine): reserved (contiguous) KV mode (C-W7-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W7-D2 · feat(engine): reserved (contiguous) KV mode",
+          "body": "Reserved-mode BlockManager + flag.\n\n- [ ] allocates once\n- [ ] concurrency matches predictions\n- [ ] same outputs\n\nMilestone: Week 7 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How many blocks does reserved mode allocate per request with max_model_len 2,048?",
+          "a": "128 (2,048 / 16), all at admission."
+        },
+        {
+          "kind": "why",
+          "q": "Why emulate the contiguous baseline with block policy instead of using the old contiguous runner?",
+          "a": "It changes only the allocation policy: same runner, kernels, scheduler and code paths. Any difference in users served is then due to memory management alone, not to unrelated implementation differences."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Why is reserved mode a conservative (generous) baseline?",
+          "a": "A real contiguous allocator also suffers external fragmentation (gaps between buffers), which reserved blocks don't, so the old approach would do slightly worse in reality than this emulation; paging's measured advantage is a lower bound."
+        },
+        {
+          "kind": "apply",
+          "q": "Pool 4,531 blocks, max_model_len 2,048: reserved users?",
+          "a": "4,531 // 128 = 35."
+        }
+      ],
+      "feynman": "In `notes/c/W7D2.md`, explain how reserved mode emulates the pre-vLLM world and why that's a fair comparison.",
+      "interview": [
+        {
+          "q": "What was your baseline for showing the value of paged KV memory?",
+          "a": "The same engine with a reservation policy: each request reserves KV blocks for the maximum context length at admission (like per-request contiguous buffers in pre-vLLM systems), versus on-demand block allocation. Only the policy changes, so differences in concurrent users and latency isolate memory management; the emulation ignores external fragmentation, making it a conservative baseline."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W7-D1",
+            "note": "experiment spec"
+          },
+          {
+            "id": "B-W7-D2",
+            "note": "max_model_len"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W7-D3",
+            "note": "paged vs reserved runs"
+          }
+        ]
+      }
     },
     {
       "id": "C-W7-D3",
       "track": "C",
       "week": 7,
       "day": 3,
-      "title": "Run the memory-cap experiment",
+      "title": "Running the memory-cap experiment on the T4",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Spec written, baseline built, engine verified. Today you run the memory-cap experiment on the official hardware: caps × modes × burst sizes, following the protocol, and compare what you measure with what the formula predicted.",
+      "explainer": "**The grid.**\n- caps: 1.5 GiB, 2 GiB, 3 GiB;\n- modes: paged, reserved;\n- N (burst size): start from the prediction and search around it (e.g. predicted ± 20%, then bisect) to find the largest N with all-running-and-no-preemption;\n- fixed: P = 512, O = 512 (`ignore_eos`), max_model_len 2,048, watermark 1%, FP16, max_num_seqs 256, same commit.\n\n**How many runs.** For each (cap, mode), a bisection over N takes ~5–7 bursts. Each burst of N requests generates N × 512 tokens; on a T4 with the batched paged runner that's minutes for large N. Total: a couple of hours across 6 configurations, run with the Colab notebook (C-W6-D4) and `--skip-existing`, so disconnections don't lose progress.\n\n**How the vLLM paper set up its experiments** (today's reading, §6.1): fixed model and hardware, synthetic request traces built from datasets' length distributions with Poisson arrivals, and clearly stated metrics. Folio's memory-cap experiment differs (bursts rather than arrivals, to isolate memory), but the discipline is the same: every setting stated, every result attributable.\n\n**What to record per burst** (one results file each, protocol-compliant): N, cap, mode, peak running, preemptions, completed, peak allocated memory (`/v1/engine/memory`), duration, output tokens/s. The memcap tool writes an index per (cap, mode) with the found maximum.\n\n**Compare with predictions.** For each configuration, table: predicted vs measured max users. Small shortfalls are expected (the watermark, activation memory). Large deviations need an explanation before the chart is drawn: active benchmarking again. Typical culprits: the slot limit binding by accident, preemptions caused by activation memory pushing the real budget lower, a wrong `max_model_len`.\n\n**Also run the realistic variant** at 2 GiB: ShareGPT prompts with `ignore_eos` and their real output lengths (capped at 1,024). There, \"users that fit\" depends on the mix, which is the honest version of the claim.",
+      "eighty_twenty": {
+        "focus": [
+          "Grid: 3 caps × 2 modes, bisecting N around the prediction; everything else fixed.",
+          "One results file per burst; an index with the found maximum per configuration.",
+          "Compare measured vs predicted; explain big deviations before charting; run the ShareGPT variant at 2 GiB."
+        ],
+        "skip": [
+          "INT8 (C-W8-D5).",
+          "Latency SLOs.",
+          "Laptop runs (informal only)."
+        ]
+      },
+      "resource": {
+        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
+        "author": "Woosuk Kwon et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2309.06180",
+        "locator": "Section 6.1 \"Experimental Setup\".",
+        "minutes": 8,
+        "focus": [
+          "How models, hardware and workloads are specified.",
+          "How synthetic traces are derived from real datasets' length distributions.",
+          "Which baselines are compared and how they're configured."
+        ],
+        "skip": [
+          "Results sections (6.2 read on C-W7-D1)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (4.5 Scheduling and Preemption, 6.1 Experimental Setup, 6.2 Basic Sampling, 7.3 Comparing Recomputation and Swapping, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/memcap.py",
+            "action": "edit",
+            "note": "find_max_users bisection + index"
+          },
+          {
+            "path": "notebooks/colab_benchmark.py",
+            "action": "edit",
+            "note": "memory-cap cells"
+          },
+          {
+            "path": "results/memcap/",
+            "action": "create",
+            "note": "T4 results"
+          }
+        ],
+        "signatures": "async def find_max_users(base_url: str, predicted: int, prompt_tokens: int, output_tokens: int, out_dir: Path) -> int: ...",
+        "tasks": [
+          {
+            "id": "bisect",
+            "text": "Implement `find_max_users`: probe around the prediction, then bisect; one results file per burst; write the index.",
+            "minutes": 10
+          },
+          {
+            "id": "notebook",
+            "text": "Add memory-cap cells to the Colab notebook (restart the server per (cap, mode)).",
+            "minutes": 6
+          },
+          {
+            "id": "run",
+            "text": "Run all 6 configurations on the T4 (start them, then let them run; check on them during the teach-back if needed).",
+            "minutes": 14
+          },
+          {
+            "id": "compare",
+            "text": "Write the predicted-vs-measured table into `docs/experiments/memory-cap.md` and explain any deviation over 10%.",
+            "minutes": 7
+          },
+          {
+            "id": "ship",
+            "text": "Commit results/memcap/ and the doc; push; open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/memcap.py (find_max_users)",
+            "lang": "python",
+            "code": "async def find_max_users(base_url, predicted, prompt_tokens, output_tokens, out_dir) -> int:\n    def ok(r):\n        return r[\"peak_running\"] == r[\"n\"] and r[\"preemptions\"] == 0 and r[\"completed\"] == r[\"n\"]\n\n    results = {}\n\n    async def probe(n):\n        if n not in results:\n            results[n] = await burst_once(base_url, n, prompt_tokens, output_tokens)\n            # TODO: write results[n] to out_dir / f\"n-{n}.json\" (results v1 format with server config)\n        return ok(results[n])\n\n    lo, hi = max(1, int(predicted * 0.8)), int(predicted * 1.2) + 1\n    # TODO: ensure probe(lo) passes (step lo down if not) and probe(hi) fails (step hi up if not)\n    # TODO: bisect between lo (passing) and hi (failing); write index.json with {\"max_users\": lo, \"probes\": sorted(results)}\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "Max simultaneous users measured on the T4 for 3 caps × 2 modes, with one results file per burst and an index per configuration.",
+          "docs/experiments/memory-cap.md has the predicted-vs-measured table with explanations for deviations over 10%.",
+          "The ShareGPT variant at 2 GiB is recorded."
+        ],
+        "tests": [
+          {
+            "name": "test_find_max_users_fake",
+            "cases": "A fake burst function that passes for n ≤ 37 → find_max_users(predicted=35) returns 37 with ≤ 8 probes."
+          },
+          {
+            "name": "manual check",
+            "cases": "Paged max users > reserved max users at every cap; measured values within ~10% of predictions (or explained)."
+          }
+        ],
+        "hints": [
+          "Restart the server between configurations so nothing (allocator state, cached memory) carries over; poll /health before probing."
+        ]
+      },
+      "git": {
+        "branch": "c/w7d3-memcap-runs",
+        "commits": [
+          "feat(bench): find maximum simultaneous users by bisection",
+          "bench: memory-cap experiment on T4 (paged vs reserved, 3 caps)"
+        ],
+        "pr_title": "bench: memory-cap experiment (C-W7-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W7-D3 · bench: memory-cap experiment",
+          "body": "Bisection + T4 runs + predicted vs measured.\n\n- [ ] 6 configurations\n- [ ] table with explanations\n- [ ] ShareGPT variant\n\nMilestone: Week 7 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three conditions define a passing burst?",
+          "a": "Peak running equals N, zero preemptions, and all N requests completed."
+        },
+        {
+          "kind": "why",
+          "q": "Why bisect around the prediction instead of sweeping N from 1 upward?",
+          "a": "Each burst is expensive (N × 512 tokens). Starting near the formula's prediction and bisecting finds the maximum in a handful of bursts instead of dozens."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Measured paged max at 2 GiB is 52, predicted 70. What do you check first?",
+          "a": "Whether activation memory or the watermark is larger than assumed (real KV budget lower), whether the slot limit or token budget bound concurrency, and whether preemptions started from block-boundary growth earlier than expected. Read engine stats and memory for the failing burst."
+        },
+        {
+          "kind": "apply",
+          "q": "Why can't the reserved mode ever beat paged in this experiment?",
+          "a": "Reserved allocates at least as many blocks per request as paged ever needs (max_model_len ≥ actual length), so for the same pool it fits at most as many requests."
+        }
+      ],
+      "feynman": "In `notes/c/W7D3.md`, describe your measured results and the one deviation from prediction you found most interesting.",
+      "interview": [
+        {
+          "q": "What did your memory experiments show?",
+          "a": "Under the same cap on a T4, on-demand paged allocation served N simultaneous fixed-length requests versus M with max-length reservation (quote measured numbers), close to formula predictions from 12,288 bytes per token and 16-token blocks; deviations were explained by the watermark and activation memory. With realistic ShareGPT lengths, the gain came from not reserving memory for tokens that were never generated."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W7-D2",
+            "note": "reserved mode"
+          },
+          {
+            "id": "A-W7-D2",
+            "note": "verified paged engine"
+          },
+          {
+            "id": "B-W7-D3",
+            "note": "preemption"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W7-D4",
+            "note": "memory chart"
+          }
+        ]
+      }
     },
     {
       "id": "C-W7-D4",
       "track": "C",
       "week": 7,
       "day": 4,
-      "title": "Memory chart",
+      "title": "The memory chart",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The memory chart is Folio's headline figure: maximum simultaneous users under each cap, paged vs reserved, with the formula's predictions alongside. Today you build it from the experiment's results, following data-visualization principles so it's honest at a glance.",
+      "explainer": "**Chart type.** You're comparing *amounts* (users) across two categorical variables (cap × mode). Claus Wilke's chapter on visualizing amounts recommends **grouped bars**: x = cap (1.5, 2, 3 GiB), two bars per cap (paged, reserved), y = max simultaneous users. Grouping by cap puts the comparison you care about (paged vs reserved at the same cap) side by side.\n\n**Bar charts must start at zero.** Bar length encodes the value; a truncated axis makes a 10% difference look like 3×. If you need to emphasize small differences, use dots, not bars.\n\n**Show the prediction.** Draw the formula's prediction for each bar as a short horizontal tick or an outlined marker on the bar. Readers see immediately that measurement and theory agree (or where they don't). It also signals that the result isn't luck.\n\n**Label values on the bars** (`ax.bar_label`) so readers don't estimate from gridlines. Use the same two colours for paged and reserved in every Folio chart from now on (pick them once in `plots.py`), and a legend that names them in plain words: \"paged (on-demand blocks)\" and \"reserved (max length up front)\".\n\n**Annotate the context.** A subtitle or footnote: \"Qwen2.5-0.5B, FP16 KV cache, T4, 512-token prompts + 512 output tokens, max_model_len 2,048, block size 16\". Without it the numbers can't be interpreted.\n\n**A second panel (optional but strong):** paged/reserved ratio per cap, a single line around 2×, which states the headline claim directly.\n\n**Where it goes.** `results/charts/memory.png` and `.svg`, generated by the same `python -m folio.bench.plots results/charts/spec.json` command as every other chart (add a `memory` entry to the spec). In Week 8 an INT8 bar joins each group.",
+      "eighty_twenty": {
+        "focus": [
+          "Grouped bars: x = cap, bars = paged vs reserved, y = max users; axis starts at zero.",
+          "Mark the formula's prediction on each bar; label values.",
+          "Consistent colours and plain-word legend; a footnote with model, dtype, hardware and workload."
+        ],
+        "skip": [
+          "Stacked bars (they hide the comparison).",
+          "Heatmaps (Week 11's grid may use one).",
+          "Interactive charts."
+        ]
+      },
+      "resource": {
+        "title": "Fundamentals of Data Visualization, Chapter 6 \"Visualizing amounts\"",
+        "author": "Claus O. Wilke",
+        "type": "article",
+        "url": "https://clauswilke.com/dataviz/visualizing-amounts.html",
+        "locator": "Sections 6.1 \"Bar plots\" and 6.2 \"Grouped and stacked bars\".",
+        "minutes": 10,
+        "focus": [
+          "Why bars must start at zero.",
+          "Ordering bars meaningfully.",
+          "Grouped vs stacked bars: which comparison each makes easy."
+        ],
+        "skip": [
+          "6.3 Dot plots and heatmaps (skim)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the chapter and listed its sections (6.1 Bar plots, 6.2 Grouped and stacked bars, 6.3 Dot plots and heatmaps)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "memory_chart"
+          },
+          {
+            "path": "results/charts/spec.json",
+            "action": "edit",
+            "note": "memory entry"
+          },
+          {
+            "path": "tests/bench/test_plots.py",
+            "action": "edit"
+          }
+        ],
+        "signatures": "def memory_chart(index_files: dict[tuple[str, str], str], predictions: dict[tuple[str, str], int], out: str | Path) -> Path:\n    \"\"\"index_files[(cap_label, mode)] -> memcap index.json; grouped bars with prediction ticks.\"\"\"",
+        "tasks": [
+          {
+            "id": "chart",
+            "text": "Implement `memory_chart` (grouped bars, zero baseline, value labels, prediction ticks, footnote).",
+            "minutes": 15
+          },
+          {
+            "id": "colors",
+            "text": "Define the shared mode colours/labels once in plots.py and use them.",
+            "minutes": 4
+          },
+          {
+            "id": "ratio",
+            "text": "Add the optional ratio panel (paged / reserved per cap).",
+            "minutes": 7
+          },
+          {
+            "id": "test",
+            "text": "Test with synthetic index files (chart files exist; y-axis lower limit is 0).",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Generate the chart from the T4 results; commit PNG + SVG and the spec; push; open the PR.",
+            "minutes": 6
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/plots.py (memory_chart sketch)",
+            "lang": "python",
+            "code": "MODE_STYLE = {\"paged\": (\"#3152cc\", \"paged (on-demand blocks)\"),\n              \"reserved\": (\"#b2531c\", \"reserved (max length up front)\")}\n\n\ndef memory_chart(index_files, predictions, out) -> Path:\n    caps = sorted({cap for cap, _ in index_files}, key=lambda c: float(c.rstrip(\"GiB\")))\n    fig, ax = plt.subplots(figsize=(8, 4.5))\n    width = 0.38\n    for j, mode in enumerate([\"paged\", \"reserved\"]):\n        color, label = MODE_STYLE[mode]\n        xs = [i + (j - 0.5) * width for i in range(len(caps))]\n        ys = [json.loads(Path(index_files[(c, mode)]).read_text())[\"max_users\"] for c in caps]\n        bars = ax.bar(xs, ys, width, color=color, label=label)\n        ax.bar_label(bars)\n        # TODO: prediction ticks: ax.hlines(predictions[(c, mode)], x - width/2, x + width/2, colors=\"black\", linestyles=\"dashed\")\n    ax.set_xticks(range(len(caps)), caps); ax.set_ylim(bottom=0)\n    ax.set_xlabel(\"memory cap\"); ax.set_ylabel(\"max simultaneous users\"); ax.legend()\n    # TODO: footnote with model, dtype, hardware, workload; save PNG + SVG; close\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "results/charts/memory.png/.svg show grouped paged vs reserved bars per cap, zero baseline, labelled values and prediction ticks.",
+          "The chart is generated by the single charts command from results files.",
+          "**Week 7 milestone (C): memory chart.** CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_memory_chart_files",
+            "cases": "Synthetic indexes for 2 caps × 2 modes → PNG and SVG exist."
+          },
+          {
+            "name": "test_memory_chart_zero_baseline",
+            "cases": "The returned/inspected Axes has ylim lower bound 0 (expose the Axes or check via a helper)."
+          }
+        ],
+        "hints": [
+          "Expose a `_memory_axes(...)` helper that returns the Axes before saving, so tests can inspect limits without image comparison."
+        ]
+      },
+      "git": {
+        "branch": "c/w7d4-memory-chart",
+        "commits": [
+          "feat(bench): add memory chart with prediction markers",
+          "bench: memory chart from T4 results"
+        ],
+        "pr_title": "feat(bench): memory chart (C-W7-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W7-D4 · feat(bench): memory chart",
+          "body": "Grouped memory chart.\n\n- [ ] zero baseline\n- [ ] prediction ticks\n- [ ] from results files\n\nMilestone: Week 7 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why group bars by cap rather than by mode?",
+          "a": "The comparison that matters is paged vs reserved at the same cap; grouping by cap puts those two bars side by side."
+        },
+        {
+          "kind": "why",
+          "q": "Why must a bar chart's y-axis start at zero?",
+          "a": "Readers judge bars by length. A truncated axis exaggerates differences (a 10% gap can look like several times), which misleads."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's lost if the chart omits the predictions?",
+          "a": "Readers can't tell whether measurements match theory, so a surprising number (or a bug) goes unnoticed, and the chart can't support the claim that the result follows from the memory formula."
+        },
+        {
+          "kind": "apply",
+          "q": "Paged 68, reserved 35 at 2 GiB. What ratio goes in the ratio panel?",
+          "a": "68 / 35 ≈ 1.94×."
+        }
+      ],
+      "feynman": "In `notes/c/W7D4.md`, explain the memory chart to a recruiter in three sentences.",
+      "interview": [
+        {
+          "q": "How do you present a memory-efficiency result convincingly?",
+          "a": "A grouped bar chart of the quantity that matters (max concurrent requests) per memory cap, comparing the new and baseline policies side by side, with a zero baseline, labelled values, formula predictions overlaid, consistent colours and a footnote stating model, precision, hardware and workload; generated by script from results files."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W7-D3",
+            "note": "memcap results"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W8-D5",
+            "note": "INT8 bars join the chart"
+          }
+        ]
+      }
     },
     {
       "id": "C-W7-D5",
       "track": "C",
       "week": 7,
       "day": 5,
-      "title": "Add paged point to the progression chart",
+      "title": "The paged point on the progression chart, with error bars",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The progression chart tells Folio's engineering story: naive → KV cache → static → continuous → paged. Today the fifth bar arrives, measured on the T4 with repeats, and every bar gets error bars so readers can see which differences are real.",
+      "explainer": "**The paged run.** Same workload and rate as the other progression points (from C-W5-D3's runs, now redone on the T4 per the protocol), server with `--runner paged --scheduler continuous --memory 2GiB`, 3 repeats (C-W6-D3). Expect throughput similar to or slightly below continuous batching with contiguous caches *at a load where memory isn't binding* (paging adds gather cost), and much better once memory is the limit. The chart should show that honestly; the memory chart shows the other half of the story.\n\n**Make the progression fair.** All five bars must come from the same hardware (T4), dtype (FP16), workload, rate, n and protocol. If earlier points were measured on a laptop, rerun them on the T4 now with the notebook; mixing hardware in one chart is the single most common way benchmark charts mislead.\n\n**Error bars, properly** (Wilke §16.2). A point estimate without its uncertainty invites over-interpretation. Show the 95% confidence interval across repeats (from the aggregate files) as error bars on each bar, and **say what they are** in the caption (\"error bars: 95% CI over 3 runs\"). Error bars that mean different things in different charts (standard deviation here, standard error there) confuse readers. Pick one (CI) and use it everywhere.\n\n**Reading overlap.** If two bars' intervals overlap, the chart doesn't support a difference between them; say so in the README text rather than claiming one. That's how you avoid the classic \"5% faster\" claim that disappears on a rerun.\n\n**Order and labels.** Bars in the order of the story (naive, KV cache, static, continuous, paged), labels in plain words, values on the bars, consistent colours (one neutral colour for earlier variants, the paged colour from the memory chart for the last).\n\n**Update the README's results table** with the five T4 numbers (means and CIs) and point to the chart. From now on the README's numbers come only from T4 aggregates.",
+      "eighty_twenty": {
+        "focus": [
+          "The fifth bar: paged + continuous on the T4 with 3 repeats.",
+          "All bars from the same hardware, dtype, workload, rate and protocol; rerun laptop points on the T4.",
+          "Error bars = 95% CI, stated in the caption; overlapping intervals mean no claimed difference."
+        ],
+        "skip": [
+          "Statistical significance tests.",
+          "Violin/distribution plots of per-request latency.",
+          "INT8 (next week)."
+        ]
+      },
+      "resource": {
+        "title": "Fundamentals of Data Visualization, Chapter 16 \"Visualizing uncertainty\"",
+        "author": "Claus O. Wilke",
+        "type": "article",
+        "url": "https://clauswilke.com/dataviz/visualizing-uncertainty.html",
+        "locator": "Section 16.2 \"Visualizing the uncertainty of point estimates\".",
+        "minutes": 10,
+        "focus": [
+          "Standard deviation vs standard error vs confidence intervals: what each error bar means.",
+          "Why the caption must state which one is shown.",
+          "Graded error bars and alternatives."
+        ],
+        "skip": [
+          "16.1, 16.3 and 16.4."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the chapter and listed its sections (16.1 Framing probabilities as frequencies, 16.2 Visualizing the uncertainty of point estimates, 16.3, 16.4)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "progression chart: 5 bars + CI error bars from aggregates"
+          },
+          {
+            "path": "results/progression-t4/",
+            "action": "create",
+            "note": "T4 aggregates for all five variants"
+          },
+          {
+            "path": "README.md",
+            "action": "edit",
+            "note": "results table from T4 aggregates"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "runs",
+            "text": "Run the paged variant (and any laptop-only variants) on the T4 with --repeats 3 via the notebook.",
+            "minutes": 14
+          },
+          {
+            "id": "chart",
+            "text": "Make the progression chart read aggregates, draw 95% CI error bars, and state it in the caption.",
+            "minutes": 10
+          },
+          {
+            "id": "readme",
+            "text": "Update the README results table with T4 means ± CI for the five variants.",
+            "minutes": 8
+          },
+          {
+            "id": "text",
+            "text": "Write two sentences under the chart in results/README.md saying which differences are supported (non-overlapping CIs) and which aren't.",
+            "minutes": 5
+          },
+          {
+            "id": "ship",
+            "text": "Commit results, chart and README; push; open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/plots.py (error bars)",
+            "lang": "python",
+            "code": "def _bar_with_ci(ax, labels, aggregates, metric, color):\n    means = [a[\"aggregate\"][metric][\"mean\"] for a in aggregates]\n    cis = [a[\"aggregate\"][metric][\"ci95\"] or 0 for a in aggregates]\n    bars = ax.bar(labels, means, yerr=cis, capsize=4, color=color)\n    ax.bar_label(bars, fmt=\"%.1f\", padding=6)\n    return bars\n\n# caption: fig.text(0.01, 0.01, \"Error bars: 95% CI over 3 runs. T4, FP16, ...\", fontsize=8)\n"
+          }
+        ],
+        "acceptance": [
+          "The progression chart has five bars from T4 aggregates, each with 95% CI error bars and a caption saying so.",
+          "The README results table shows T4 means ± CI and links the chart.",
+          "results/README.md states which differences the intervals support."
+        ],
+        "tests": [
+          {
+            "name": "test_progression_with_aggregates",
+            "cases": "Synthetic aggregates for 5 variants → chart files exist; error bars drawn (number of errorbar containers == 1)."
+          },
+          {
+            "name": "manual check",
+            "cases": "Every progression results file's environment shows the T4 and the same commit-era protocol settings."
+          }
+        ],
+        "hints": [
+          "If a variant can't run on the T4 in time (e.g. naive at the chosen rate is too slow), lower n for all variants or document the exception in the caption; never mix hardware silently."
+        ]
+      },
+      "git": {
+        "branch": "c/w7d5-progression-paged",
+        "commits": [
+          "bench: add paged variant to the T4 progression",
+          "feat(bench): draw confidence intervals on the progression chart",
+          "docs: update README results from T4 aggregates"
+        ],
+        "pr_title": "bench: progression chart with paged and error bars (C-W7-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W7-D5 · bench: progression chart with paged and error bars",
+          "body": "Five-bar T4 progression with CIs.\n\n- [ ] paged point\n- [ ] CI error bars + caption\n- [ ] README table\n\nMilestone: Week 7 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What do Folio's error bars represent?",
+          "a": "95% confidence intervals of the mean across repeats (3 runs), stated in the caption."
+        },
+        {
+          "kind": "why",
+          "q": "Why might the paged bar not beat continuous batching on throughput?",
+          "a": "At a load where memory isn't the bottleneck, paging adds gather copies and indexing work without letting more requests run; its benefit appears when memory limits concurrency, which the memory chart shows."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with a progression chart whose first two bars came from a laptop and the last three from a T4?",
+          "a": "Differences mix hardware and software effects, so the bars can't be compared: the 'improvement' could be mostly the faster GPU."
+        },
+        {
+          "kind": "apply",
+          "q": "Continuous: 410 ± 30 tokens/s; paged: 395 ± 25. What do you write?",
+          "a": "The intervals overlap, so at this load paged and contiguous continuous batching perform the same within measurement uncertainty; paging's benefit is capacity under a memory cap (see the memory chart)."
+        }
+      ],
+      "feynman": "In `notes/c/W7D5.md`, narrate the five-bar progression chart as the story of Folio's engineering.",
+      "interview": [
+        {
+          "q": "How do you show an optimization progression without overclaiming?",
+          "a": "Measure every variant on the same hardware, precision, workload and protocol, repeat runs and plot means with 95% confidence intervals (stated in the caption), order bars as the story, and only claim differences whose intervals don't overlap. Pair throughput with the metric where the optimization actually matters (e.g. capacity under a memory cap for paging)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W7-D3",
+            "note": "T4 setup"
+          },
+          {
+            "id": "C-W6-D3",
+            "note": "aggregates"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W8-D3",
+            "note": "all charts regenerate from one command"
+          }
+        ]
+      }
     },
     {
       "id": "C-W7-D6",
       "track": "C",
       "week": 7,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: paged engine end to end, under the cap in a burst, memory chart, tag v0.7",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 7 delivers Folio's defining property: a paged engine that stays under a hard memory cap, preempting gracefully, matching HF token for token, with the memory chart that shows what paging buys. Today you confirm it on main, review each other's work, and tag v0.7.",
+      "resource": {
+        "title": "Logging HOWTO: Basic Logging Tutorial",
+        "author": "Python documentation",
+        "type": "docs",
+        "url": "https://docs.python.org/3/howto/logging.html#basic-logging-tutorial",
+        "locator": "Section \"Basic Logging Tutorial\": \"When to use logging\", \"A simple example\", \"Logging to a file\", \"Logging variable data\" and \"Changing the format of displayed messages\".",
+        "minutes": 10,
+        "focus": [
+          "When to use logging vs print vs warnings.",
+          "Log levels and which to use for preemption warnings.",
+          "Formatting messages with timestamps for server logs."
+        ],
+        "skip": [
+          "The Advanced Logging Tutorial."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Basic Logging Tutorial, When to use logging, A simple example, Logging to a file, Logging variable data, Changing the format…, Displaying the date/time…, Next Steps, Advanced Logging Tutorial)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 7 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Tag `v0.7` with the memory chart and the progression chart in the release note.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review B's preemption tests (B-W7-D3).",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the paged engine factory and its single block count; the three-layer token-match test; profiling hotspots and the fix you measured; pool memory equals the formula.",
+          "**B (6 min):** --memory → blocks; admit / wait / reject; preemption by recompute (newest first, invisible in outputs); random-load invariants and the burst; why recompute, not swap.",
+          "**C (6 min):** the memory-cap experiment's definition and predictions; reserved mode as the baseline; T4 results vs predictions; the memory chart; the five-bar progression with error bars."
+        ],
+        "cross_review": "A reviews C's memory chart, B reviews A's profiling findings, C reviews B's preemption tests. Check that preemption warnings and memory refusals use the logging module with sensible levels (today's reading).",
+        "milestone": "**Week 7 milestone:** the end-to-end paged engine passes the token-match test; the engine stays under its memory cap during a BurstGPT burst (with preemptions and no lost requests); the memory chart compares paged vs reserved under three caps. C tags **v0.7**."
+      },
+      "git": {
+        "branch": "c/w7d6-week7-wrap",
+        "commits": [
+          "docs(notes): add C-W7-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 7 summary (C-W7-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W7-D6 · docs(notes): Week 7 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 7 · Labels: integration"
+        },
+        "tag": "v0.7"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What three pieces of evidence support 'Folio never exceeds its memory cap'?",
+          "a": "The construction (budget → fixed pre-allocated pool, allocator can't over-allocate), randomized invariant tests every step, and the measured peak memory during a BurstGPT burst on the T4 staying under the cap."
+        },
+        {
+          "kind": "why",
+          "q": "Why should preemption warnings go through logging rather than print?",
+          "a": "Logging has levels, timestamps and configurable destinations: operators can filter warnings, send them to files or monitoring, and correlate them with other events. print output is unstructured and can't be filtered or silenced selectively."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "If the paged default broke one model test, how would you find the responsible commit quickly?",
+          "a": "`git bisect run pytest -m model tests/e2e/test_paged_token_match.py -x` between the last good tag (v0.6) and main."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Week 8 day adds a third bar to each group of the memory chart?",
+          "a": "C-W8-D5 (memory cap with the INT8 KV cache), after A-W8-D4's INT8 read path."
+        }
+      ],
+      "feynman": "In `notes/c/W7D6.md`, explain how Folio stays under its memory cap, covering all three tracks' parts.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W7-D2",
+            "note": "paged token match"
+          },
+          {
+            "id": "B-W7-D4",
+            "note": "cap under bursts"
+          },
+          {
+            "id": "C-W7-D4",
+            "note": "memory chart"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W8-D1",
+            "note": "Week 8 starts from v0.7"
+          }
+        ]
+      }
     },
     {
       "id": "C-W8-D1",

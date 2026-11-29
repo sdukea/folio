@@ -6487,60 +6487,1117 @@
       "track": "B",
       "week": 7,
       "day": 1,
-      "title": "Memory budget: bytes → blocks with the 12,288 B/token formula; `--memory`",
+      "title": "The memory budget: from --memory to a number of blocks",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Folio's defining feature starts here: `--memory 2GiB` must translate into exactly how many KV blocks the engine may ever use, accounting for the weights and working memory. Today you build that translation and wire it into the paged engine.",
+      "explainer": "**From cap to blocks:**\n\n```\nkv_budget = cap − weight_bytes − activation_reserve\nnum_blocks = kv_budget // block_bytes          (block_bytes = 16 × 12,288 = 196,608 at FP16)\n```\n\nFor `--memory 2GiB` with BF16/FP16 weights and a 256 MiB reserve:\n\n```\n2,147,483,648 − 988,065,536 − 268,435,456 = 890,982,656 B   →   4,531 blocks (72,496 tokens)\n```\n\n**Where each term comes from.**\n- **cap**: parsed from the flag: accept `2GiB`, `1.5GiB`, `2048MiB`, `2000000000` (bytes). Be strict about units: `GB` means 10⁹ bytes and `GiB` means 2³⁰; mixing them silently is a 7% error.\n- **weight_bytes**: *measured*, not assumed: `sum(p.numel() * p.element_size() for p in model.parameters())`, counting tied weights once. 988,065,536 for Qwen2.5-0.5B in 16-bit; double that in float32.\n- **activation_reserve**: memory a step needs beyond weights and KV (hidden states, MLP intermediates, attention scratch, logits). Start from Track A's measured activation peak (A-W7-D5) for the largest allowed step (`max_num_batched_tokens`) and add a margin (e.g. 20%). Record both in the server config.\n\n**vLLM's equivalent** (today's reading) is `gpu_memory_utilization`: the fraction of total GPU memory the engine may use (default 0.9); whatever's left after weights and a profiled activation peak becomes KV cache. Folio's `--memory` is an absolute cap instead of a fraction, because on edge devices the GPU (or unified memory) is shared with other software.\n\n**Failing fast.** If the cap is too small (`kv_budget` below one maximal request's blocks, or negative), refuse to start with a message that states each term: \"cap 1.0 GiB − weights 0.92 GiB − reserve 0.25 GiB < 0\". A server that starts and then can't admit anyone is worse than one that refuses to start.\n\n**Where it plugs in.** `--memory` feeds `build_paged_engine` (A-W7-D1) through a `MemoryBudget` object; `GET /v1/engine/config` reports cap, weight bytes, reserve, KV bytes and number of blocks.",
+      "eighty_twenty": {
+        "focus": [
+          "kv_budget = cap − measured weights − activation reserve; num_blocks = kv_budget // 196,608.",
+          "Parse units strictly (GiB vs GB); measure weights; reserve from A's measured activation peak + margin.",
+          "Refuse to start when the budget can't fit one maximal request."
+        ],
+        "skip": [
+          "Dynamic budgets that change at runtime.",
+          "Multi-GPU memory.",
+          "Quantized pools (block_bytes changes in Week 8)."
+        ]
+      },
+      "resource": {
+        "title": "Optimization and Tuning: GPU Memory Utilization",
+        "author": "vLLM documentation",
+        "type": "docs",
+        "url": "https://docs.vllm.ai/en/latest/configuration/optimization.html#gpu-memory-utilization",
+        "locator": "Section \"GPU Memory Utilization\".",
+        "minutes": 6,
+        "focus": [
+          "What gpu_memory_utilization controls and its default.",
+          "How vLLM decides how much memory becomes KV cache.",
+          "The consequences of setting it too high or too low."
+        ],
+        "skip": [
+          "The other sections (Preemption is B-W7-D4's reading)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Optimization Levels, Faster Startup, GPU Memory Utilization, Preemption, Chunked Prefill, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/budget.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/__main__.py",
+            "action": "edit",
+            "note": "--memory, --activation-reserve"
+          },
+          {
+            "path": "tests/engine/test_budget.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def parse_size(s: str) -> int: ...\n\n@dataclass(frozen=True)\nclass MemoryBudget:\n    cap_bytes: int\n    weight_bytes: int\n    activation_reserve_bytes: int\n    @property\n    def kv_bytes(self) -> int: ...\n    def num_blocks(self, block_bytes: int) -> int: ...\n    def check(self, min_blocks: int) -> None: ...   # raises with a per-term message",
+        "tasks": [
+          {
+            "id": "parse",
+            "text": "Implement `parse_size` (B, KB/MB/GB as powers of 10; KiB/MiB/GiB as powers of 2; plain integers are bytes).",
+            "minutes": 7
+          },
+          {
+            "id": "budget",
+            "text": "Implement `MemoryBudget` with `kv_bytes`, `num_blocks` and `check`.",
+            "minutes": 8
+          },
+          {
+            "id": "weights",
+            "text": "Write `weight_bytes(model)` counting tied parameters once.",
+            "minutes": 5
+          },
+          {
+            "id": "wire",
+            "text": "Add `--memory` and `--activation-reserve` to the server; feed build_paged_engine; report everything in /v1/engine/config.",
+            "minutes": 10
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below (the 4,531-block example and the fail-fast message).",
+            "minutes": 10
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/budget.py",
+            "lang": "python",
+            "code": "\"\"\"Turn a memory cap into a number of KV blocks.\"\"\"\n\nfrom __future__ import annotations\n\nimport re\nfrom dataclasses import dataclass\n\n_UNITS = {\"b\": 1, \"kb\": 10**3, \"mb\": 10**6, \"gb\": 10**9, \"kib\": 2**10, \"mib\": 2**20, \"gib\": 2**30}\n\n\ndef parse_size(s: str) -> int:\n    m = re.fullmatch(r\"\\s*([0-9]*\\.?[0-9]+)\\s*([a-zA-Z]*)\\s*\", s)\n    if not m:\n        raise ValueError(f\"can't parse size {s!r}\")\n    value, unit = float(m.group(1)), (m.group(2).lower() or \"b\")\n    # TODO: look up unit in _UNITS (ValueError if unknown); return int(value * factor)\n    raise NotImplementedError\n\n\n@dataclass(frozen=True)\nclass MemoryBudget:\n    cap_bytes: int\n    weight_bytes: int\n    activation_reserve_bytes: int\n\n    @property\n    def kv_bytes(self) -> int:\n        return self.cap_bytes - self.weight_bytes - self.activation_reserve_bytes\n\n    def num_blocks(self, block_bytes: int) -> int:\n        return max(0, self.kv_bytes // block_bytes)\n\n    def check(self, min_blocks: int, block_bytes: int) -> None:\n        # TODO: if num_blocks < min_blocks: raise ValueError naming cap, weights, reserve, kv and the shortfall\n        ...\n\n\ndef weight_bytes(model) -> int:\n    seen, total = set(), 0\n    for p in model.parameters():          # parameters() already yields tied tensors once\n        if id(p) not in seen:\n            seen.add(id(p)); total += p.numel() * p.element_size()\n    return total\n"
+          }
+        ],
+        "acceptance": [
+          "parse_size handles 2GiB, 1.5GiB, 2048MiB, 2GB and raw bytes correctly.",
+          "MemoryBudget(2 GiB, 988,065,536, 256 MiB) → kv_bytes 890,982,656 → 4,531 FP16 blocks.",
+          "A too-small cap refuses to start with a per-term message; /v1/engine/config reports the budget. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_parse_size",
+            "cases": "'2GiB' → 2,147,483,648; '2GB' → 2,000,000,000; '1.5GiB' → 1,610,612,736; '2048MiB' → 2,147,483,648; '123' → 123; '2 tb' → ValueError."
+          },
+          {
+            "name": "test_budget_example",
+            "cases": "kv_bytes 890,982,656; num_blocks(196,608) == 4,531."
+          },
+          {
+            "name": "test_fail_fast",
+            "cases": "cap 1 GiB, weights 988,065,536, reserve 256 MiB → check raises; the message contains 'weights' and 'reserve'."
+          },
+          {
+            "name": "test_weight_bytes_tied_once",
+            "cases": "Tiny model: weight_bytes equals the sum over state_dict without double-counting the tied embedding."
+          }
+        ],
+        "hints": [
+          "`model.parameters()` yields shared (tied) parameters once by default; `state_dict()` lists both names, so don't sum the state_dict."
+        ]
+      },
+      "git": {
+        "branch": "b/w7d1-memory-budget",
+        "commits": [
+          "feat(engine): add memory budget and size parsing",
+          "feat(server): add --memory flag sizing the KV pool"
+        ],
+        "pr_title": "feat(engine): memory budget from --memory (B-W7-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W7-D1 · feat(engine): memory budget from --memory",
+          "body": "Add folio/engine/budget.py and --memory.\n\n- [ ] 4,531-block example\n- [ ] strict units\n- [ ] fail fast\n\nMilestone: Week 7 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write the formula from --memory to the number of blocks.",
+          "a": "num_blocks = (cap − weight bytes − activation reserve) // block bytes, with block bytes = 16 × 12,288 = 196,608 at FP16."
+        },
+        {
+          "kind": "why",
+          "q": "Why measure the weight bytes instead of using 494 M × 2?",
+          "a": "The dtype may differ (float32 doubles it), tied weights must be counted once, and future changes (quantized weights, extra modules) would silently break a hard-coded number. Measuring keeps the budget honest."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if '2GB' is parsed as 2 GiB?",
+          "a": "The engine believes it has 147 MB more than the cap allows (7.4%), sizes the KV pool accordingly, and can exceed the real cap under load: the guarantee Folio is built on fails."
+        },
+        {
+          "kind": "apply",
+          "q": "Cap 3 GiB, same weights and reserve. How many FP16 blocks?",
+          "a": "3,221,225,472 − 988,065,536 − 268,435,456 = 1,964,724,480 B → // 196,608 = 9,993 blocks."
+        }
+      ],
+      "feynman": "In `notes/b/W7D1.md`, explain the memory budget formula with your own cap, and why each term is measured.",
+      "interview": [
+        {
+          "q": "How does your engine guarantee it stays under a memory cap?",
+          "a": "The cap is turned into a fixed KV block count at start-up: cap minus measured weight bytes minus a profiled activation reserve, divided by bytes per block. The KV pool is pre-allocated to exactly that size, and the scheduler's allocator can never hand out more blocks than exist, using admission control and preemption to stay within them. If the cap can't fit one maximal request, the server refuses to start."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W7-D1",
+            "note": "paged engine factory"
+          },
+          {
+            "id": "A-W7-D5",
+            "note": "measured activation peak"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W7-D2",
+            "note": "admission control against the budget"
+          },
+          {
+            "id": "C-W7-D1",
+            "note": "memory-cap experiment varies --memory"
+          }
+        ]
+      }
     },
     {
       "id": "B-W7-D2",
       "track": "B",
       "week": 7,
       "day": 2,
-      "title": "Admission control with a watermark",
+      "title": "Admission control: who may start, and who can never fit",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "With a fixed number of blocks, the scheduler's first defence against running out is not starting what it can't finish safely. Today you harden admission: the watermark becomes configurable, requests that can never fit are rejected immediately, and the API reports both cases properly.",
+      "explainer": "**Three outcomes when a request arrives:**\n1. **Admit now**: enough free blocks for its prompt (+ the watermark), and a free slot.\n2. **Wait**: it would fit in an empty pool, but not right now. It stays in the waiting queue (FIFO) until finished sequences free blocks.\n3. **Reject**: it can *never* fit: its prompt plus at least one generated token needs more blocks than the whole pool. Waiting forever would block everyone behind it (FIFO), so refuse it at `add_request` with `RequestTooLarge`, which Track C maps to HTTP 400 with a clear message (\"prompt of 80,000 tokens exceeds the KV capacity of 72,496 tokens\").\n\n**What \"never fits\" means precisely.** A request needs `num_blocks_for(prompt_len + 1)` blocks to produce even its first token. If that exceeds `num_blocks − watermark_blocks`, reject. (It might still be cut short later by `max_tokens`; that's fine.) Optionally also reject when `prompt_len + max_tokens` exceeds a configured `max_model_len`, as vLLM does.\n\n**The watermark, revisited.** `--watermark 0.01` (default) keeps 1% of blocks free at admission so running sequences can grow without immediately triggering preemption. Bigger watermark: fewer preemptions, lower concurrency. Smaller: more concurrency, more preemptions. It becomes one of the parameters Track B sweeps in Week 11.\n\n**What vLLM recommends when memory is tight** (today's reading): reduce the maximum context length and maximum batch size so the KV cache needed per step shrinks, or adjust the cache size directly. Folio exposes the same levers: `--max-num-seqs`, `--max-num-batched-tokens`, `--max-model-len` and `--memory`.\n\n**FIFO and head-of-line blocking.** With FIFO admission, a large request at the head that's waiting for memory blocks smaller requests behind it, even ones that would fit. That's deliberate for fairness today (no starvation of large requests); Week 10's policies (SJF with aging) revisit it with measurements.",
+      "eighty_twenty": {
+        "focus": [
+          "Admit / wait / reject: reject only what can never fit (prompt + 1 token > capacity − watermark).",
+          "RequestTooLarge → HTTP 400 with the capacity in the message; optional max_model_len check.",
+          "Watermark trades concurrency for fewer preemptions; FIFO head-of-line blocking is deliberate for now."
+        ],
+        "skip": [
+          "Priority classes.",
+          "Rejecting based on predicted output length.",
+          "Preemption (tomorrow)."
+        ]
+      },
+      "resource": {
+        "title": "Conserving Memory",
+        "author": "vLLM documentation",
+        "type": "docs",
+        "url": "https://docs.vllm.ai/en/latest/configuration/conserving_memory.html",
+        "locator": "Sections \"Context length and batch size\" and \"Adjust cache size\".",
+        "minutes": 6,
+        "focus": [
+          "How max context length and max batch size bound KV memory.",
+          "Which knobs vLLM exposes for the cache size.",
+          "The trade-off each knob makes."
+        ],
+        "skip": [
+          "Tensor parallelism, quantization, CUDA graphs and multi-modal sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Tensor Parallelism, Quantization, Context length and batch size, Reduce CUDA Graphs, Adjust cache size, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "RequestTooLarge in add_request"
+          },
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "edit",
+            "note": "--watermark, max_model_len"
+          },
+          {
+            "path": "folio/server/app.py",
+            "action": "edit",
+            "note": "HTTP 400 for RequestTooLarge (C reviews)"
+          },
+          {
+            "path": "tests/engine/test_admission.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class RequestTooLarge(ValueError): ...\n\n# LLMEngine.add_request raises RequestTooLarge when num_blocks_for(prompt_len + 1) > num_blocks - watermark_blocks\n# or (max_model_len and prompt_len + max_tokens > max_model_len)",
+        "tasks": [
+          {
+            "id": "reject",
+            "text": "Raise `RequestTooLarge` in `add_request` for requests that can never fit (and for max_model_len violations).",
+            "minutes": 8
+          },
+          {
+            "id": "flags",
+            "text": "Add `--watermark` and `--max-model-len` server flags, reported in /v1/engine/config.",
+            "minutes": 6
+          },
+          {
+            "id": "http",
+            "text": "Map RequestTooLarge to HTTP 400 with an OpenAI-style error body (pair with C).",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Test admit / wait / reject on a tiny pool, and the HTTP 400 through the app.",
+            "minutes": 14
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/engine/test_admission.py",
+            "lang": "python",
+            "code": "import pytest\n\nfrom folio.engine.block_manager import BlockManager\nfrom folio.engine.engine import LLMEngine, RequestTooLarge\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import ContinuousScheduler\nfrom folio.interfaces import SamplingParams\n\n\ndef engine_with_blocks(n, watermark=0.0):\n    bm = BlockManager(n, 16, watermark=watermark)\n    return LLMEngine(FakeModelRunner(vocab_size=256), scheduler=ContinuousScheduler(block_manager=bm)), bm\n\n\ndef test_reject_never_fits():\n    engine, _ = engine_with_blocks(4)                    # capacity 64 tokens\n    with pytest.raises(RequestTooLarge):\n        engine.add_request(\"big\", list(range(64)), SamplingParams(max_tokens=4))   # 64 + 1 tokens needs 5 blocks\n\n\ndef test_wait_then_admit():\n    engine, bm = engine_with_blocks(4)\n    # TODO: r1 with a 40-token prompt (3 blocks) runs; r2 with a 20-token prompt (2 blocks) must wait\n    #       until r1 finishes, then be admitted; both complete\n"
+          }
+        ],
+        "acceptance": [
+          "Requests that can never fit raise RequestTooLarge at add_request and become HTTP 400 with the capacity in the message.",
+          "Requests that fit an empty pool but not now wait and are admitted later, in FIFO order.",
+          "Watermark and max_model_len are configurable and reported. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_reject_never_fits",
+            "cases": "4 blocks: a 64-token prompt (needs 5 blocks for its first token) → RequestTooLarge."
+          },
+          {
+            "name": "test_wait_then_admit",
+            "cases": "4 blocks: r1 (40-token prompt) runs; r2 (20 tokens) waits until r1 finishes, then completes."
+          },
+          {
+            "name": "test_max_model_len",
+            "cases": "max_model_len 100: prompt 60 + max_tokens 50 → RequestTooLarge."
+          },
+          {
+            "name": "test_http_400",
+            "cases": "In-process app on a tiny pool: oversized prompt → 400 with an error message mentioning the KV capacity."
+          }
+        ],
+        "hints": [
+          "Check rejection in add_request (synchronously), not in the scheduler: the HTTP handler can then return 400 immediately instead of the request vanishing into the queue."
+        ]
+      },
+      "git": {
+        "branch": "b/w7d2-admission-control",
+        "commits": [
+          "feat(engine): reject requests that can never fit the KV pool",
+          "feat(server): return 400 for oversized requests",
+          "test(engine): admit, wait and reject under a fixed pool"
+        ],
+        "pr_title": "feat(engine): admission control (B-W7-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W7-D2 · feat(engine): admission control",
+          "body": "RequestTooLarge, watermark, max_model_len.\n\n- [ ] reject never-fits\n- [ ] wait then admit\n- [ ] HTTP 400\n\nMilestone: Week 7 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "When is a request rejected rather than queued?",
+          "a": "When even its prompt plus one generated token needs more blocks than the pool can ever offer (num_blocks minus the watermark), or it violates max_model_len."
+        },
+        {
+          "kind": "why",
+          "q": "Why reject impossible requests at add_request instead of letting them wait?",
+          "a": "With FIFO admission, an impossible request at the head waits forever and blocks everyone behind it. Rejecting immediately frees the queue and gives the client a clear, actionable error."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would a watermark of 0 cause under heavy load?",
+          "a": "Admission uses every free block, so as soon as any running sequence crosses a block boundary there's nothing free: frequent preemptions (and their recompute cost) instead of occasional ones."
+        },
+        {
+          "kind": "apply",
+          "q": "Pool 4,531 blocks, watermark 46. Largest prompt that can be admitted (empty pool)?",
+          "a": "4,485 blocks usable → prompt + 1 ≤ 71,760 tokens → prompt ≤ 71,759 tokens (max_model_len would usually reject far earlier)."
+        }
+      ],
+      "feynman": "In `notes/b/W7D2.md`, explain admit / wait / reject with a scenario of four requests arriving at a nearly full server.",
+      "interview": [
+        {
+          "q": "What does admission control do in an LLM server with a fixed KV memory budget?",
+          "a": "It decides whether a new request can start: admit if its prompt's KV blocks fit with a safety margin for running sequences' growth, queue it if it would fit later, and reject it outright if it can never fit (or exceeds the max context length) so it doesn't block the queue. Knobs like max batch size, max context length and the watermark trade concurrency against preemption frequency."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W7-D1",
+            "note": "memory budget"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W7-D3",
+            "note": "preemption handles growth after admission"
+          },
+          {
+            "id": "C-W8-D2",
+            "note": "error responses"
+          }
+        ]
+      }
     },
     {
       "id": "B-W7-D3",
       "track": "B",
       "week": 7,
       "day": 3,
-      "title": "Preemption by recompute: victim choice, free, requeue at front",
+      "title": "Preemption by recompute",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Admission can't predict how long requests will run, so sometimes a running sequence needs a new block and none is free. The scheduler must take memory back from someone. Today you implement Folio's answer, preemption by recompute: free a victim's blocks now, rebuild its KV cache later.",
+      "explainer": "**vLLM's rules (§4.5).** When KV memory runs out, vLLM preempts sequences instead of failing. Two design choices from the paper, both adopted by Folio:\n- **All-or-nothing eviction**: a sequence's blocks are freed together, because all of a sequence's blocks are needed together.\n- **Victim choice**: preempt the most recently arrived/admitted sequences first (the reverse of FCFS order), since they've had the least time invested and keeps the oldest requests progressing.\n\n**Two ways to bring a victim back.** *Swapping* copies its blocks to CPU memory and back later; *recomputation* frees them and recomputes the KV cache when the sequence resumes, by running a prefill over its prompt **and** the tokens it already generated. Folio implements recompute only (B-W7-D5 explains why).\n\n**In the decode step:**\n\n```\nfor seq in running (oldest first):\n    while not block_manager.can_append(seq):\n        victim = running[-1]                      # most recently admitted\n        if victim is seq: preempt(seq); break     # nobody left to take from: preempt itself\n        preempt(victim)\n    else:\n        block_manager.may_append(seq)\n```\n\n**`preempt(seq)`:** `block_manager.free(seq)`; `runner.free(seq)`; `seq.set_status(PREEMPTED)`; `seq.num_preemptions += 1`; remove it from `running`; put it at the **front** of `waiting` (so it resumes before newcomers). If several are preempted in one step, keep their relative order.\n\n**Resuming.** A PREEMPTED sequence is admitted like a new one, but its \"prompt\" for the prefill is `all_token_ids` (prompt + output so far). B's `make_inputs` already uses `all_token_ids` for prefill steps, and the PREEMPTED → RUNNING transition is in the table from Week 2. Its output so far is kept: the user already received those tokens, and the next token continues seamlessly.\n\n**Correctness test.** Greedy decoding with preemption must produce *exactly* the same tokens as without, because recomputing a prefix gives the same K/V. Use a pool so small that preemption happens repeatedly, and compare against a run with a big pool. That's the strongest possible test: preemption must be invisible in the output.",
+      "eighty_twenty": {
+        "focus": [
+          "When a running sequence can't get a block: preempt the most recently admitted sequence (all its blocks at once).",
+          "preempt = free blocks + runner state, PREEMPTED, to the front of waiting; resume = prefill over prompt + output.",
+          "Greedy outputs with preemption must equal outputs without."
+        ],
+        "skip": [
+          "Swapping implementation.",
+          "Partial (block-level) eviction.",
+          "Preemption-aware admission heuristics."
+        ]
+      },
+      "resource": {
+        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
+        "author": "Woosuk Kwon et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2309.06180",
+        "locator": "Section 4.5 \"Scheduling and Preemption\".",
+        "minutes": 10,
+        "focus": [
+          "FCFS scheduling and which requests are preempted first.",
+          "All-or-nothing eviction of a sequence's blocks.",
+          "The two recovery methods: swapping and recomputation, and their trade-offs."
+        ],
+        "skip": [
+          "4.6 Distributed Execution."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (4.5 Scheduling and Preemption, 6.1 Experimental Setup, 6.2 Basic Sampling, 7.3 Comparing Recomputation and Swapping, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "edit",
+            "note": "preemption in the decode step"
+          },
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "handle preempted sequences in outputs/timeline"
+          },
+          {
+            "path": "tests/engine/test_preemption.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def _preempt(self, seq: Sequence) -> None:\n    \"\"\"Free all blocks and runner state; PREEMPTED; front of waiting (stable for several victims).\"\"\"",
+        "tasks": [
+          {
+            "id": "preempt",
+            "text": "Implement `_preempt` and the victim loop in the decode step.",
+            "minutes": 12
+          },
+          {
+            "id": "resume",
+            "text": "Make sure readmission prefills `all_token_ids` and keeps already-streamed output (no duplicate deltas).",
+            "minutes": 7
+          },
+          {
+            "id": "timeline",
+            "text": "Record preemptions in the timeline and `stats()` (count, per-request `num_preemptions`).",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below: equality with/without preemption (fake and tiny model), victim order, front-of-queue resume.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/scheduler.py (preemption sketch)",
+            "lang": "python",
+            "code": "    def _decode_reserve(self) -> list[Sequence]:\n        scheduled = []\n        for seq in list(self.running):                 # oldest first\n            if seq not in self.running:                # preempted earlier in this loop\n                continue\n            while not self.block_manager.can_append(seq):\n                victim = self.running[-1]\n                if victim is seq:\n                    self._preempt(seq)\n                    break\n                self._preempt(victim)\n            else:\n                self.block_manager.may_append(seq)\n                scheduled.append(seq)\n        return scheduled\n\n    def _preempt(self, seq):\n        self.block_manager.free(seq)\n        # TODO: runner state is freed by the engine via a callback (self.on_preempt(seq)) or return victims\n        # TODO: seq.set_status(PREEMPTED); seq.num_preemptions += 1; self.running.remove(seq)\n        # TODO: insert at the front of waiting, preserving order among victims of this step\n"
+          }
+        ],
+        "acceptance": [
+          "With a pool small enough to force repeated preemptions, greedy outputs are identical to a big-pool run (fake runner and tiny paged model).",
+          "The most recently admitted sequence is preempted first; victims resume before newcomers.",
+          "Preemption counts appear in stats and the timeline; block conservation holds throughout. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_preemption_invisible_fake",
+            "cases": "workload_8, pool sized for ~2 sequences' growth: identical tokens to a 1,000-block run; total preemptions > 0."
+          },
+          {
+            "name": "test_preemption_invisible_tiny_model",
+            "cases": "Tiny paged model, 4 requests, tiny pool: identical greedy tokens to a big pool."
+          },
+          {
+            "name": "test_victim_is_newest",
+            "cases": "Three running r1 < r2 < r3 (admission order), memory runs out for r1 → r3 is preempted first."
+          },
+          {
+            "name": "test_resume_before_newcomers",
+            "cases": "Preempted r3 and a new r4 waiting → r3 is admitted first."
+          },
+          {
+            "name": "test_no_duplicate_output",
+            "cases": "Concatenated deltas of a preempted request equal those of the big-pool run (nothing repeated after resume)."
+          }
+        ],
+        "hints": [
+          "Runner state (sampler RNG) for a preempted sequence: for greedy it doesn't matter; for seeded sampling, keep the generator (don't call runner.free) so resumed sampling continues the same random stream.",
+          "The incremental detokenizer and stop checker must survive preemption untouched: they track output text, which doesn't change."
+        ]
+      },
+      "hard_part": [
+        {
+          "step": "Implement _preempt alone and unit-test the state change (status, queues, blocks freed).",
+          "minutes": 8
+        },
+        {
+          "step": "Add the victim loop; test victim order with three hand-built sequences on a tiny pool.",
+          "minutes": 8
+        },
+        {
+          "step": "Readmission: check the prefill uses all_token_ids and the detokenizer/stop checker don't re-emit text.",
+          "minutes": 8
+        },
+        {
+          "step": "Equality test against a big pool, first with the fake runner, then the tiny model.",
+          "minutes": 10
+        }
+      ],
+      "git": {
+        "branch": "b/w7d3-preemption",
+        "commits": [
+          "feat(engine): preempt by recompute when KV blocks run out",
+          "test(engine): preemption is invisible in greedy outputs"
+        ],
+        "pr_title": "feat(engine): preemption by recompute (B-W7-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W7-D3 · feat(engine): preemption by recompute",
+          "body": "Preemption in the continuous scheduler.\n\n- [ ] outputs equal big-pool runs\n- [ ] newest-first victims\n- [ ] resume before newcomers\n\nMilestone: Week 7 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which sequence does Folio preempt first, and where does it go?",
+          "a": "The most recently admitted running sequence; it goes to the front of the waiting queue as PREEMPTED."
+        },
+        {
+          "kind": "why",
+          "q": "Why must greedy outputs with preemption equal outputs without it?",
+          "a": "Recompute rebuilds exactly the same KV cache from the same tokens (prompt + generated output), so the next token's logits are identical. Any difference means a bug in freeing, readmission or prefill."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if a resumed sequence is re-prefilled with only its prompt?",
+          "a": "Its KV cache lacks the tokens it already generated, so the next token is computed as if the earlier output never happened: the continuation becomes incoherent and diverges from the non-preempted run."
+        },
+        {
+          "kind": "apply",
+          "q": "A sequence had a 500-token prompt and 300 generated tokens when preempted. What does its resume prefill process?",
+          "a": "800 tokens (prompt + output so far), recomputing all of its KV cache."
+        }
+      ],
+      "feynman": "In `notes/b/W7D3.md`, tell the story of one request that gets preempted twice, from its point of view.",
+      "interview": [
+        {
+          "q": "What happens when a paged-attention engine runs out of KV blocks mid-generation?",
+          "a": "The scheduler preempts running sequences, typically the most recently admitted, evicting all of a victim's blocks at once. With recompute, the victim returns to the front of the queue and is later re-prefilled over its prompt plus already-generated tokens, then continues; with swapping, its blocks are copied to CPU and back. Outputs must be unaffected, only delayed."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W7-D2",
+            "note": "admission control"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W7-D4",
+            "note": "cap invariant under bursts"
+          },
+          {
+            "id": "C-W7-D3",
+            "note": "memory-cap experiment"
+          }
+        ]
+      }
     },
     {
       "id": "B-W7-D4",
       "track": "B",
       "week": 7,
       "day": 4,
-      "title": "\"Never exceed the cap\" invariant + randomized load test; BurstGPT burst",
+      "title": "Never exceed the cap: invariants under random load and a BurstGPT burst",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "The Week 7 milestone is a promise: Folio stays under its memory cap even during a burst. Today you turn that promise into tests: invariants checked every step under hundreds of random workloads, plus a real BurstGPT burst replayed against the server with memory measured.",
+      "explainer": "**Why invariants, not just examples.** Preemption, admission and block growth interact in ways hand-written tests rarely cover. A *randomized* test generates many workloads (random prompt lengths, max_tokens, arrival steps, tiny pools) and checks properties that must hold for every step of every workload:\n\n1. **Conservation**: `num_free + num_allocated == num_blocks`, and every allocated block belongs to exactly one sequence's table.\n2. **Coverage**: every scheduled sequence's table covers the positions written this step.\n3. **Cap**: `num_allocated ≤ num_blocks` (trivial by construction), and at the system level, measured KV + weights + activations ≤ cap (checked on the T4).\n4. **Progress**: the engine eventually finishes every admitted request; no step is idle while requests are waiting and memory is free.\n5. **Equality**: greedy outputs equal those of an unlimited run (preemption is invisible).\n\n**Thrashing.** With a pool barely bigger than one request, sequences can preempt each other repeatedly: each resume costs a full re-prefill, and progress slows to a crawl. vLLM's tuning guide (today's reading) says frequent preemption is a sign to give the cache more memory or reduce the batch, and that vLLM logs a warning when it happens. Folio does the same: count preemptions per step, and log a warning when the recent preemption rate is high. The progress invariant uses a generous step limit (e.g. 50× the total tokens) so a thrashing-but-progressing run passes while a livelock fails.\n\n**The burst.** Track C's BurstGPT replay (C-W5-D1) at a rate that overwhelms the server for a few seconds, against `--runner paged --memory 1.5GiB` on the T4 (or a scaled-down cap on your laptop with the tiny model). During the run:\n- poll `/v1/engine/memory` (C-W6-D2) and `/v1/engine/stats`;\n- assert peak allocated memory ≤ cap (CUDA) and that preemptions happened (the burst actually pressed on memory);\n- assert every request completed or was rejected with a 400 (none lost).\n\nThat's the evidence behind \"Folio never exceeds its memory cap\".",
+      "eighty_twenty": {
+        "focus": [
+          "Randomized workloads + per-step invariants: conservation, coverage, cap, progress, equality.",
+          "Thrashing: frequent preemption slows progress; warn on high preemption rate; the progress invariant allows slow but not stuck.",
+          "BurstGPT burst on the T4: measured peak ≤ cap, preemptions > 0, no request lost."
+        ],
+        "skip": [
+          "Formal verification.",
+          "Hypothesis (Week 9 converts these loops into property tests).",
+          "Multi-tenant fairness."
+        ]
+      },
+      "resource": {
+        "title": "Optimization and Tuning: Preemption",
+        "author": "vLLM documentation",
+        "type": "docs",
+        "url": "https://docs.vllm.ai/en/latest/configuration/optimization.html#preemption",
+        "locator": "Section \"Preemption\".",
+        "minutes": 5,
+        "focus": [
+          "When vLLM preempts and what warning it logs.",
+          "Recompute vs swap modes in vLLM V1.",
+          "The tuning advice when preemption is frequent."
+        ],
+        "skip": [
+          "Chunked prefill and parallelism sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Optimization Levels, Faster Startup, GPU Memory Utilization, Preemption, Chunked Prefill, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "tests/engine/test_cap_invariants.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "edit",
+            "note": "preemption-rate warning"
+          },
+          {
+            "path": "scripts/burst_cap_test.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def check_all_invariants(engine) -> None: ...\ndef random_workload(seed: int) -> tuple[list[tuple[list[int], int, int]], int]:\n    \"\"\"(prompt, max_tokens, arrival_step) per request, and a pool size.\"\"\"",
+        "tasks": [
+          {
+            "id": "invariants",
+            "text": "Write `check_all_invariants` (conservation, ownership, coverage) and call it after every step.",
+            "minutes": 9
+          },
+          {
+            "id": "random",
+            "text": "Write the randomized test: 100 seeded workloads with tiny pools and staggered arrivals; progress and equality checks.",
+            "minutes": 12
+          },
+          {
+            "id": "warn",
+            "text": "Log a warning when preemptions exceed a threshold over the last 50 steps.",
+            "minutes": 4
+          },
+          {
+            "id": "burst",
+            "text": "Write `scripts/burst_cap_test.py` (C's BurstGPT replay + memory/stats polling + assertions) and run it once.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/engine/test_cap_invariants.py",
+            "lang": "python",
+            "code": "import random\n\nimport pytest\n\nfrom folio.engine.block_manager import BlockManager\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import ContinuousScheduler\nfrom folio.interfaces import SamplingParams\n\n\ndef check_all_invariants(engine):\n    bm = engine.scheduler.block_manager\n    bm.allocator.check()                                         # conservation\n    owned = [b for t in bm.tables.values() for b in t.blocks]\n    assert len(owned) == len(set(owned)) == bm.allocator.num_allocated   # each block has one owner\n    for seq in engine.scheduler.running:\n        assert len(seq.block_table) * 16 >= seq.num_tokens - 1   # coverage before the next write\n\n\ndef random_workload(seed):\n    rng = random.Random(seed)\n    reqs = [([rng.randrange(256) for _ in range(rng.randint(1, 40))], rng.randint(1, 60), rng.randint(0, 30))\n            for _ in range(rng.randint(3, 10))]\n    return reqs, rng.randint(6, 20)                                # pool size in blocks\n\n\n@pytest.mark.parametrize(\"seed\", range(100))\ndef test_random_workloads_hold_invariants(seed):\n    reqs, num_blocks = random_workload(seed)\n    # TODO: engine with BlockManager(num_blocks, watermark=0); add requests at their arrival steps\n    # TODO: step until done (fail if steps > 50 * total tokens), check_all_invariants after each step\n    # TODO: compare outputs with the same workload on a 10,000-block pool (equality); skip requests rejected as too large\n"
+          }
+        ],
+        "acceptance": [
+          "100 random workloads pass every invariant, finish within the progress bound, and match unlimited-pool outputs.",
+          "A high preemption rate logs a warning.",
+          "The BurstGPT burst on the T4 (or a scaled-down local run) shows peak memory ≤ cap, preemptions > 0 and no lost requests. **Week 7 milestone (B): stays under the cap during a BurstGPT burst.**"
+        ],
+        "tests": [
+          {
+            "name": "test_random_workloads_hold_invariants[0-99]",
+            "cases": "Conservation, single ownership, coverage every step; progress bound; outputs equal a 10,000-block run."
+          },
+          {
+            "name": "test_preemption_warning",
+            "cases": "A thrashing workload (pool ≈ one request) emits the warning (caplog)."
+          },
+          {
+            "name": "burst run (manual/T4)",
+            "cases": "Results JSON with peak_allocated ≤ cap bytes, preemptions > 0, completed + rejected == sent."
+          }
+        ],
+        "hints": [
+          "Requests whose prompt can never fit the tiny pool are rejected at add_request (RequestTooLarge): catch it in the test and exclude them from the equality comparison.",
+          "If a seed fails, keep it as a named regression test after fixing the bug."
+        ]
+      },
+      "git": {
+        "branch": "b/w7d4-cap-invariants",
+        "commits": [
+          "test(engine): randomized invariants for memory and preemption",
+          "feat(engine): warn on frequent preemption",
+          "bench: BurstGPT burst under a memory cap"
+        ],
+        "pr_title": "test(engine): memory-cap invariants under random load and bursts (B-W7-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W7-D4 · test(engine): memory-cap invariants under random load and bursts",
+          "body": "Invariants + burst test.\n\n- [ ] 100 seeds\n- [ ] preemption warning\n- [ ] burst: peak ≤ cap\n\nMilestone: Week 7 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "List the five invariants checked under random load.",
+          "a": "Conservation of blocks, single ownership/coverage of tables, the cap, progress (every request finishes within a bound) and output equality with an unlimited run."
+        },
+        {
+          "kind": "why",
+          "q": "Why is a randomized test better than more hand-written cases here?",
+          "a": "Admission, growth and preemption interact in combinations nobody thinks to write down. Hundreds of random workloads with invariants checked every step explore those combinations automatically and catch rare interleavings."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What is thrashing, and how does the progress check distinguish it from livelock?",
+          "a": "Thrashing is repeated preemption where sequences keep evicting each other, wasting work on re-prefills but still advancing; livelock makes no progress at all. A generous step bound passes slow-but-advancing runs and fails stuck ones."
+        },
+        {
+          "kind": "apply",
+          "q": "During the burst, peak allocated = 2.08 GB with --memory 2GiB (2.147 GB). Pass?",
+          "a": "Yes: 2.08 GB < 2.147 GB. (Check the units: 2 GiB = 2,147,483,648 bytes.)"
+        }
+      ],
+      "feynman": "In `notes/b/W7D4.md`, explain why Folio can promise it never exceeds the cap, step by step from the budget to the invariants.",
+      "interview": [
+        {
+          "q": "How did you verify the engine never exceeds its memory budget?",
+          "a": "By construction (a fixed pre-allocated KV pool sized from the budget, and an allocator that can't over-allocate) plus testing: hundreds of randomized workloads with invariants checked every step (block conservation and ownership, table coverage, progress, and greedy output equality with an unlimited pool), and a bursty production-trace replay on the target GPU measuring peak allocated memory against the cap."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W7-D3",
+            "note": "preemption"
+          },
+          {
+            "id": "C-W5-D1",
+            "note": "BurstGPT replay"
+          },
+          {
+            "id": "C-W6-D2",
+            "note": "memory endpoint"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W7-D6",
+            "note": "Week 7 milestone"
+          }
+        ]
+      }
     },
     {
       "id": "B-W7-D5",
       "track": "B",
       "week": 7,
       "day": 5,
-      "title": "Swapping vs recompute (conceptual); preemption counters; design.md notes",
+      "title": "Swapping vs recompute, and measuring what preemption costs",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Folio chose recompute over swapping. That choice should be defended with evidence, and its cost measured: every preemption throws away work that must be redone. Today you read vLLM's comparison, add recompute accounting to the engine, and write the design-doc section.",
+      "explainer": "**Two recovery strategies (vLLM §7.3).**\n- **Swapping**: copy a victim's KV blocks to CPU memory over PCIe, and copy them back when it resumes. Cost grows with the number of blocks moved, and needs CPU memory as a second pool.\n- **Recomputation**: drop the blocks; when the victim resumes, run one prefill over its prompt + output so far. Cost is a prefill, which is compute-bound and efficient on GPUs.\n\nvLLM's measurements show recompute's overhead stays roughly constant across block sizes while swapping suffers with small blocks (many small transfers), and the two are comparable for medium block sizes. Neither dominates everywhere.\n\n**Why Folio implements recompute only:**\n- **Edge hardware often has unified memory** (Apple silicon, many embedded SoCs): CPU and GPU share one physical pool, so \"swapping to CPU\" frees no real memory.\n- **Simplicity and correctness**: recompute needs no second pool, no copy scheduling, no consistency between copies. Preemption stays invisible in outputs, which the tests already prove.\n- **Qwen2.5-0.5B prefills fast**: a few hundred tokens is cheap compared with the bytes of a large model's KV cache.\n\n**What preemption costs, measured.** Add two counters per request and in `stats()`:\n- `num_preemptions`;\n- `recomputed_tokens`: tokens re-prefilled on resume (prompt + output at preemption time, summed over preemptions).\n\nAnd per run: preemptions per 1,000 generated tokens, and the fraction of all processed tokens that were recomputation. On the burst from yesterday, record them. These numbers feed Week 11's analysis (B-W11-D2: \"preemption cost\") and explain TTFT/ITL spikes in Track C's charts: a resumed request's next token waits for its re-prefill.\n\n**The design doc.** `docs/design.md` → \"Memory management\": the budget formula, admission (admit/wait/reject), preemption policy (newest first, all-or-nothing, recompute), why not swapping (the three reasons above, citing §7.3), and the measured preemption cost on the burst. Rejected alternatives belong in the doc as much as chosen ones.",
+      "eighty_twenty": {
+        "focus": [
+          "Swapping moves blocks over PCIe and needs CPU memory; recompute re-prefills prompt + output.",
+          "Folio picks recompute: unified memory on edge devices, simplicity, cheap prefill for a small model.",
+          "Measure num_preemptions and recomputed_tokens; document the decision with numbers."
+        ],
+        "skip": [
+          "Implementing swapping.",
+          "Hybrid policies.",
+          "Distributed KV transfer."
+        ]
+      },
+      "resource": {
+        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
+        "author": "Woosuk Kwon et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2309.06180",
+        "locator": "Section 7.3 \"Comparing Recomputation and Swapping\" (with Figure 19).",
+        "minutes": 8,
+        "focus": [
+          "How swap overhead depends on block size.",
+          "Why recompute overhead is roughly constant across block sizes.",
+          "The paper's conclusion about when each method wins."
+        ],
+        "skip": [
+          "Other ablations."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (4.5 Scheduling and Preemption, 6.1 Experimental Setup, 6.2 Basic Sampling, 7.3 Comparing Recomputation and Swapping, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "recomputed_tokens accounting"
+          },
+          {
+            "path": "folio/engine/stats.py",
+            "action": "edit",
+            "note": "preemption metrics"
+          },
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "Memory management section"
+          },
+          {
+            "path": "tests/engine/test_preemption_cost.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def preemption_metrics(engine) -> dict[str, float]:\n    \"\"\"total_preemptions, recomputed_tokens, preemptions_per_1k_tokens, recompute_fraction.\"\"\"",
+        "tasks": [
+          {
+            "id": "counters",
+            "text": "Track recomputed_tokens per sequence (add all_token_ids length at each resume) and totals in stats().",
+            "minutes": 8
+          },
+          {
+            "id": "metrics",
+            "text": "Implement `preemption_metrics`.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Test exact counts on a hand-built preemption scenario.",
+            "minutes": 9
+          },
+          {
+            "id": "doc",
+            "text": "Write the Memory management section of docs/design.md, including why not swapping and the burst's measured preemption cost.",
+            "minutes": 13
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/stats.py (preemption metrics)",
+            "lang": "python",
+            "code": "def preemption_metrics(engine) -> dict:\n    seqs = engine.seqs.values()\n    preemptions = sum(s.num_preemptions for s in seqs)\n    recomputed = sum(getattr(s, \"recomputed_tokens\", 0) for s in seqs)\n    generated = sum(s.num_output_tokens for s in seqs)\n    processed = sum(s.num_prompt_tokens for s in seqs) + generated + recomputed\n    # TODO: return totals, preemptions per 1,000 generated tokens and recomputed / processed\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "Each preemption adds the sequence's prompt + output length at that moment to recomputed_tokens; totals appear in stats().",
+          "A hand-built scenario's metrics are asserted exactly.",
+          "docs/design.md has the Memory management section with the swap-vs-recompute decision and measured costs. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_recomputed_tokens_exact",
+            "cases": "A sequence with a 20-token prompt preempted after 10 outputs, then again after 25 → recomputed_tokens == 30 + 45 == 75."
+          },
+          {
+            "name": "test_metrics_fraction",
+            "cases": "Totals from a fake-runner run: recompute_fraction == recomputed / (prompt + generated + recomputed)."
+          },
+          {
+            "name": "test_no_preemption_zero",
+            "cases": "Big pool → all metrics 0."
+          }
+        ],
+        "hints": [
+          "Increment recomputed_tokens when the sequence is *re-admitted* (that's when the work is redone), using all_token_ids at that moment."
+        ]
+      },
+      "git": {
+        "branch": "b/w7d5-preemption-cost",
+        "commits": [
+          "feat(engine): account for recomputed tokens after preemption",
+          "docs(engine): document memory management and the recompute decision"
+        ],
+        "pr_title": "feat(engine): preemption cost accounting and design notes (B-W7-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W7-D5 · feat(engine): preemption cost accounting and design notes",
+          "body": "Recompute accounting + design.md memory section.\n\n- [ ] exact counts\n- [ ] swap vs recompute rationale\n- [ ] burst numbers\n\nMilestone: Week 7 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Name the two ways to recover a preempted sequence's KV cache.",
+          "a": "Swapping (copy blocks to CPU and back) and recomputation (re-prefill prompt + generated output)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is swapping less attractive on edge devices with unified memory?",
+          "a": "CPU and GPU share the same physical memory, so moving blocks 'to CPU' doesn't free memory for other sequences; you pay the copy cost without gaining capacity."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would a high recompute_fraction tell you in a benchmark?",
+          "a": "A large share of compute is spent rebuilding evicted KV caches (thrashing): the cap is too tight for the load, the watermark too small or admission too aggressive. Latency spikes and throughput loss follow."
+        },
+        {
+          "kind": "apply",
+          "q": "A run generated 50,000 tokens with 120 preemptions. Preemptions per 1,000 tokens?",
+          "a": "120 / 50 = 2.4."
+        }
+      ],
+      "feynman": "In `notes/b/W7D5.md`, argue for recompute over swapping in Folio as if defending it in a design review.",
+      "interview": [
+        {
+          "q": "Swapping or recomputation for preempted sequences: how would you choose?",
+          "a": "Swapping copies KV blocks to host memory and back, so cost scales with blocks moved and needs host capacity and bandwidth; recomputation re-runs a prefill over prompt + generated tokens, which is compute-efficient. vLLM measured them as comparable for typical block sizes, with swapping hurt by small blocks. On edge hardware with unified memory, swapping frees nothing, so recompute is the natural choice; measure recomputed tokens to keep its cost visible."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W7-D4",
+            "note": "burst results"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W11-D2",
+            "note": "preemption cost analysis"
+          }
+        ]
+      }
     },
     {
       "id": "B-W7-D6",
       "track": "B",
       "week": 7,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: paged engine end to end, under the cap in a burst, memory chart, tag v0.7",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 7 delivers Folio's defining property: a paged engine that stays under a hard memory cap, preempting gracefully, matching HF token for token, with the memory chart that shows what paging buys. Today you confirm it on main, review each other's work, and tag v0.7.",
+      "resource": {
+        "title": "Logging HOWTO: Basic Logging Tutorial",
+        "author": "Python documentation",
+        "type": "docs",
+        "url": "https://docs.python.org/3/howto/logging.html#basic-logging-tutorial",
+        "locator": "Section \"Basic Logging Tutorial\": \"When to use logging\", \"A simple example\", \"Logging to a file\", \"Logging variable data\" and \"Changing the format of displayed messages\".",
+        "minutes": 10,
+        "focus": [
+          "When to use logging vs print vs warnings.",
+          "Log levels and which to use for preemption warnings.",
+          "Formatting messages with timestamps for server logs."
+        ],
+        "skip": [
+          "The Advanced Logging Tutorial."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Basic Logging Tutorial, When to use logging, A simple example, Logging to a file, Logging variable data, Changing the format…, Displaying the date/time…, Next Steps, Advanced Logging Tutorial)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 7 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Rerun the BurstGPT cap test on main against the T4 server; attach the memory numbers to the release note draft.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review A's profiling findings (A-W7-D4).",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the paged engine factory and its single block count; the three-layer token-match test; profiling hotspots and the fix you measured; pool memory equals the formula.",
+          "**B (6 min):** --memory → blocks; admit / wait / reject; preemption by recompute (newest first, invisible in outputs); random-load invariants and the burst; why recompute, not swap.",
+          "**C (6 min):** the memory-cap experiment's definition and predictions; reserved mode as the baseline; T4 results vs predictions; the memory chart; the five-bar progression with error bars."
+        ],
+        "cross_review": "A reviews C's memory chart, B reviews A's profiling findings, C reviews B's preemption tests. Check that preemption warnings and memory refusals use the logging module with sensible levels (today's reading).",
+        "milestone": "**Week 7 milestone:** the end-to-end paged engine passes the token-match test; the engine stays under its memory cap during a BurstGPT burst (with preemptions and no lost requests); the memory chart compares paged vs reserved under three caps. C tags **v0.7**."
+      },
+      "git": {
+        "branch": "b/w7d6-week7-wrap",
+        "commits": [
+          "docs(notes): add B-W7-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 7 summary (B-W7-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W7-D6 · docs(notes): Week 7 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 7 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What three pieces of evidence support 'Folio never exceeds its memory cap'?",
+          "a": "The construction (budget → fixed pre-allocated pool, allocator can't over-allocate), randomized invariant tests every step, and the measured peak memory during a BurstGPT burst on the T4 staying under the cap."
+        },
+        {
+          "kind": "why",
+          "q": "Why should preemption warnings go through logging rather than print?",
+          "a": "Logging has levels, timestamps and configurable destinations: operators can filter warnings, send them to files or monitoring, and correlate them with other events. print output is unstructured and can't be filtered or silenced selectively."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "If the paged default broke one model test, how would you find the responsible commit quickly?",
+          "a": "`git bisect run pytest -m model tests/e2e/test_paged_token_match.py -x` between the last good tag (v0.6) and main."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Week 8 day adds a third bar to each group of the memory chart?",
+          "a": "C-W8-D5 (memory cap with the INT8 KV cache), after A-W8-D4's INT8 read path."
+        }
+      ],
+      "feynman": "In `notes/b/W7D6.md`, explain how Folio stays under its memory cap, covering all three tracks' parts.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W7-D2",
+            "note": "paged token match"
+          },
+          {
+            "id": "B-W7-D4",
+            "note": "cap under bursts"
+          },
+          {
+            "id": "C-W7-D4",
+            "note": "memory chart"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W8-D1",
+            "note": "Week 8 starts from v0.7"
+          }
+        ]
+      }
     },
     {
       "id": "B-W8-D1",

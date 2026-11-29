@@ -6532,60 +6532,1067 @@
       "track": "A",
       "week": 7,
       "day": 1,
-      "title": "Wire `ModelRunner` to `SchedulerOutput` (slot mappings + block tables from B)",
+      "title": "Wire the paged runner to Track B's block manager",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Last week the paged runner used a toy allocator in its tests, and Track B's scheduler produced block tables for a fake model. Today they meet: the real model reads the block tables Track B's scheduler hands out, and both sides are sized from one number of blocks, so memory has exactly one owner.",
+      "explainer": "**One number, two consumers.** The KV pool (A) and the block allocator (B) must agree on how many blocks exist. If the pool has 4,000 blocks and the allocator thinks there are 4,531, the scheduler will hand out block ids that point past the end of the pool. So a single factory computes `num_blocks` once and builds both:\n\n```\nnum_blocks   = blocks_for_budget(kv_budget_bytes, kv_bytes_per_token(cfg))     # A-W1-D4\npool         = PagedKVPool(cfg.num_hidden_layers, num_blocks, 16, cfg.num_key_value_heads, cfg.head_dim)\nblock_manager= BlockManager(num_blocks, block_size=16)\nscheduler    = ContinuousScheduler(block_manager=block_manager, ...)\nrunner       = PagedRunner(model, pool)\nengine       = LLMEngine(runner, scheduler=scheduler, tokenizer=tok)\n```\n\n**How nano-vllm does it** (today's reading). `allocate_kv_cache` measures free GPU memory after loading the model and running a warm-up, computes `block_bytes = 2 × layers × block_size × kv_heads × head_dim × itemsize`, divides the usable memory by it, and allocates one `[2, layers, num_blocks, block_size, kv_heads, head_dim]` tensor, then hands each layer its slice. Same formula as Folio's (196,608 bytes per block for Qwen2.5-0.5B at FP16), different source of the budget: nano-vllm uses \"whatever memory is left\"; Folio uses an explicit cap (Track B's `--memory`, B-W7-D1).\n\n**Division of labour, now enforced.**\n- B allocates and frees blocks, and keeps `seq.block_table` covering every position written this step.\n- A's runner only reads `seq.block_table` to build `slot_mapping` and `block_tables`, and never allocates.\n- `runner.free(seq)` releases only runner-side state (sampler RNG); block release is B's (`block_manager.free`), already called by the engine.\n\n**Delete the test allocator.** The toy allocator from A-W6-D4 goes away from the runner; tests that need block tables now get them from B's `BlockManager`. One allocator in the codebase means one place for bugs.\n\n**Server flag.** `--runner paged` builds the stack above (it requires the continuous scheduler with a block manager). Make it the default once tomorrow's end-to-end test passes.",
+      "eighty_twenty": {
+        "focus": [
+          "One factory computes num_blocks and builds both the pool and the BlockManager.",
+          "B owns allocation; A's runner only reads seq.block_table.",
+          "nano-vllm sizes the pool from leftover GPU memory; Folio from an explicit cap."
+        ],
+        "skip": [
+          "CUDA-graph setup in nano-vllm's runner.",
+          "Tensor-parallel splitting of KV heads (world_size).",
+          "Quantized pools (Week 8)."
+        ]
+      },
+      "resource": {
+        "title": "nano-vllm: ModelRunner.allocate_kv_cache",
+        "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
+        "type": "code",
+        "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/model_runner.py#L103-L122",
+        "locator": "At commit bb823b3: `engine/model_runner.py` lines 103–122 (`allocate_kv_cache`).",
+        "minutes": 8,
+        "focus": [
+          "The block_bytes formula: 2 × layers × block_size × kv_heads × head_dim × itemsize.",
+          "How the usable memory is computed from free/used/peak memory after warm-up.",
+          "How each attention layer receives its slice of the single KV tensor."
+        ],
+        "skip": [
+          "world_size (tensor parallelism).",
+          "The rest of the runner (read in Week 5)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched model_runner.py at bb823b3; allocate_kv_cache spans lines 103–122."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/factory.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/model/runner.py",
+            "action": "edit",
+            "note": "PagedRunner reads seq.block_table only"
+          },
+          {
+            "path": "folio/server/__main__.py",
+            "action": "edit",
+            "note": "--runner paged"
+          },
+          {
+            "path": "tests/engine/test_factory.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def build_paged_engine(model: Qwen2ForCausalLM, tokenizer, kv_budget_bytes: int, *, max_num_seqs: int = 16,\n                       max_num_batched_tokens: int = 4096, dtype=torch.float16, watermark: float = 0.01) -> LLMEngine: ...",
+        "tasks": [
+          {
+            "id": "factory",
+            "text": "Write `build_paged_engine` (num_blocks once → pool + BlockManager + scheduler + PagedRunner + engine).",
+            "minutes": 10
+          },
+          {
+            "id": "runner",
+            "text": "Make PagedRunner read only `seq.block_table`; remove the toy allocator; `free` releases sampler state only.",
+            "minutes": 8
+          },
+          {
+            "id": "flag",
+            "text": "Add `--runner paged` (with `--kv-budget-bytes` for now; B-W7-D1 replaces it with `--memory`).",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Test: pool.num_blocks == block_manager num_blocks; engine drains a staggered workload on the tiny model; all blocks return.",
+            "minutes": 13
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR (reviewer: B).",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/factory.py",
+            "lang": "python",
+            "code": "\"\"\"Build a paged engine whose KV pool and block allocator agree on one block count.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.cache.paged import PagedKVPool\nfrom folio.engine.block_manager import BlockManager\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.scheduler import ContinuousScheduler\nfrom folio.model.runner import PagedRunner\nfrom folio.utils.memory import FP16, blocks_for_budget, kv_bytes_per_token\n\n\ndef build_paged_engine(model, tokenizer, kv_budget_bytes, *, max_num_seqs=16, max_num_batched_tokens=4096,\n                       dtype=torch.float16, watermark=0.01):\n    cfg = model.cfg\n    bytes_per_elem = torch.tensor([], dtype=dtype).element_size()\n    num_blocks = blocks_for_budget(kv_budget_bytes, kv_bytes_per_token(vars(cfg), bytes_per_elem))\n    # TODO: pool = PagedKVPool(..., num_blocks, 16, ...); bm = BlockManager(num_blocks, 16, watermark)\n    # TODO: scheduler = ContinuousScheduler(max_num_seqs, max_num_batched_tokens, block_manager=bm)\n    # TODO: return LLMEngine(PagedRunner(model, pool), scheduler=scheduler, tokenizer=tokenizer)\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "The pool and the BlockManager always have the same number of blocks (asserted in the factory).",
+          "A staggered workload drains on the tiny model with B's real block tables; afterwards every block is free.",
+          "The toy allocator is gone from the runner. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_block_counts_agree",
+            "cases": "kv budget 10 × 196,608 B (FP16, real dims on meta or tiny dims scaled) → pool.num_blocks == bm.allocator.num_blocks."
+          },
+          {
+            "name": "test_paged_engine_drains",
+            "cases": "Tiny model, 5 staggered requests: all finish with the right lengths; num_free_blocks == num_blocks after."
+          },
+          {
+            "name": "test_runner_never_allocates",
+            "cases": "PagedRunner has no allocator attribute; it raises clearly if a sequence arrives without a block table."
+          }
+        ],
+        "hints": [
+          "For the tiny config, compute bytes per token from its own dims (layers × kv heads × head_dim), not Qwen's: `kv_bytes_per_token` already takes the config."
+        ]
+      },
+      "git": {
+        "branch": "a/w7d1-paged-engine-wiring",
+        "commits": [
+          "feat(engine): add paged engine factory sharing one block count",
+          "refactor(model): paged runner reads block tables from the scheduler"
+        ],
+        "pr_title": "feat(engine): wire the paged runner to the block manager (A-W7-D1)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W7-D1 · feat(engine): wire the paged runner to the block manager",
+          "body": "build_paged_engine + PagedRunner on B's tables.\n\n- [ ] block counts agree\n- [ ] drains, all blocks freed\n- [ ] no toy allocator\n\nMilestone: Week 7 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which component allocates KV blocks, and which only reads block tables?",
+          "a": "Track B's BlockManager allocates and frees; Track A's PagedRunner only reads seq.block_table to compute slots and gathers."
+        },
+        {
+          "kind": "why",
+          "q": "Why must one factory compute num_blocks for both the pool and the allocator?",
+          "a": "If they disagree, the allocator can hand out block ids beyond the pool's end (crash or corruption) or leave pool memory unused. Computing it once guarantees agreement."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if PagedRunner.free also freed blocks?",
+          "a": "Blocks would be freed twice (by the runner and by the block manager): the allocator's double-free check raises, or without the check the same block could be handed to two sequences."
+        },
+        {
+          "kind": "apply",
+          "q": "KV budget 890,982,656 B at FP16. How many blocks does the factory create?",
+          "a": "890,982,656 // (16 × 12,288) = 4,531."
+        }
+      ],
+      "feynman": "In `notes/a/W7D1.md`, draw the factory's objects and arrows: who creates what, and who owns block allocation.",
+      "interview": [
+        {
+          "q": "How do the scheduler and the model runner cooperate in a paged-attention engine?",
+          "a": "The scheduler's block manager owns the KV block pool's bookkeeping: it allocates blocks at admission and on block boundaries and frees them on finish or preemption, recording each sequence's block table. The runner owns the KV tensors and, every step, turns block tables and positions into slot mappings (writes) and gather indices (reads). Both are sized from one block count computed from the memory budget."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W6-D5",
+            "note": "memory-aware scheduler"
+          },
+          {
+            "id": "A-W6-D4",
+            "note": "PagedRunner"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W7-D2",
+            "note": "end-to-end paged token match"
+          },
+          {
+            "id": "B-W7-D1",
+            "note": "the budget feeds this factory"
+          }
+        ]
+      }
     },
     {
       "id": "A-W7-D2",
       "track": "A",
       "week": 7,
       "day": 2,
-      "title": "End-to-end paged token-match test through `Engine`",
+      "title": "End-to-end token match through the paged engine",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "This week's milestone for the model side: the complete paged engine (scheduler, block manager, paged runner, server) must still produce exactly Hugging Face's tokens. Today you write that test, mark it properly, and make pytest refuse unknown markers so a typo can't silently skip it.",
+      "explainer": "**The end-to-end test, three layers deep:**\n1. **Tiny model, in-process engine** (CI, every PR): 6 staggered greedy requests through `build_paged_engine` vs the same requests through the contiguous `BatchedRunner`: identical tokens.\n2. **Real model, in-process engine** (`@pytest.mark.model`): 3 chat prompts × 64 tokens through the paged engine vs HF `generate(do_sample=False, repetition_penalty=1.0)` in float32: identical tokens, with first-divergence reporting (A-W4-D4).\n3. **Real model through HTTP** (`@pytest.mark.model`): the same prompts sent concurrently to the server built with `--runner paged`: identical tokens to layer 2.\n\nTogether they prove that paging changes where K/V live, never what the model computes.\n\n**Markers, properly.** pytest markers like `model` and `slow` select or deselect tests (`pytest -m \"not model\"`). Today's reading covers two details that matter for CI:\n- **Registering markers** in `pyproject.toml` (done in Week 1) documents them in `pytest --markers`.\n- **`--strict-markers`** makes an *unregistered* marker an error. Without it, `@pytest.mark.modle` (a typo) is silently accepted, and since the CI command deselects only `model`, the misspelled test runs in the fast job, downloads 988 MB and times out. Or worse, the nightly job (`-m model`) never selects it, and the test you rely on never runs. Add `--strict-markers` to `addopts`.\n\n**A nightly job for `model` tests.** The `model-tests.yml` workflow from the master plan runs on a schedule and on demand: cache the Hugging Face model directory with `actions/cache` keyed by the model name, then `pytest -m model`. CPU-only, slow, and that's fine once a night. (Track C owns `.github/`, so open the workflow PR with C as reviewer.)\n\n**When it fails.** A divergence at token 0 means prefill is wrong (slot mapping or gather for prompts); a divergence later with a large logit gap means decode growth (block-boundary writes); a late divergence with a gap below ~1e-4 is a numerical tie (document it, don't chase it).",
+      "eighty_twenty": {
+        "focus": [
+          "Three layers: tiny in-process (CI), real in-process vs HF (model), real over HTTP (model).",
+          "--strict-markers turns marker typos into errors.",
+          "A nightly model-tests workflow with a cached model directory."
+        ],
+        "skip": [
+          "Sampling-based equivalence.",
+          "GPU runs (C's protocol covers them).",
+          "pytest plugins."
+        ]
+      },
+      "resource": {
+        "title": "How to mark test functions with attributes",
+        "author": "pytest documentation",
+        "type": "docs",
+        "url": "https://docs.pytest.org/en/stable/how-to/mark.html",
+        "locator": "The introduction and sections \"Registering marks\" and \"Raising errors on unknown marks\".",
+        "minutes": 6,
+        "focus": [
+          "Built-in marks vs custom marks.",
+          "Registering custom marks in configuration.",
+          "`--strict-markers` and why it's recommended."
+        ],
+        "skip": [
+          "Nothing: the page is short."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page (~780 words); sections Registering marks and Raising errors on unknown marks."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "tests/e2e/test_paged_token_match.py",
+            "action": "create"
+          },
+          {
+            "path": "pyproject.toml",
+            "action": "edit",
+            "note": "--strict-markers"
+          },
+          {
+            "path": ".github/workflows/model-tests.yml",
+            "action": "create",
+            "note": "reviewer: C"
+          }
+        ],
+        "signatures": "def paged_tokens(model, tokenizer, prompts: list[list[int]], max_tokens: int, kv_budget_bytes: int) -> list[list[int]]: ...",
+        "tasks": [
+          {
+            "id": "tiny",
+            "text": "Write the tiny-model paged vs contiguous end-to-end test (staggered, greedy).",
+            "minutes": 9
+          },
+          {
+            "id": "real",
+            "text": "Write the `model` tests: paged engine vs HF generate, and through the HTTP app.",
+            "minutes": 14
+          },
+          {
+            "id": "strict",
+            "text": "Add `--strict-markers` to pytest's addopts; fix any test that used an unregistered marker.",
+            "minutes": 4
+          },
+          {
+            "id": "nightly",
+            "text": "Write `.github/workflows/model-tests.yml` (schedule + workflow_dispatch, actions/cache for ~/.cache/huggingface).",
+            "minutes": 9
+          },
+          {
+            "id": "ship",
+            "text": "Run `pytest -m model` locally, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": ".github/workflows/model-tests.yml",
+            "lang": "yaml",
+            "code": "name: model-tests\n\non:\n  schedule:\n    - cron: \"0 3 * * *\"        # nightly, 03:00 UTC\n  workflow_dispatch:\n\njobs:\n  model:\n    name: model tests (real Qwen2.5-0.5B, CPU)\n    runs-on: ubuntu-latest\n    timeout-minutes: 90\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.12\"\n          cache: pip\n          cache-dependency-path: pyproject.toml\n      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/huggingface\n          key: hf-qwen2.5-0.5b-instruct-v1\n      - run: pip install -e \".[dev]\" --extra-index-url https://download.pytorch.org/whl/cpu\n      - run: pytest -m model -q\n"
+          }
+        ],
+        "acceptance": [
+          "Paged engine tokens equal contiguous (tiny, CI) and HF (real, `model`), in-process and over HTTP.",
+          "`--strict-markers` is on; a typo'd marker fails collection.",
+          "The nightly model-tests workflow exists and passes on a manual run. **Week 7 milestone (A): end-to-end paged engine passes the token-match test.**"
+        ],
+        "tests": [
+          {
+            "name": "test_tiny_paged_e2e",
+            "cases": "6 staggered greedy requests: paged == contiguous token lists."
+          },
+          {
+            "name": "test_real_paged_vs_hf (model)",
+            "cases": "3 chat prompts × 64 tokens, float32: identical to HF greedy."
+          },
+          {
+            "name": "test_real_paged_http (model)",
+            "cases": "Same prompts sent concurrently through the HTTP app: identical tokens."
+          },
+          {
+            "name": "strict markers",
+            "cases": "A throwaway test marked `@pytest.mark.modle` → collection error (then delete it)."
+          }
+        ],
+        "hints": [
+          "Real-model tests need the weights locally; the HF cache path is what `actions/cache` restores in CI, so load with `from_pretrained(\"Qwen/Qwen2.5-0.5B-Instruct\")` there, or download into `models/` in a workflow step."
+        ]
+      },
+      "git": {
+        "branch": "a/w7d2-paged-e2e-match",
+        "commits": [
+          "test(e2e): paged engine matches HF token for token",
+          "chore(test): enable strict pytest markers",
+          "chore(ci): add nightly model-tests workflow"
+        ],
+        "pr_title": "test(e2e): paged token match and nightly model tests (A-W7-D2)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W7-D2 · test(e2e): paged token match and nightly model tests",
+          "body": "End-to-end paged token match.\n\n- [ ] tiny + real + HTTP\n- [ ] --strict-markers\n- [ ] nightly workflow\n\nMilestone: Week 7 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does --strict-markers do?",
+          "a": "It makes pytest raise an error for any marker not registered in the configuration, instead of silently accepting it."
+        },
+        {
+          "kind": "why",
+          "q": "Why test paged equivalence at three layers instead of just the HTTP one?",
+          "a": "Each layer narrows where a failure comes from: tiny in-process isolates engine/paging logic (fast, every PR), real in-process adds the real model, HTTP adds the server and bridge. A failure only at the HTTP layer points at serving code, not paging."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks without --strict-markers if someone writes @pytest.mark.modle?",
+          "a": "The test isn't deselected by `-m \"not model\"`, so CI tries to load the real model and times out; and the nightly `-m model` job never runs it, so the check silently disappears."
+        },
+        {
+          "kind": "apply",
+          "q": "Divergence at token 0 in the paged run but not the contiguous one. Where do you look?",
+          "a": "The prefill path of paging: slot mapping for prompt tokens and the gather of the prompt's blocks (the first token depends only on the prompt)."
+        }
+      ],
+      "feynman": "In `notes/a/W7D2.md`, explain how you'd localize a paged-engine mismatch using the three test layers.",
+      "interview": [
+        {
+          "q": "How do you keep slow, model-dependent tests from slowing down every PR?",
+          "a": "Mark them (e.g. `@pytest.mark.model`), register markers with --strict-markers so typos fail loudly, deselect them in the PR workflow, and run them in a scheduled or manually dispatched workflow with the model cached. Fast tests use tiny random-weight models that exercise the same code paths."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W7-D1",
+            "note": "paged engine factory"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W7-D3",
+            "note": "memory-cap experiment runs on the verified paged engine"
+          }
+        ]
+      }
     },
     {
       "id": "A-W7-D3",
       "track": "A",
       "week": 7,
       "day": 3,
-      "title": "`torch.profiler` basics; profile one decode step",
+      "title": "Profiling a decode step with torch.profiler",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "In Week 4 you measured that decode reaches only a fraction of the hardware's memory bandwidth. Now that the engine is complete, find out where the time actually goes. Today you profile one decode step of the paged engine with `torch.profiler` and read the results.",
+      "explainer": "**What a profiler tells you.** `torch.profiler` records every PyTorch operator (matmul, softmax, indexing…) with its CPU time, its GPU time on CUDA, the shapes it ran on and how much memory it allocated. Wrapping a region of code:\n\n```python\nfrom torch.profiler import profile, record_function, ProfilerActivity\n\nwith profile(activities=[ProfilerActivity.CPU], record_shapes=True, profile_memory=True) as prof:\n    with record_function(\"decode_step\"):\n        engine.step()\nprint(prof.key_averages().table(sort_by=\"cpu_time_total\", row_limit=15))\n```\n\n`record_function` adds your own labels, so you can mark Folio's phases: `make_inputs`, `embed`, `attention.write`, `attention.gather`, `attention.compute`, `mlp`, `lm_head`, `sample`. On CUDA add `ProfilerActivity.CUDA` and sort by `cuda_time_total`.\n\n**Reading the table.**\n- **Self time** is time spent in the operator itself; **total time** includes everything it called. Sort by self time to find the operators that actually burn time.\n- **Number of calls** matters: an operator taking 0.05 ms but called 24 × 16 times per step (layers × sequences) adds up.\n- `profile_memory=True` shows allocations: operators that allocate on every step (like the gather's copies) appear with large positive memory.\n\n**What to profile.** A realistic decode step: the paged engine with 8–16 running sequences of a few hundred tokens each, after warm-up (the first steps include one-time costs). Profile 5 consecutive decode steps and average.\n\n**What you'll likely see in Folio** (to confirm or refute, not assume):\n- the per-sequence Python loop in decode attention (many small ops instead of a few big ones);\n- the paged gather's copies (`index` / `index_select` with large memory);\n- `repeat_interleave` copying K/V 7× per layer;\n- building small tensors from Python lists every step;\n- the MLP and projection matmuls (the irreducible part).\n\nToday: collect and save the profile. Tomorrow: identify the top 3 hotspots, document them, and fix one.",
+      "eighty_twenty": {
+        "focus": [
+          "profile(...) + record_function labels for Folio's phases.",
+          "Sort by self time; watch call counts and per-step allocations.",
+          "Profile steady-state decode steps after warm-up, with a realistic batch."
+        ],
+        "skip": [
+          "TensorBoard integration.",
+          "Profiling the backward pass (Folio has none).",
+          "GPU kernel-level tools (Nsight)."
+        ]
+      },
+      "resource": {
+        "title": "PyTorch Profiler (recipe)",
+        "author": "PyTorch tutorials",
+        "type": "notebook",
+        "url": "https://github.com/pytorch/tutorials/blob/5277794075fd393cf24f139ac978f96bc06b5aa3/recipes_source/recipes/profiler_recipe.py#L68-L319",
+        "locator": "At commit 5277794: the recipe's \"Introduction\", \"Steps\", and steps \"3. Using profiler to analyze execution time\" and \"4. Using profiler to analyze memory consumption\" (source lines 1–319).",
+        "minutes": 12,
+        "focus": [
+          "The profile() context manager and record_function labels.",
+          "key_averages().table(): self vs total time, sorting and grouping by input shape.",
+          "profile_memory=True and how to read self memory usage."
+        ],
+        "skip": [
+          "Steps 5–7 (tracing, stack traces, long-running jobs): tomorrow.",
+          "The ResNet specifics: focus on the API."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Read the tutorial's source (pytorch/tutorials recipes_source/recipes/profiler_recipe.py at 5277794, 483 lines): step 3 at line 68, step 4 at 259, step 5 at 320, step 6 at 357, step 7 at 402. The rendered docs page is built by JavaScript, so it was verified from source."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/profile_decode.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/model/attention.py",
+            "action": "edit",
+            "note": "record_function labels"
+          },
+          {
+            "path": "folio/model/runner.py",
+            "action": "edit",
+            "note": "record_function labels"
+          }
+        ],
+        "signatures": "def profile_decode(engine, steps: int = 5, warmup: int = 10, cuda: bool = False) -> torch.profiler.profile: ...",
+        "tasks": [
+          {
+            "id": "labels",
+            "text": "Add `record_function` labels for Folio's phases (cheap when the profiler is off).",
+            "minutes": 7
+          },
+          {
+            "id": "script",
+            "text": "Write `scripts/profile_decode.py`: build the paged engine, add 12 requests, warm up into steady decode, profile 5 steps, print and save tables.",
+            "minutes": 14
+          },
+          {
+            "id": "run",
+            "text": "Run it on your laptop (CPU or MPS) and, if possible, on the T4 with the CUDA activity. Save tables to `results/profiles/`.",
+            "minutes": 12
+          },
+          {
+            "id": "notes",
+            "text": "Write in your notes the top 8 rows by self time and one sentence per row.",
+            "minutes": 5
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 2
+          }
+        ],
+        "starter": [
+          {
+            "path": "scripts/profile_decode.py",
+            "lang": "python",
+            "code": "\"\"\"Profile steady-state decode steps of the paged engine.\"\"\"\n\nimport argparse\nfrom pathlib import Path\n\nimport torch\nfrom torch.profiler import ProfilerActivity, profile, record_function\n\nfrom folio.engine.factory import build_paged_engine\nfrom folio.interfaces import SamplingParams\nfrom folio.model.qwen2 import Qwen2ForCausalLM\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--model\", default=\"models/Qwen2.5-0.5B-Instruct\")\n    ap.add_argument(\"--requests\", type=int, default=12)\n    ap.add_argument(\"--steps\", type=int, default=5)\n    args = ap.parse_args()\n    cuda = torch.cuda.is_available()\n    # TODO: load model (fp16 on cuda, fp32 on cpu), tokenizer; engine = build_paged_engine(..., kv_budget_bytes=...)\n    # TODO: add args.requests requests with ~300-token prompts and max_tokens 200; step until all are decoding + 10 warm-up steps\n    activities = [ProfilerActivity.CPU] + ([ProfilerActivity.CUDA] if cuda else [])\n    with profile(activities=activities, record_shapes=True, profile_memory=True) as prof:\n        for _ in range(args.steps):\n            with record_function(\"engine.step\"):\n                engine.step()\n    key = \"cuda_time_total\" if cuda else \"self_cpu_time_total\"\n    table = prof.key_averages().table(sort_by=key, row_limit=20)\n    print(table)\n    out = Path(\"results/profiles\"); out.mkdir(parents=True, exist_ok=True)\n    (out / f\"decode-{'cuda' if cuda else 'cpu'}.txt\").write_text(table)\n\n\nif __name__ == \"__main__\":\n    main()\n"
+          }
+        ],
+        "acceptance": [
+          "A saved profile table for steady-state decode on your hardware (and on the T4 if available) is in `results/profiles/`.",
+          "Folio's phases appear as labelled rows.",
+          "Your notes interpret the top 8 rows. CI green (labels don't change behaviour)."
+        ],
+        "tests": [
+          {
+            "name": "test_labels_do_not_change_outputs",
+            "cases": "Tiny engine run with and without the profiler: identical tokens."
+          },
+          {
+            "name": "manual check",
+            "cases": "The table includes rows named after your record_function labels (e.g. attention.gather)."
+          }
+        ],
+        "hints": [
+          "Profiler overhead inflates tiny ops. Compare relative sizes between rows, not absolute times against unprofiled runs.",
+          "On CPU, set `torch.set_num_threads` to a fixed value so profiles are comparable."
+        ]
+      },
+      "git": {
+        "branch": "a/w7d3-profile-decode",
+        "commits": [
+          "perf(model): label engine phases for profiling",
+          "perf(scripts): add decode-step profiling script"
+        ],
+        "pr_title": "perf: profile decode steps (A-W7-D3)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W7-D3 · perf: profile decode steps",
+          "body": "Profiler labels + profile_decode.py + saved tables.\n\n- [ ] labelled phases\n- [ ] tables saved\n\nMilestone: Week 7 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Difference between self time and total time in the profiler table?",
+          "a": "Self time is spent in the operator's own code; total time also includes the operators it called."
+        },
+        {
+          "kind": "why",
+          "q": "Why profile after warm-up rather than from the first step?",
+          "a": "The first steps include one-time costs (memory allocation, kernel selection, lazy initialization) that don't recur; profiling them would point you at problems steady-state serving doesn't have."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would mislead you if you sorted by total time only?",
+          "a": "High-level wrappers (e.g. engine.step, the whole attention module) dominate total time because they include everything beneath them, hiding which leaf operators actually burn time."
+        },
+        {
+          "kind": "apply",
+          "q": "An op takes 0.04 ms but runs once per layer per sequence. With 24 layers and 12 sequences, cost per step?",
+          "a": "0.04 × 24 × 12 = 11.5 ms per step: easily a hotspot."
+        }
+      ],
+      "feynman": "In `notes/a/W7D3.md`, explain how to read a profiler table to someone who has never used one.",
+      "interview": [
+        {
+          "q": "How did you find performance bottlenecks in your inference engine?",
+          "a": "With torch.profiler on steady-state decode steps (after warm-up), using record_function labels for each phase. Sorting operators by self time and checking call counts and per-step allocations showed where time went (e.g. per-sequence Python loops and KV gathers vs the irreducible matmuls), which guided targeted fixes measured before and after."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W7-D2",
+            "note": "verified paged engine"
+          },
+          {
+            "id": "A-W4-D5",
+            "note": "MBU baseline"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W7-D4",
+            "note": "hotspot analysis and a fix"
+          }
+        ]
+      }
     },
     {
       "id": "A-W7-D4",
       "track": "A",
       "week": 7,
       "day": 4,
-      "title": "Top-3 hotspots → `docs/design.md` profiling section; one cheap fix",
+      "title": "Top-3 hotspots, the design doc, and one fix",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "A profile is only useful if it changes something. Today you turn yesterday's tables into the top 3 hotspots with evidence, write them into `docs/design.md`, and fix the cheapest one, measuring the effect with the protocol rather than by feel.",
+      "explainer": "**From table to hotspots.** For each candidate, write down: what operator(s), how much of the step it takes (percent of self time), why it's slow (many tiny calls? large copies? Python overhead?), and whether it's essential (the MLP matmuls are; a redundant copy isn't).\n\n**Two more profiler views** (today's reading):\n- **Tracing**: `prof.export_chrome_trace(\"trace.json\")` writes a timeline you can open in Perfetto (ui.perfetto.dev) or `chrome://tracing`. You see operators laid out in time, so gaps (Python overhead between kernels) and serial chains become visible.\n- **Stack traces**: `with_stack=True` plus `group_by_stack_n` attributes time to the Python line that launched it, which is how you find *which* Folio function causes a hotspot.\n\n**Typical cheap fixes in Folio's reference implementation:**\n- **repeat_kv without copying**: use `expand` (a view) instead of `repeat_interleave` (a copy) where the following op accepts broadcast shapes, or let SDPA handle GQA directly where your PyTorch version supports `enable_gqa=True`.\n- **vectorized decode attention**: replace the per-sequence Python loop with one padded batched computation for the batch (pad gathered K/V to the max length with a mask), trading some wasted FLOPs for far fewer kernel launches.\n- **avoid host-device syncs**: `.item()`, `.tolist()` and Python `int(tensor)` inside the step force waits on GPU; build metadata on CPU first, transfer once.\n- **precompute** what doesn't change per step (RoPE tables already are; position tensors can be built with one `torch.tensor` call per step).\n\n**Measure the fix properly.** Use C's protocol in miniature: same workload, warm-up, 3 repeats, before and after; report TPOT p50 with confidence intervals (C-W6-D3's tool). Keep the change only if the intervals don't overlap. Then rerun the paged token-match tests: a speedup that changes outputs isn't a speedup.\n\n**The design doc.** `docs/design.md` gets a \"Profiling findings\" section: the hardware, the workload, the top 3 hotspots with percentages, what you changed and the measured before/after. This is interview gold: specific, measured, honest about what remains slow and why.",
+      "eighty_twenty": {
+        "focus": [
+          "Each hotspot: operator, % of step, why, essential or not.",
+          "Traces (Perfetto) show gaps; stack grouping finds the responsible Python line.",
+          "Fix one cheap thing; measure with repeats and CIs; re-run token-match tests."
+        ],
+        "skip": [
+          "Writing custom CUDA/Triton kernels.",
+          "torch.compile (possible later; measure separately).",
+          "Optimizing prefill (decode dominates serving time)."
+        ]
+      },
+      "resource": {
+        "title": "PyTorch Profiler (recipe)",
+        "author": "PyTorch tutorials",
+        "type": "notebook",
+        "url": "https://github.com/pytorch/tutorials/blob/5277794075fd393cf24f139ac978f96bc06b5aa3/recipes_source/recipes/profiler_recipe.py#L320-L483",
+        "locator": "At commit 5277794: steps \"5. Using tracing functionality\", \"6. Examining stack traces\" and \"7. Using profiler to analyze long-running jobs\" (source lines 320–483).",
+        "minutes": 10,
+        "focus": [
+          "export_chrome_trace and opening it in a trace viewer.",
+          "with_stack=True and grouping by stack to find the responsible source line.",
+          "The schedule (wait/warmup/active) for profiling a few steps of a long-running loop."
+        ],
+        "skip": [
+          "TensorBoard handler details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Read the tutorial's source (pytorch/tutorials recipes_source/recipes/profiler_recipe.py at 5277794, 483 lines): step 3 at line 68, step 4 at 259, step 5 at 320, step 6 at 357, step 7 at 402. The rendered docs page is built by JavaScript, so it was verified from source."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "Profiling findings"
+          },
+          {
+            "path": "folio/model/attention.py",
+            "action": "edit",
+            "note": "one targeted fix"
+          },
+          {
+            "path": "results/profiles/README.md",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "trace",
+            "text": "Export a Chrome trace of 3 decode steps; open it in Perfetto; note visible gaps.",
+            "minutes": 6
+          },
+          {
+            "id": "stack",
+            "text": "Profile with `with_stack=True`; find the Python lines behind the top 3 operators.",
+            "minutes": 6
+          },
+          {
+            "id": "doc",
+            "text": "Write the Profiling findings section (hardware, workload, top 3 with %, why each is slow).",
+            "minutes": 10
+          },
+          {
+            "id": "fix",
+            "text": "Implement the cheapest fix (e.g. expand instead of repeat_interleave, or vectorized decode attention).",
+            "minutes": 10
+          },
+          {
+            "id": "measure",
+            "text": "Measure TPOT before/after with 3 repeats; re-run the paged token-match tests; record the result in the doc.",
+            "minutes": 8
+          }
+        ],
+        "starter": [
+          {
+            "path": "docs/design.md (section skeleton)",
+            "lang": "markdown",
+            "code": "## Profiling findings (A-W7-D4)\n\n**Setup:** <hardware>, <dtype>, paged engine, 12 running sequences, ~300-token prompts, steady-state decode (after 10 warm-up steps), 5 profiled steps.\n\n| # | Hotspot (operators) | % of step (self time) | Why it's slow | Essential? |\n|---|---|---|---|---|\n| 1 | | | | |\n| 2 | | | | |\n| 3 | | | | |\n\n**Fix applied:** <what>. **Measured:** TPOT p50 <before> ± <ci> → <after> ± <ci> (3 repeats). Token-match tests: pass.\n\n**Left as is, and why:** ...\n"
+          }
+        ],
+        "acceptance": [
+          "`docs/design.md` has the Profiling findings section with the top 3 hotspots, percentages and explanations.",
+          "One fix is applied with a before/after TPOT measurement (3 repeats, CIs) and the token-match tests still pass.",
+          "The trace file (or a screenshot) is referenced from results/profiles/README.md."
+        ],
+        "tests": [
+          {
+            "name": "paged token-match suite",
+            "cases": "All tiny tests pass after the fix; `pytest -m model tests/e2e` passes locally."
+          },
+          {
+            "name": "manual check",
+            "cases": "Before/after CIs don't overlap, or the doc says honestly that the fix didn't measurably help (and it's reverted)."
+          }
+        ],
+        "hints": [
+          "If `enable_gqa=True` isn't accepted by your PyTorch version's SDPA, use `k[:, :, None].expand(T, Hkv, n_rep, d).reshape(T, Hq, d)`: reshape after expand may copy, so check with `data_ptr()` and profile again."
+        ]
+      },
+      "git": {
+        "branch": "a/w7d4-profiling-findings",
+        "commits": [
+          "docs(model): record profiling findings",
+          "perf(model): remove the top cheap hotspot in decode attention"
+        ],
+        "pr_title": "perf(model): profiling findings and one fix (A-W7-D4)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W7-D4 · perf(model): profiling findings and one fix",
+          "body": "Top-3 hotspots + one measured fix.\n\n- [ ] design.md section\n- [ ] before/after with CIs\n- [ ] token match still passes\n\nMilestone: Week 7 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which profiler feature shows gaps between kernels caused by Python overhead?",
+          "a": "The trace timeline (export_chrome_trace), viewed in Perfetto or chrome://tracing."
+        },
+        {
+          "kind": "why",
+          "q": "Why must a performance fix be followed by the token-match tests?",
+          "a": "Optimizations often change reduction order, shapes or indexing; a fast engine that produces different tokens is wrong. Re-running equivalence tests guarantees the speedup didn't change what the model computes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's misleading about measuring a fix with one run before and one after?",
+          "a": "Run-to-run noise can be larger than the effect, so a single pair can show a speedup that doesn't exist (or hide a real one). Repeats with confidence intervals tell you whether the difference is real."
+        },
+        {
+          "kind": "apply",
+          "q": "Hotspot: per-sequence attention loop = 35% of step with 16 sequences. Expected effect of vectorizing it?",
+          "a": "Fewer, larger kernels instead of 24 × 16 small ones per step: most of that 35% is launch and Python overhead, so a large share of it can disappear, at the cost of some padding FLOPs. Measure to confirm."
+        }
+      ],
+      "feynman": "In `notes/a/W7D4.md`, explain your top hotspot and fix as you would in an interview: problem, evidence, change, measured result.",
+      "interview": [
+        {
+          "q": "Tell me about a performance optimization you made.",
+          "a": "Profile steady-state decode with torch.profiler; identify that X took Y% of step time because of Z (e.g. a per-sequence Python loop launching thousands of tiny kernels); change it (vectorize with padding and a mask); measure TPOT before/after with repeats and confidence intervals on fixed hardware; confirm outputs are unchanged with token-match tests; document what remains slow and why."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W7-D3",
+            "note": "profiles"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W10-D3",
+            "note": "INT8 dequantization overhead profiled the same way"
+          }
+        ]
+      }
     },
     {
       "id": "A-W7-D5",
       "track": "A",
       "week": 7,
       "day": 5,
-      "title": "Pre-allocate KV pool from the block count; verify bytes vs formula",
+      "title": "Pre-allocated KV pool: measured bytes equal the formula",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Folio's memory claims rest on one assumption: the KV pool takes exactly the bytes the formula says, allocated once, and nothing grows during serving. Today you verify both with measured memory. That's what lets Track B promise the cap holds.",
+      "explainer": "**Why pre-allocate.** The paged pool is allocated once at start-up, sized by the budget (4,531 blocks = 890,830,848 bytes at FP16 for a 2 GiB cap). From then on, KV memory never changes size: sequences come and go by taking and returning blocks inside the pool. Compare a contiguous cache created per request: memory goes up and down with traffic, and the allocator fragments.\n\n**What PyTorch's CUDA allocator does** (today's reading). PyTorch keeps freed GPU memory in a cache instead of returning it to the driver, so later allocations are fast; `torch.cuda.memory_allocated()` counts live tensors, `memory_reserved()` counts what the cache holds, and `torch.cuda.empty_cache()` releases unused cached memory (rarely needed). Pre-allocating the pool means it lives in one big block that never moves; per-step allocations (activations, gathers) are smaller and come and go from the cache.\n\n**Three measurements to make:**\n1. **Pool bytes = formula.** On CUDA: `allocated` after building the pool minus before == `pool.bytes`, exactly. On CPU: `pool.k.nbytes + pool.v.nbytes == pool.bytes`.\n2. **Steady state is flat.** Run 200 decode steps with a fixed batch. Sample `memory_allocated()` (CUDA) or RSS (CPU) every 10 steps. After warm-up, it shouldn't trend upward. A slow climb means something accumulates every step: a list that's never cleared, tensors kept alive by a reference (e.g. storing logits in a history list), autograd graphs if `no_grad` was forgotten.\n3. **Peak = weights + pool + activation peak.** The activation peak is what Track B's reserve must cover (B-W7-D1). Measure it: `max_memory_allocated()` during a step with the largest allowed prefill, minus weights and pool.\n\n**Inference mode.** Make sure every runner path runs under `torch.inference_mode()` (or `no_grad`). Without it, PyTorch keeps intermediate tensors alive for a backward pass that never happens, and memory grows with every step.\n\n**Output.** `scripts/check_memory.py` prints the three checks and writes `results/memory/<host>.json`. Track B uses the activation peak for the reserve; Track C uses the method in the memory-cap experiment.",
+      "eighty_twenty": {
+        "focus": [
+          "The pool is allocated once; measured allocation delta == pool.bytes exactly.",
+          "Memory must be flat over 200 steady decode steps; a climb means something accumulates.",
+          "Peak = weights + pool + activation peak; run every path under inference_mode."
+        ],
+        "skip": [
+          "PYTORCH_CUDA_ALLOC_CONF tuning.",
+          "Custom allocators.",
+          "Memory snapshots and visualizers."
+        ]
+      },
+      "resource": {
+        "title": "CUDA semantics: Memory management",
+        "author": "PyTorch documentation (notes)",
+        "type": "docs",
+        "url": "https://docs.pytorch.org/docs/stable/notes/cuda.html#memory-management",
+        "locator": "Section \"Memory management\" (the caching allocator, memory_allocated vs memory_reserved, empty_cache); skip the sub-section \"Optimizing memory usage with PYTORCH_ALLOC_CONF\".",
+        "minutes": 8,
+        "focus": [
+          "Why PyTorch caches freed GPU memory.",
+          "memory_allocated vs memory_reserved vs nvidia-smi.",
+          "When empty_cache helps (rarely) and when it doesn't."
+        ],
+        "skip": [
+          "The allocator configuration options.",
+          "Custom allocators."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Read the page's source (pytorch/pytorch docs/source/notes/cuda.md at 6a69502): '## Memory management' at line 543, followed by '### Optimizing memory usage with PYTORCH_ALLOC_CONF' at 568. The rendered page is built by JavaScript, so it was verified from source."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/check_memory.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/model/runner.py",
+            "action": "edit",
+            "note": "inference_mode on all paths"
+          },
+          {
+            "path": "tests/cache/test_pool_memory.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def check_pool_bytes(pool: PagedKVPool) -> dict: ...\ndef steady_state_trend(engine, steps: int = 200, every: int = 10) -> list[int]: ...\ndef activation_peak(engine, max_prefill_tokens: int) -> int: ...",
+        "tasks": [
+          {
+            "id": "pool",
+            "text": "Check 1: pool bytes vs formula (CPU nbytes; CUDA allocation delta when available).",
+            "minutes": 7
+          },
+          {
+            "id": "steady",
+            "text": "Check 2: 200 steady decode steps, sample memory every 10; assert no upward trend after warm-up.",
+            "minutes": 11
+          },
+          {
+            "id": "peak",
+            "text": "Check 3: activation peak for the largest allowed prefill (CUDA max_memory_allocated; CPU RSS as an estimate).",
+            "minutes": 8
+          },
+          {
+            "id": "inference-mode",
+            "text": "Wrap every runner entry point in `torch.inference_mode()`; add a test that outputs don't require grad.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Run on your laptop (and T4 if possible), commit results/memory/*.json, push, open the PR; send B the activation peak.",
+            "minutes": 8
+          }
+        ],
+        "starter": [
+          {
+            "path": "scripts/check_memory.py",
+            "lang": "python",
+            "code": "\"\"\"Verify the KV pool's real memory against the formula, and that serving doesn't leak.\"\"\"\n\nimport json\nfrom pathlib import Path\n\nimport torch\n\n\ndef check_pool_bytes(pool) -> dict:\n    measured = pool.k.nbytes + pool.v.nbytes\n    return {\"formula_bytes\": pool.bytes, \"tensor_bytes\": measured, \"equal\": measured == pool.bytes}\n\n\ndef steady_state_trend(engine, steps=200, every=10) -> list[int]:\n    samples = []\n    for i in range(steps):\n        engine.step()\n        if i % every == 0:\n            # TODO: torch.cuda.memory_allocated() on CUDA, else psutil RSS\n            ...\n    return samples\n\n\n# TODO: activation_peak(engine, max_prefill_tokens): reset peak stats, run one maximal prefill step, return peak - baseline\n# TODO: main(): build the paged engine, run the three checks, write results/memory/<host>.json\n"
+          }
+        ],
+        "acceptance": [
+          "Pool tensor bytes equal the formula exactly (and the CUDA allocation delta on the T4, if run).",
+          "Memory is flat across 200 steady decode steps (no upward trend beyond noise).",
+          "The measured activation peak is recorded and shared with Track B; all runner paths use inference_mode. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_pool_nbytes_equal_formula",
+            "cases": "Tiny pool: k.nbytes + v.nbytes == pool.bytes; real dims on meta: bytes == 890,830,848 for 4,531 FP16 blocks."
+          },
+          {
+            "name": "test_no_grad_in_runner",
+            "cases": "Logits returned by the runner have requires_grad False."
+          },
+          {
+            "name": "test_steady_state_flat (slow)",
+            "cases": "Tiny engine, 200 decode steps: last sample − sample after warm-up < 1 MB (CPU RSS tolerance)."
+          }
+        ],
+        "hints": [
+          "RSS on CPU is noisy; compare the average of the last 5 samples with the average of samples 5–10, not single points."
+        ]
+      },
+      "git": {
+        "branch": "a/w7d5-pool-memory-check",
+        "commits": [
+          "perf(model): run all runner paths under inference_mode",
+          "test(cache): pool bytes equal the formula",
+          "bench: measure pool bytes, steady-state memory and activation peak"
+        ],
+        "pr_title": "perf: verify KV pool memory and steady state (A-W7-D5)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W7-D5 · perf: verify KV pool memory and steady state",
+          "body": "Memory checks for the paged pool.\n\n- [ ] bytes == formula\n- [ ] flat steady state\n- [ ] activation peak to B\n\nMilestone: Week 7 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Difference between torch.cuda.memory_allocated and memory_reserved?",
+          "a": "allocated counts memory held by live tensors; reserved counts what PyTorch's caching allocator holds from the GPU, including freed blocks it keeps for reuse."
+        },
+        {
+          "kind": "why",
+          "q": "Why does a pre-allocated pool make Track B's cap guarantee possible?",
+          "a": "KV memory is fixed at start-up (exactly the formula's bytes) and never grows: sequences only borrow blocks inside it. So as long as the allocator never hands out more blocks than exist, KV memory can't exceed its share of the cap."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens to memory if a runner path forgets inference_mode/no_grad?",
+          "a": "PyTorch records the computation graph and keeps intermediate activations alive for a backward pass, so memory grows with every step until the server runs out."
+        },
+        {
+          "kind": "apply",
+          "q": "Pool built on a T4: allocated goes from 1,012 MB to 1,903 MB. Does it match 4,531 FP16 blocks?",
+          "a": "Delta ≈ 891 MB (decimal) vs 890,830,848 B ≈ 890.8 MB: yes, within rounding of the reported numbers."
+        }
+      ],
+      "feynman": "In `notes/a/W7D5.md`, explain what \"steady state is flat\" proves and what a slow climb would mean.",
+      "interview": [
+        {
+          "q": "How do you make sure a GPU inference server doesn't leak memory?",
+          "a": "Pre-allocate long-lived buffers (like the KV block pool) once and verify their size against the formula; run every path under inference_mode; then measure allocated memory across hundreds of steady-state steps and check it's flat. Climbs usually come from references kept across steps (histories, caches never freed) or autograd graphs."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W7-D1",
+            "note": "paged engine factory"
+          },
+          {
+            "id": "C-W6-D2",
+            "note": "memory measurement methods"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W7-D1",
+            "note": "the activation peak sets the reserve"
+          }
+        ]
+      }
     },
     {
       "id": "A-W7-D6",
       "track": "A",
       "week": 7,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: paged engine end to end, under the cap in a burst, memory chart, tag v0.7",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 7 delivers Folio's defining property: a paged engine that stays under a hard memory cap, preempting gracefully, matching HF token for token, with the memory chart that shows what paging buys. Today you confirm it on main, review each other's work, and tag v0.7.",
+      "resource": {
+        "title": "Logging HOWTO: Basic Logging Tutorial",
+        "author": "Python documentation",
+        "type": "docs",
+        "url": "https://docs.python.org/3/howto/logging.html#basic-logging-tutorial",
+        "locator": "Section \"Basic Logging Tutorial\": \"When to use logging\", \"A simple example\", \"Logging to a file\", \"Logging variable data\" and \"Changing the format of displayed messages\".",
+        "minutes": 10,
+        "focus": [
+          "When to use logging vs print vs warnings.",
+          "Log levels and which to use for preemption warnings.",
+          "Formatting messages with timestamps for server logs."
+        ],
+        "skip": [
+          "The Advanced Logging Tutorial."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Basic Logging Tutorial, When to use logging, A simple example, Logging to a file, Logging variable data, Changing the format…, Displaying the date/time…, Next Steps, Advanced Logging Tutorial)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 7 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the full suite and `pytest -m model` on main with `--runner paged` as the server default.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review C's memory chart: check two bars against their index files.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the paged engine factory and its single block count; the three-layer token-match test; profiling hotspots and the fix you measured; pool memory equals the formula.",
+          "**B (6 min):** --memory → blocks; admit / wait / reject; preemption by recompute (newest first, invisible in outputs); random-load invariants and the burst; why recompute, not swap.",
+          "**C (6 min):** the memory-cap experiment's definition and predictions; reserved mode as the baseline; T4 results vs predictions; the memory chart; the five-bar progression with error bars."
+        ],
+        "cross_review": "A reviews C's memory chart, B reviews A's profiling findings, C reviews B's preemption tests. Check that preemption warnings and memory refusals use the logging module with sensible levels (today's reading).",
+        "milestone": "**Week 7 milestone:** the end-to-end paged engine passes the token-match test; the engine stays under its memory cap during a BurstGPT burst (with preemptions and no lost requests); the memory chart compares paged vs reserved under three caps. C tags **v0.7**."
+      },
+      "git": {
+        "branch": "a/w7d6-week7-wrap",
+        "commits": [
+          "docs(notes): add A-W7-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 7 summary (A-W7-D6)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W7-D6 · docs(notes): Week 7 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 7 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What three pieces of evidence support 'Folio never exceeds its memory cap'?",
+          "a": "The construction (budget → fixed pre-allocated pool, allocator can't over-allocate), randomized invariant tests every step, and the measured peak memory during a BurstGPT burst on the T4 staying under the cap."
+        },
+        {
+          "kind": "why",
+          "q": "Why should preemption warnings go through logging rather than print?",
+          "a": "Logging has levels, timestamps and configurable destinations: operators can filter warnings, send them to files or monitoring, and correlate them with other events. print output is unstructured and can't be filtered or silenced selectively."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "If the paged default broke one model test, how would you find the responsible commit quickly?",
+          "a": "`git bisect run pytest -m model tests/e2e/test_paged_token_match.py -x` between the last good tag (v0.6) and main."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Week 8 day adds a third bar to each group of the memory chart?",
+          "a": "C-W8-D5 (memory cap with the INT8 KV cache), after A-W8-D4's INT8 read path."
+        }
+      ],
+      "feynman": "In `notes/a/W7D6.md`, explain how Folio stays under its memory cap, covering all three tracks' parts.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W7-D2",
+            "note": "paged token match"
+          },
+          {
+            "id": "B-W7-D4",
+            "note": "cap under bursts"
+          },
+          {
+            "id": "C-W7-D4",
+            "note": "memory chart"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W8-D1",
+            "note": "Week 8 starts from v0.7"
+          }
+        ]
+      }
     },
     {
       "id": "A-W8-D1",
