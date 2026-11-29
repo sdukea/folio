@@ -7,7 +7,7 @@
 #   bash scripts/download_data.sh --model    # also the full Qwen2.5-0.5B-Instruct weights (~988 MB)
 #
 # LMSYS-Chat-1M is gated: accept its terms on Hugging Face, run `hf auth login`,
-# then fetch it separately (Track C, Week 9 — Stretch).
+# then fetch it separately (Track C, Week 12 — Stretch).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
