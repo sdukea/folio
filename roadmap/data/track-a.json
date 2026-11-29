@@ -3349,60 +3349,1071 @@
       "track": "A",
       "week": 4,
       "day": 1,
-      "title": "Sampler: greedy, temperature, top-k, top-p, seeded generator (`folio/model/sampler.py`)",
+      "title": "Sampler: temperature, top-k, top-p and seeds",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "Greedy decoding is perfect for testing and dull for users. Real chat uses sampling: draw the next token at random from a reshaped distribution. Today you build Folio's [[sampler]], which turns each sequence's logits plus its `SamplingParams` into a token, reproducibly when a seed is given.",
+      "explainer": "**Three knobs, applied in this order** (the same order as Hugging Face):\n\n1. **[[temperature|Temperature]]**: divide logits by T. T = 0 means greedy (argmax); skip the rest.\n2. **[[top-k|Top-k]]**: keep only the k highest logits, set the rest to −∞. (k = −1 disables it.)\n3. **[[top-p|Top-p]] (nucleus)**: sort probabilities from high to low and keep the smallest set whose total reaches p; drop the rest.\n\nThen softmax the surviving logits and draw one token with `torch.multinomial`.\n\n**Top-p, worked through.** Probabilities [0.50, 0.30, 0.15, 0.05], p = 0.8. Sorted ascending, the cumulative sums are 0.05, 0.20, 0.50, 1.00. HF removes tokens whose cumulative (ascending) probability is ≤ 1 − p = 0.2: that drops 0.05 and 0.15. The survivors 0.50 and 0.30 are renormalized to **0.625 and 0.375**. The nucleus adapts: when the model is confident, it may keep one token; when unsure, many.\n\n**Why these knobs exist.** Pure sampling (T = 1, no filtering) occasionally picks a very unlikely token and derails the text. Top-k and top-p cut off that long tail; temperature trades predictability for variety. Qwen2.5-Instruct's defaults are T = 0.7, top-p 0.8, top-k 20.\n\n**Batches with different settings.** In a batch, every sequence may have its own temperature, top-k and top-p. The sampler takes logits `[N, V]` (one row per sequence) and a list of N `SamplingParams`. A simple per-row loop is fine at Folio's batch sizes; vectorizing comes later if profiling says so.\n\n**Reproducibility.** `torch.multinomial` accepts a `torch.Generator`. Give each request its own generator seeded from `SamplingParams.seed`; then the same request with the same seed produces the same text, whatever else is in the batch. Without a seed, use a generator seeded from the system's randomness.",
+      "eighty_twenty": {
+        "focus": [
+          "Order: temperature → top-k → top-p → softmax → multinomial; T = 0 is greedy.",
+          "Top-p keeps the smallest high-probability set reaching p ([0.5, 0.3, 0.15, 0.05], p = 0.8 → [0.625, 0.375]).",
+          "One torch.Generator per request makes seeded sampling reproducible inside batches."
+        ],
+        "skip": [
+          "Beam search.",
+          "Repetition and presence penalties (not implemented in Folio).",
+          "Min-p and typical sampling."
+        ]
+      },
+      "resource": {
+        "title": "How to generate text: using different decoding methods for language generation with Transformers",
+        "author": "Patrick von Platen (Hugging Face blog)",
+        "type": "article",
+        "url": "https://huggingface.co/blog/how-to-generate",
+        "locator": "Sections \"Sampling\", \"Top-K Sampling\" and \"Top-p (nucleus) sampling\" (to the end of the top-p section).",
+        "minutes": 12,
+        "focus": [
+          "Why pure sampling produces incoherent text, and how temperature sharpens the distribution.",
+          "Top-K's weakness: a fixed k is too many for peaked distributions and too few for flat ones.",
+          "How top-p adapts the candidate set size to the distribution's shape."
+        ],
+        "skip": [
+          "Beam search (already skipped on A-W3-D5).",
+          "The library code snippets' arguments beyond top_k, top_p and temperature."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post's source (huggingface/blog how-to-generate.md): Sampling at line 315, Top-K Sampling at 425, Top-p (nucleus) sampling at 495."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/sampler.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_sampler.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def apply_top_k(logits: torch.Tensor, k: int) -> torch.Tensor: ...\ndef apply_top_p(logits: torch.Tensor, p: float) -> torch.Tensor: ...\n\nclass Sampler:\n    def __init__(self) -> None: ...                       # holds one torch.Generator per request id\n    def sample(self, logits: torch.Tensor, params: list[SamplingParams], request_ids: list[str]) -> list[int]:\n        \"\"\"logits: [N, vocab] float32. Returns N token ids.\"\"\"\n    def free(self, request_id: str) -> None: ...",
+        "tasks": [
+          {
+            "id": "filters",
+            "text": "Implement `apply_top_k` and `apply_top_p` (HF's ascending-cumsum rule; always keep at least one token).",
+            "minutes": 12
+          },
+          {
+            "id": "sampler",
+            "text": "Implement `Sampler.sample`: greedy for T = 0, otherwise temperature → filters → softmax → multinomial with the request's generator.",
+            "minutes": 10
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below.",
+            "minutes": 14
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/sampler.py",
+            "lang": "python",
+            "code": "\"\"\"Turn logits into next tokens: greedy, temperature, top-k, top-p.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.interfaces import SamplingParams\n\n\ndef apply_top_k(logits: torch.Tensor, k: int) -> torch.Tensor:\n    if k <= 0 or k >= logits.shape[-1]:\n        return logits\n    # TODO: kth = torch.topk(logits, k).values[..., -1, None]; return logits.masked_fill(logits < kth, -inf)\n    raise NotImplementedError\n\n\ndef apply_top_p(logits: torch.Tensor, p: float) -> torch.Tensor:\n    if p >= 1.0:\n        return logits\n    sorted_logits, idx = torch.sort(logits, descending=False)\n    cum = sorted_logits.softmax(-1).cumsum(-1)\n    remove = cum <= (1 - p)\n    remove[..., -1] = False                                   # always keep the most likely token\n    # TODO: scatter `remove` back to the original order and mask those logits with -inf\n    raise NotImplementedError\n\n\nclass Sampler:\n    def __init__(self) -> None:\n        self.generators: dict[str, torch.Generator] = {}\n\n    def _gen(self, request_id: str, seed: int | None) -> torch.Generator:\n        if request_id not in self.generators:\n            g = torch.Generator()\n            g.manual_seed(seed) if seed is not None else g.seed()\n            self.generators[request_id] = g\n        return self.generators[request_id]\n\n    @torch.no_grad()\n    def sample(self, logits, params, request_ids) -> list[int]:\n        out = []\n        for row, sp, rid in zip(logits.float(), params, request_ids):\n            if sp.temperature == 0:\n                out.append(int(row.argmax())); continue\n            # TODO: row = row / sp.temperature; apply_top_k; apply_top_p\n            # TODO: out.append(int(torch.multinomial(row.softmax(-1), 1, generator=self._gen(rid, sp.seed))))\n        return out\n\n    def free(self, request_id: str) -> None:\n        self.generators.pop(request_id, None)\n"
+          }
+        ],
+        "acceptance": [
+          "Top-p on [0.5, 0.3, 0.15, 0.05] with p = 0.8 leaves probabilities [0.625, 0.375, 0, 0].",
+          "Same seed → same tokens; different seeds → (almost surely) different tokens.",
+          "Empirical frequencies over 10,000 draws match the expected distribution within 0.02. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_greedy_is_argmax",
+            "cases": "temperature 0 → argmax for every row."
+          },
+          {
+            "name": "test_top_p_worked_example",
+            "cases": "logits = log([0.5, 0.3, 0.15, 0.05]), p 0.8 → softmax of the result ≈ [0.625, 0.375, 0, 0]."
+          },
+          {
+            "name": "test_top_k_one_is_greedy",
+            "cases": "top_k 1, temperature 1 → always the argmax."
+          },
+          {
+            "name": "test_seed_reproducible",
+            "cases": "Two fresh Samplers, same seed 42, 20 draws each → identical sequences."
+          },
+          {
+            "name": "test_frequencies",
+            "cases": "logits log([0.5, 0.3, 0.2]), T 1, 10,000 draws (seed 0) → frequencies within ±0.02."
+          }
+        ],
+        "hints": [
+          "To undo the sort, `remove_orig = remove.scatter(-1, idx, remove)` puts each flag back at its token's original index.",
+          "Use float32 for sampling even if the model ran in bfloat16: softmax over 151,936 entries in bf16 is inaccurate."
+        ]
+      },
+      "git": {
+        "branch": "a/w4d1-sampler",
+        "commits": [
+          "feat(model): add sampler with temperature, top-k and top-p",
+          "test(model): cover sampler filters, seeds and frequencies"
+        ],
+        "pr_title": "feat(model): sampler (A-W4-D1)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W4-D1 · feat(model): sampler",
+          "body": "Add folio/model/sampler.py with tests.\n\n- [ ] top-p worked example\n- [ ] seeded reproducibility\n- [ ] frequency test\n\nMilestone: Week 4 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "In which order does the sampler apply temperature, top-k and top-p?",
+          "a": "Temperature first, then top-k, then top-p, then softmax and a multinomial draw."
+        },
+        {
+          "kind": "why",
+          "q": "Why give each request its own random generator instead of one global generator?",
+          "a": "With one shared generator, a request's random draws depend on which other requests were sampled before it in the same steps, so the same seed gives different text under different load. Per-request generators make seeded output independent of batching."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if top-p removes every token (e.g. p very small and no safeguard)?",
+          "a": "All logits become −inf, softmax returns NaN, and multinomial errors. That's why the most likely token is always kept."
+        },
+        {
+          "kind": "apply",
+          "q": "Probabilities [0.7, 0.2, 0.1], top-p 0.75. Which tokens survive and with what probabilities?",
+          "a": "Ascending cumsum: 0.1, 0.3, 1.0; remove cum ≤ 0.25 → drop 0.1. Survivors 0.7 and 0.2 → renormalized 0.778 and 0.222."
+        }
+      ],
+      "feynman": "In `notes/a/W4D1.md`, explain temperature, top-k and top-p with one distribution you invent, showing what each does to it.",
+      "interview": [
+        {
+          "q": "Explain top-p (nucleus) sampling and why it's often preferred to top-k.",
+          "a": "Sort tokens by probability and sample only from the smallest set whose cumulative probability reaches p, after renormalizing. Unlike a fixed k, the candidate set adapts: a confident prediction keeps few tokens, an uncertain one keeps many. That avoids both sampling junk from long tails and over-truncating genuinely open choices."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W3-D5",
+            "note": "greedy generation"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W4-D4",
+            "note": "the cached runner samples with this"
+          },
+          {
+            "id": "B-W4-D2",
+            "note": "requests with sampling params flow through the engine"
+          }
+        ]
+      }
     },
     {
       "id": "A-W4-D2",
       "track": "A",
       "week": 4,
       "day": 2,
-      "title": "KV cache from first principles; contiguous cache class (`folio/cache/contiguous.py`)",
+      "title": "The KV cache: first principles and a contiguous cache",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "Your generation loop recomputes every earlier token at every step. The [[kv-cache|KV cache]] removes that waste by storing each layer's keys and values once. Today you build the simplest version, one contiguous buffer per sequence, and measure exactly how much memory it costs.",
+      "explainer": "**What's recomputed for nothing.** In decode step *n*, the new token needs every earlier token's K and V, in every layer. Without a cache, the model recomputes them from scratch. They don't change, because earlier tokens never attend to later ones (the causal mask). So compute them once and keep them.\n\n**What exactly is stored.** For every layer: K and V for every token so far, *after* RoPE (K) and *before* repeat_kv (only the 2 real KV heads). Per token: 2 × 24 × 2 × 64 = 6,144 numbers = **12,288 bytes** in FP16 (24,576 in float32).\n\n**A contiguous cache.** Pre-allocate, for one sequence, two tensors per layer sized for the longest allowed sequence:\n\n```\nk_cache: [num_layers, max_len, num_kv_heads, head_dim]     # [24, max_len, 2, 64]\nv_cache: same\n```\n\nWriting tokens `start … start+T−1` for layer *l* is a slice assignment: `k_cache[l, start:start+T] = k_new`. Reading everything up to `end` is a view: `k_cache[l, :end]`. No copies, no allocation during generation.\n\n**The cost of \"contiguous\".** A sequence that might reach 2,048 tokens reserves 2,048 × 12,288 B = **24 MiB** at FP16 the moment it starts, even if it stops after 50 tokens. With many users, that reservation is mostly wasted. That's exactly the problem paged memory solves in Week 6, and why Track C measures \"contiguous vs paged\" in Week 7. For now: one sequence, correctness first.\n\n**Pre-allocate, don't concatenate.** Growing a cache with `torch.cat` every step copies the whole cache each time (quadratic work) and fragments memory. Raschka's article shows both styles; Folio pre-allocates.\n\n**Interface.** `ContiguousKVCache.write(layer, k, v, start)` and `.read(layer, end) -> (k, v)`, plus `bytes` (allocated size) and `length` (tokens actually stored). Tomorrow the attention layer calls these.",
+      "eighty_twenty": {
+        "focus": [
+          "Cache K (after RoPE) and V (before repeat_kv) for every layer and every past token.",
+          "12,288 B/token at FP16; a contiguous 2,048-token buffer reserves 24 MiB up front.",
+          "Pre-allocate and write slices; never torch.cat per step."
+        ],
+        "skip": [
+          "Paged blocks (Week 6).",
+          "Quantized caches (Week 8).",
+          "Sliding-window truncation (Qwen2.5-0.5B doesn't use it)."
+        ]
+      },
+      "resource": {
+        "title": "Understanding and Coding the KV Cache in LLMs from Scratch",
+        "author": "Sebastian Raschka (Ahead of AI)",
+        "type": "article",
+        "url": "https://magazine.sebastianraschka.com/p/coding-the-kv-cache-in-llms",
+        "locator": "Sections \"Overview\", \"What Is a KV Cache?\" and \"How LLMs Generate Text (Without and With a KV Cache)\". Stop at \"Implementing a KV Cache from Scratch\" (that's tomorrow).",
+        "minutes": 10,
+        "focus": [
+          "The figure showing which K/V rows are new each step and which are reused.",
+          "Why the cache is valid only because of causal masking.",
+          "The trade-off: compute saved vs memory spent."
+        ],
+        "skip": [
+          "The self-attention refresher section if Week 1 is still fresh.",
+          "Everything from \"Implementing a KV Cache from Scratch\" on."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the article and listed its headings (What Is a KV Cache?, How LLMs Generate Text (Without and With a KV Cache), Implementing a KV Cache from Scratch with steps 1–5, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/cache/__init__.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/cache/contiguous.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/cache/test_contiguous.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class ContiguousKVCache:\n    def __init__(self, num_layers: int, max_len: int, num_kv_heads: int, head_dim: int,\n                 dtype: torch.dtype = torch.float16, device: str = \"cpu\") -> None: ...\n    def write(self, layer: int, k: torch.Tensor, v: torch.Tensor, start: int) -> None:  # k, v: [T, Hkv, d]\n    def read(self, layer: int, end: int) -> tuple[torch.Tensor, torch.Tensor]:           # views [end, Hkv, d]\n    @property\n    def bytes(self) -> int: ...\n    length: int   # tokens stored (max over layers' writes)",
+        "tasks": [
+          {
+            "id": "cache",
+            "text": "Implement `ContiguousKVCache` with pre-allocated tensors and slice writes/reads.",
+            "minutes": 12
+          },
+          {
+            "id": "guards",
+            "text": "Raise clear errors for writes past `max_len` and reads past `length`.",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below, including the 24 MiB figure from `folio.utils.memory`.",
+            "minutes": 13
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          },
+          {
+            "id": "notes",
+            "text": "In your notes: why does a contiguous cache waste memory when serving many users?",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/cache/contiguous.py",
+            "lang": "python",
+            "code": "\"\"\"One pre-allocated KV buffer per sequence (the simple baseline; paged comes in Week 6).\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\n\nclass ContiguousKVCache:\n    def __init__(self, num_layers, max_len, num_kv_heads, head_dim, dtype=torch.float16, device=\"cpu\"):\n        shape = (num_layers, max_len, num_kv_heads, head_dim)\n        self.k = torch.zeros(shape, dtype=dtype, device=device)\n        self.v = torch.zeros(shape, dtype=dtype, device=device)\n        self.max_len = max_len\n        self.length = 0\n\n    def write(self, layer: int, k: torch.Tensor, v: torch.Tensor, start: int) -> None:\n        T = k.shape[0]\n        # TODO: guard start + T <= max_len; self.k[layer, start:start + T] = k; same for v\n        # TODO: self.length = max(self.length, start + T)\n        raise NotImplementedError\n\n    def read(self, layer: int, end: int) -> tuple[torch.Tensor, torch.Tensor]:\n        # TODO: guard end <= self.length; return views self.k[layer, :end], self.v[layer, :end]\n        raise NotImplementedError\n\n    @property\n    def bytes(self) -> int:\n        return self.k.numel() * self.k.element_size() * 2\n"
+          }
+        ],
+        "acceptance": [
+          "Writes then reads return exactly the written values; reads are views (no copy).",
+          "A 2,048-token FP16 cache for Qwen2.5-0.5B's dims reports 25,165,824 bytes, equal to `kv_bytes_per_token(cfg) * 2048`.",
+          "Out-of-range writes and reads raise. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_write_read_roundtrip",
+            "cases": "Write 3 tokens at start 0 and 2 more at start 3 for layer 1; read(1, 5) returns all 5 in order."
+          },
+          {
+            "name": "test_read_is_view",
+            "cases": "`read(...)[0].data_ptr()` lies inside `cache.k`'s storage (or `._base is cache.k`)."
+          },
+          {
+            "name": "test_bytes_match_formula",
+            "cases": "24 layers, 2,048 tokens, 2 KV heads, head_dim 64, FP16 → 25,165,824 == 12,288 × 2,048 (build on device=\"meta\" to avoid allocating)."
+          },
+          {
+            "name": "test_overflow_raises",
+            "cases": "max_len 4: writing 5 tokens raises ValueError."
+          }
+        ],
+        "hints": [
+          "`torch.zeros(..., device=\"meta\")` creates tensors with shapes but no memory, which is perfect for testing the 24 MiB arithmetic without allocating it."
+        ]
+      },
+      "git": {
+        "branch": "a/w4d2-contiguous-kv-cache",
+        "commits": [
+          "feat(cache): add pre-allocated contiguous KV cache",
+          "test(cache): cover writes, reads and memory size"
+        ],
+        "pr_title": "feat(cache): contiguous KV cache (A-W4-D2)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W4-D2 · feat(cache): contiguous KV cache",
+          "body": "Add folio/cache/contiguous.py with tests.\n\n- [ ] roundtrip + views\n- [ ] 24 MiB for 2,048 tokens\n\nMilestone: Week 4 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which tensors does the KV cache store, and in what form?",
+          "a": "Each layer's keys (after RoPE) and values (before repeat_kv), for every token processed so far: [tokens, 2 KV heads, 64] per layer."
+        },
+        {
+          "kind": "why",
+          "q": "Why is it valid to reuse cached keys and values in later steps?",
+          "a": "Because of causal masking, an earlier token's hidden states, and therefore its K and V, never depend on later tokens. Once computed, they never change."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the cache stores K before applying RoPE, and the decode step rotates only the new token?",
+          "a": "Cached keys would be unrotated while queries are rotated, so q·k scores lose their positional information. Outputs diverge from the no-cache model. Either always store rotated keys, or rotate consistently on read."
+        },
+        {
+          "kind": "apply",
+          "q": "How much FP16 KV cache do 30 users reserve if each gets a contiguous 2,048-token buffer?",
+          "a": "30 × 24 MiB = 720 MiB, regardless of how many tokens they actually use."
+        }
+      ],
+      "feynman": "In `notes/a/W4D2.md`, explain the KV cache as if to someone who knows attention but not caching, and compute the memory for your own example.",
+      "interview": [
+        {
+          "q": "What is the KV cache and what does it cost?",
+          "a": "During autoregressive decoding, each layer's keys and values for past tokens are stored so each step only computes K/V for the new token, turning quadratic recomputation into constant work per step. The cost is memory: 2 × layers × KV heads × head_dim × bytes per element per token (12,288 bytes for Qwen2.5-0.5B in FP16), times every token of every concurrent sequence, which is why KV memory, not weights, usually limits batch size."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W1-D4",
+            "note": "kv_bytes_per_token"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W4-D3",
+            "note": "attention reads and writes this cache"
+          }
+        ]
+      }
     },
     {
       "id": "A-W4-D3",
       "track": "A",
       "week": 4,
       "day": 3,
-      "title": "Separate prefill and decode paths; position offsets into RoPE",
+      "title": "Prefill and decode through the cache: positions and masks",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "Today the model learns to use the cache: prefill writes the prompt's K and V, and each decode step processes only the newest token while reading everything before it. Two details make or break it: the new token's position, and the attention mask when queries and keys have different lengths.",
+      "explainer": "**One code path for both phases.** Give the model the new tokens and their positions: prefill passes the whole prompt at positions 0…T−1; decode passes one token at position n. In each attention layer:\n\n```\nq, k, v = project(x_new)                          # T_new tokens\nq, k = rope(q, k, positions)                      # rotate at their TRUE positions\ncache.write(layer, k, v, start=positions[0])      # store new K/V\nK, V = cache.read(layer, end=positions[-1] + 1)   # all keys so far\nK, V = repeat_kv(K), repeat_kv(V)\nscores = q @ K.T * 0.125                          # [heads, T_new, T_total]\n```\n\n**Positions.** A decode token at index 47 must be rotated by position 47, not 0. Passing `positions` explicitly (instead of assuming `arange(T)`) is what makes this right, and it's why `ModelRunner.forward` takes positions as an input.\n\n**The mask, generalized.** With a cache, queries are the T_new new tokens, but keys are all T_total tokens. Query *t* sits at position `p_t = positions[t]` and may see key *s* only if `s ≤ p_t`:\n\n```\nmask[t, s] = s > positions[t]          # True = blocked\n```\n\n- Prefill (positions 0…T−1, T_total = T): this is the usual upper-triangular causal mask.\n- Decode (one query at position n, T_total = n + 1): nothing is blocked.\n\nSo `is_causal=True` is only correct for prefill. With SDPA, pass the boolean mask as `attn_mask` instead (SDPA's boolean convention is True = *allowed*, so pass `~mask`).\n\n**The test that proves it.** For a random prompt of 10 tokens on the tiny model: run prefill (10 tokens), then 5 decode steps feeding the argmax each time. Collect the logits of each step. Then run the no-cache model once on all 15 tokens. Row by row, the logits must match (atol 1e-4). If they drift, it's almost always positions or the mask.\n\n**Last-position logits only.** Add `last_only=True` to the LM head: for generation you only need the final row, which saves a 896 × 151,936 matmul per prompt token in prefill.",
+      "eighty_twenty": {
+        "focus": [
+          "Same path for prefill and decode: write new K/V at their positions, read all K/V so far.",
+          "Rotate with the true positions; decode position n is not 0.",
+          "mask[t, s] = s > positions[t]: causal for prefill, empty for decode."
+        ],
+        "skip": [
+          "Batching several sequences (Week 5).",
+          "Paged reads (Week 6).",
+          "CUDA graphs and other decode optimizations."
+        ]
+      },
+      "resource": {
+        "title": "Understanding and Coding the KV Cache in LLMs from Scratch",
+        "author": "Sebastian Raschka (Ahead of AI)",
+        "type": "article",
+        "url": "https://magazine.sebastianraschka.com/p/coding-the-kv-cache-in-llms",
+        "locator": "Section \"Implementing a KV Cache from Scratch\": steps \"1. Registering the Cache Buffers\" through \"5. Using the Cache in Generation\".",
+        "minutes": 12,
+        "focus": [
+          "Step 2: how the forward pass appends new keys/values when `use_cache` is set.",
+          "Step 4: propagating the cache flag and a position offset through the whole model.",
+          "Step 5: the generation loop that feeds only the newest token after the first pass."
+        ],
+        "skip": [
+          "The performance comparison and optimization sections (A-W4-D5 does its own measurement).",
+          "The bonus section on Qwen3 / Llama 3."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the article and listed its headings (What Is a KV Cache?, How LLMs Generate Text (Without and With a KV Cache), Implementing a KV Cache from Scratch with steps 1–5, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/attention.py",
+            "action": "edit",
+            "note": "cache-aware forward with position-based mask"
+          },
+          {
+            "path": "folio/model/qwen2.py",
+            "action": "edit",
+            "note": "forward(input_ids, positions, cache=None, last_only=False)"
+          },
+          {
+            "path": "tests/model/test_cached_forward.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def causal_mask_from_positions(positions: torch.Tensor, total: int) -> torch.Tensor:\n    \"\"\"[T_new, total] bool, True where key s > positions[t] (blocked).\"\"\"\n\n# Qwen2Attention.forward(x, cos, sin, cache=None, layer_idx=0, positions=None)\n# Qwen2ForCausalLM.forward(input_ids, positions, cache=None, last_only=False)",
+        "tasks": [
+          {
+            "id": "mask",
+            "text": "Implement `causal_mask_from_positions` and test it for prefill (upper triangle) and decode (all False).",
+            "minutes": 7
+          },
+          {
+            "id": "attn",
+            "text": "Make attention cache-aware: write new K/V at `positions[0]`, read up to `positions[-1] + 1`, use the general mask (einsum and SDPA paths).",
+            "minutes": 13
+          },
+          {
+            "id": "model",
+            "text": "Thread `cache` and `positions` through the model; add `last_only`.",
+            "minutes": 6
+          },
+          {
+            "id": "test",
+            "text": "Write the prefill + 5 decode steps vs no-cache test on the tiny model.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/model/test_cached_forward.py",
+            "lang": "python",
+            "code": "import torch\n\nfrom folio.cache.contiguous import ContiguousKVCache\nfrom folio.model.config import tiny_config\nfrom folio.model.loader import random_weights\nfrom folio.model.qwen2 import Qwen2ForCausalLM\n\n\ndef make_model():\n    cfg = tiny_config()\n    m = Qwen2ForCausalLM(cfg).eval()\n    m.load_state_dict(random_weights(cfg), strict=True)\n    return m, cfg\n\n\n@torch.no_grad()\ndef test_cached_equals_uncached():\n    torch.manual_seed(0)\n    m, cfg = make_model()\n    prompt = torch.randint(0, cfg.vocab_size, (10,))\n    cache = ContiguousKVCache(cfg.num_hidden_layers, 64, cfg.num_key_value_heads, cfg.head_dim, dtype=torch.float32)\n    ids, step_logits = prompt.clone(), []\n    logits = m(prompt, torch.arange(10), cache=cache, last_only=True)      # prefill\n    step_logits.append(logits[-1])\n    for _ in range(5):\n        nxt = step_logits[-1].argmax().reshape(1)\n        pos = torch.tensor([len(ids)])\n        ids = torch.cat([ids, nxt])\n        step_logits.append(m(nxt, pos, cache=cache, last_only=True)[-1])   # decode\n    full = m(ids, torch.arange(len(ids)))                                  # no cache, all 15 tokens\n    # TODO: compare step_logits[i] with full[9 + i] for i in 0..5 (atol 1e-4, rtol 1e-4)\n"
+          }
+        ],
+        "acceptance": [
+          "Cached logits (prefill + 5 decode steps) match the no-cache model's logits at every step to 1e-4 (tiny model).",
+          "The mask helper gives an upper-triangular mask for prefill and no blocking for decode.",
+          "`last_only=True` returns shape [1, vocab]. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_mask_prefill_and_decode",
+            "cases": "positions [0, 1, 2], total 3 → upper triangle True; positions [7], total 8 → all False."
+          },
+          {
+            "name": "test_cached_equals_uncached",
+            "cases": "Tiny model, 10-token prompt + 5 decode steps vs one 15-token no-cache pass: atol/rtol 1e-4 per step."
+          },
+          {
+            "name": "test_sdpa_and_einsum_agree_with_cache",
+            "cases": "Same decode step through both attention paths: atol 1e-5."
+          }
+        ],
+        "hints": [
+          "SDPA's boolean `attn_mask` uses True for *allowed* positions, the opposite of the `masked_fill` convention. Pass `~blocked`.",
+          "If prefill matches but decode doesn't, print the decode token's position. An off-by-one (using len(ids) after appending) is the usual culprit."
+        ]
+      },
+      "hard_part": [
+        {
+          "step": "Write the mask helper and its two tests first.",
+          "minutes": 7
+        },
+        {
+          "step": "Prefill only, with the cache: logits must equal the no-cache logits for the prompt.",
+          "minutes": 8
+        },
+        {
+          "step": "One decode step: check the new token's position and that read() returns 11 keys.",
+          "minutes": 8
+        },
+        {
+          "step": "Five decode steps and the full comparison; then the SDPA path.",
+          "minutes": 10
+        }
+      ],
+      "git": {
+        "branch": "a/w4d3-cached-forward",
+        "commits": [
+          "feat(model): run attention through the KV cache with position-based masks",
+          "test(model): cached decoding equals full recomputation"
+        ],
+        "pr_title": "feat(model): cached prefill and decode (A-W4-D3)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W4-D3 · feat(model): cached prefill and decode",
+          "body": "Make the model use ContiguousKVCache.\n\n- [ ] general causal mask\n- [ ] cached == uncached logits\n\nMilestone: Week 4 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What attention mask does a single decode token need?",
+          "a": "None: the new token may attend to every earlier token and itself, so nothing is blocked."
+        },
+        {
+          "kind": "why",
+          "q": "Why must positions be passed into the model explicitly once there's a cache?",
+          "a": "Decode steps feed only the new token, so the model can't infer its position from the input length. RoPE needs the true position (e.g. 47), and in batched serving every sequence is at a different position."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if you keep `is_causal=True` for decode steps?",
+          "a": "SDPA builds a causal mask aligned to the top-left of the [1, T_total] score matrix, so the single query may only see key 0. Decode outputs become wrong while prefill still looks fine."
+        },
+        {
+          "kind": "apply",
+          "q": "Prompt of 31 tokens, 10th generated token. What position does it have, and how many keys does it attend to?",
+          "a": "Position 31 + 9 = 40 (0-based: the first generated token is at 31). It attends to 41 keys (positions 0–40)."
+        }
+      ],
+      "feynman": "In `notes/a/W4D3.md`, explain why one attention function handles prefill and decode, using the position-based mask.",
+      "interview": [
+        {
+          "q": "How does attention change between prefill and decode when using a KV cache?",
+          "a": "Prefill processes the whole prompt: queries and keys are the same T tokens with a standard causal mask, and all K/V are written to the cache. Decode processes one new token: its query attends over all cached keys plus its own (no masking needed), and its K/V are appended. Positions must be passed explicitly so RoPE uses the token's true index."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W4-D2",
+            "note": "ContiguousKVCache"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W4-D4",
+            "note": "token-identical generation with the cache"
+          }
+        ]
+      }
     },
     {
       "id": "A-W4-D4",
       "track": "A",
       "week": 4,
       "day": 4,
-      "title": "Token-identical greedy vs HF `generate(do_sample=False)`, EOS {151645, 151643}",
+      "title": "Token-identical greedy vs HF, and a CachedRunner",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The Week 4 milestone: with the KV cache on, Folio's greedy output must be token-for-token identical to Hugging Face's on the real model. You also wrap the cached model as a `CachedRunner` so the engine (and Track C's baseline benchmark) can use it.",
+      "explainer": "**The bar: token-identical.** Logits that are \"close\" aren't enough for a demo. The claim on your resume is that Folio generates *exactly* the same tokens as Hugging Face. Greedy decoding makes that testable: same model, same prompt, same tokens, every time.\n\n**Why it can fail even when the code is right.** Floating-point addition isn't associative: `(a + b) + c` can differ from `a + (b + c)` in the last bit. Different kernels (your SDPA call vs HF's eager attention, CPU vs GPU, batched vs not) add numbers in different orders. Usually that changes nothing visible. But when the top two logits are nearly tied, a 1e-6 difference can flip the argmax, and every token after that diverges.\n\n**How Folio makes the test robust:**\n- compare in **float32 on CPU**, where differences are smallest;\n- use the same attention implementation as HF (`attn_implementation=\"eager\"`) for the reference;\n- pass `do_sample=False` and `repetition_penalty=1.0`;\n- on a mismatch, report the **first divergence index** and the top-2 logit gap there. A gap below ~1e-4 is a numerical tie, not a bug; a large gap is a bug.\n\nPyTorch's reproducibility notes (today's reading) explain which operations are nondeterministic and how to control random sources, which matters for sampling and for GPU runs later.\n\n**CachedRunner.** Implements `ModelRunner.execute(sched)` with one `ContiguousKVCache` per request id:\n- prefill step: create the cache (max_len = prompt length + max_tokens), run the prompt, sample the first token;\n- decode step: run the sequence's last token at position `num_tokens − 1`, sample.\n\nIt samples with yesterday's `Sampler`, so non-greedy requests work too. When a sequence finishes, its cache must be released: the engine calls `runner.free(seq)` if the runner has that method (Track B adds the call on B-W4-D3). One sequence per forward pass for now; Week 5 packs several into one pass.",
+      "eighty_twenty": {
+        "focus": [
+          "Greedy with the cache must equal HF's tokens exactly (float32, CPU, eager reference).",
+          "On divergence, report the index and top-2 logit gap: tiny gap = numerical tie, big gap = bug.",
+          "CachedRunner: one cache per request, prefill then single-token decode steps, free() on finish."
+        ],
+        "skip": [
+          "GPU determinism flags (relevant for C's benchmarks, not for this test).",
+          "Batched execution (Week 5).",
+          "Sampling-based equivalence (not meaningful token-for-token)."
+        ]
+      },
+      "resource": {
+        "title": "Reproducibility",
+        "author": "PyTorch documentation (notes)",
+        "type": "docs",
+        "url": "https://docs.pytorch.org/docs/stable/notes/randomness.html",
+        "locator": "Sections \"Controlling sources of randomness\" (PyTorch random number generator, Python, other libraries) and \"Avoiding nondeterministic algorithms\" (including \"CUDA Scaled Dot Product Attention\").",
+        "minutes": 10,
+        "focus": [
+          "`torch.manual_seed` and separate generators.",
+          "Which operations are nondeterministic on GPU and how `torch.use_deterministic_algorithms` helps.",
+          "The SDPA section: deterministic vs fast backends."
+        ],
+        "skip": [
+          "CUDA convolution benchmarking.",
+          "DataLoader workers."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Read the page's source (pytorch/pytorch docs/source/notes/randomness.md): sections at lines 23, 94 and 148. The rendered docs page is built by JavaScript, so it was verified from source."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/runner.py",
+            "action": "edit",
+            "note": "add CachedRunner"
+          },
+          {
+            "path": "folio/model/generate.py",
+            "action": "edit",
+            "note": "generate_cached + first_divergence"
+          },
+          {
+            "path": "tests/model/test_token_match.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class CachedRunner:\n    def __init__(self, model: Qwen2ForCausalLM, sampler: Sampler | None = None, dtype=torch.float32) -> None: ...\n    def execute(self, sched: SchedulerOutput) -> list[int]: ...\n    def free(self, seq: Sequence) -> None: ...\n\ndef generate_cached(model, prompt_ids: list[int], max_new_tokens: int, eos_ids=EOS_IDS) -> list[int]: ...\ndef first_divergence(a: list[int], b: list[int]) -> int | None: ...",
+        "tasks": [
+          {
+            "id": "generate",
+            "text": "Implement `generate_cached` (greedy, ContiguousKVCache) and `first_divergence`.",
+            "minutes": 8
+          },
+          {
+            "id": "runner",
+            "text": "Implement `CachedRunner` (prefill vs decode from `sched.is_prefill`; per-request caches; Sampler; `free`).",
+            "minutes": 12
+          },
+          {
+            "id": "match",
+            "text": "Write the `model` test: 3 chat prompts × 64 tokens equal to HF greedy; on failure, print the index and top-2 gap.",
+            "minutes": 12
+          },
+          {
+            "id": "engine",
+            "text": "Fast test: `LLMEngine(CachedRunner(tiny_model))` serves two concurrent requests with correct lengths.",
+            "minutes": 5
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR; tell C the cached runner is ready for C-W4-D5.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/runner.py (CachedRunner)",
+            "lang": "python",
+            "code": "class CachedRunner:\n    \"\"\"One ContiguousKVCache per request; one sequence per forward pass (batching comes in Week 5).\"\"\"\n\n    def __init__(self, model, sampler=None, dtype=torch.float32):\n        self.model, self.sampler, self.dtype = model, sampler or Sampler(), dtype\n        self.caches: dict[str, ContiguousKVCache] = {}\n        cfg = model.cfg\n        self.dims = (cfg.num_hidden_layers, cfg.num_key_value_heads, cfg.head_dim)\n\n    @torch.no_grad()\n    def execute(self, sched):\n        out = []\n        for seq in sched.seqs:\n            if sched.is_prefill:\n                L, H, D = self.dims\n                max_len = seq.num_prompt_tokens + seq.sampling_params.max_tokens\n                cache = self.caches[seq.request_id] = ContiguousKVCache(L, max_len, H, D, dtype=self.dtype)\n                ids = torch.tensor(seq.all_token_ids)\n                pos = torch.arange(len(ids))\n            else:\n                cache = self.caches[seq.request_id]\n                # TODO: ids = last token; pos = tensor([seq.num_tokens - 1])\n            logits = self.model(ids, pos, cache=cache, last_only=True)\n            # TODO: tok = self.sampler.sample(logits, [seq.sampling_params], [seq.request_id])[0]; out.append(tok)\n        return out\n\n    def free(self, seq) -> None:\n        self.caches.pop(seq.request_id, None)\n        self.sampler.free(seq.request_id)\n"
+          }
+        ],
+        "acceptance": [
+          "For 3 chat prompts, 64 greedy tokens with the cache equal HF's exactly (`model` test, float32 CPU).",
+          "CachedRunner serves concurrent requests through B's engine; caches are freed when requests finish.",
+          "**Week 4 milestone (A): greedy output token-identical to HF.** CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_token_identical_vs_hf (model)",
+            "cases": "Prompts: \"What is a KV cache?\", \"Name three prime numbers.\", \"Write a haiku about memory.\" (chat template); 64 tokens each; `first_divergence(ours, hf) is None`."
+          },
+          {
+            "name": "test_cached_runner_in_engine",
+            "cases": "Tiny model; 2 requests (max_tokens 3 and 5) → correct lengths; after draining, `runner.caches` is empty (once B-W4-D3's free hook is merged; until then call free yourself in the test)."
+          },
+          {
+            "name": "test_first_divergence",
+            "cases": "[1, 2, 3] vs [1, 2, 4] → 2; identical → None."
+          }
+        ],
+        "hints": [
+          "Compare against `hf.generate(ids[None], attention_mask=ones, max_new_tokens=64, do_sample=False, repetition_penalty=1.0)` and strip the prompt from its output.",
+          "If the first divergence happens late and the top-2 gap there is < 1e-4, document it as a numerical tie and pick a different prompt for the test, explaining why in a comment."
+        ]
+      },
+      "git": {
+        "branch": "a/w4d4-token-match-cached",
+        "commits": [
+          "feat(model): add CachedRunner and cached greedy generation",
+          "test(model): cached greedy is token-identical to HF"
+        ],
+        "pr_title": "feat(model): cached runner, token-identical to HF (A-W4-D4)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W4-D4 · feat(model): cached runner, token-identical to HF",
+          "body": "Add CachedRunner and the token-match test.\n\n- [ ] 3 prompts × 64 tokens identical\n- [ ] runner frees caches\n\nMilestone: Week 4 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which HF generate() arguments make the comparison valid for Qwen2.5-Instruct?",
+          "a": "do_sample=False and repetition_penalty=1.0, plus an attention mask; compare in float32 with attn_implementation=\"eager\"."
+        },
+        {
+          "kind": "why",
+          "q": "Why can two correct implementations produce different greedy tokens?",
+          "a": "Floating-point addition isn't associative, so different kernels sum in different orders and get slightly different logits. When the top two logits are nearly tied, that tiny difference can flip the argmax, and the sequences diverge from there."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if CachedRunner never frees caches?",
+          "a": "Every finished request's cache stays allocated (up to 24 MiB each at FP16 for 2,048 tokens), so memory grows with every request until the process runs out."
+        },
+        {
+          "kind": "apply",
+          "q": "Divergence at token 51 with a top-2 logit gap of 3e-6. Bug or tie?",
+          "a": "A numerical tie: the gap is far below float32 noise across 24 layers. A real bug shows gaps of 0.1 or more, usually from the first tokens."
+        }
+      ],
+      "feynman": "In `notes/a/W4D4.md`, explain why \"token-identical\" is a stronger claim than \"logits match to 1e-3\", and when a mismatch is acceptable.",
+      "interview": [
+        {
+          "q": "How do you test an inference engine for correctness against a reference?",
+          "a": "Use greedy decoding on the same weights and prompts, in float32 with a matching attention implementation, and require token-identical output for N tokens. On mismatch, report the first divergent position and the top-2 logit gap there to distinguish real bugs (large gaps, early) from floating-point ties (tiny gaps)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W4-D3",
+            "note": "cached forward"
+          },
+          {
+            "id": "A-W4-D1",
+            "note": "Sampler"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W4-D5",
+            "note": "KV-cache baseline numbers through the API"
+          },
+          {
+            "id": "B-W4-D3",
+            "note": "engine calls runner.free on finish"
+          }
+        ]
+      }
     },
     {
       "id": "A-W4-D5",
       "track": "A",
       "week": 4,
       "day": 5,
-      "title": "Cache vs no-cache speedup; decode is memory-bound (roofline intuition)",
+      "title": "Measuring the cache speedup: decode is memory-bound",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The cache should make long generations dramatically faster. Today you measure by how much, and then explain the number: compute how many bytes each decode step must move and compare with your hardware's memory bandwidth. That ratio, model bandwidth utilization, tells you how close Folio's decode is to the hardware limit.",
+      "explainer": "**What to measure.** Time per output token ([[tpot|TPOT]]) with `NoCacheRunner` vs `CachedRunner`, at 64 and 256 new tokens, same prompt, same hardware. Without a cache, TPOT grows with length (each step recomputes more); with a cache it stays roughly flat.\n\n**Why decode is memory-bound.** Each decode step multiplies one token's vectors by every weight matrix. Every weight is read once and used for just one multiply-add per token: about 2 FLOPs per 2 bytes (BF16), so roughly 1 FLOP per byte. A T4 can do ~65 TFLOPS but read only ~320 GB/s, so it needs ~200 FLOPs per byte to be compute-bound. Decode at batch 1 is ~200× short: the GPU waits on memory, and the step time is set by bytes moved.\n\n**Bytes per decode step:**\n\n```\nbytes ≈ weight bytes + KV bytes read\n      ≈ 988,065,536 (BF16 weights) + context_tokens × 12,288 (FP16 KV)\n```\n\nAt 512 tokens of context, that's 0.988 GB + 6.3 MB. The weights dominate at batch 1.\n\n**Model Bandwidth Utilization (MBU)**, from the Databricks post:\n\n```\nachieved bandwidth = bytes per step / TPOT\nMBU                = achieved bandwidth / peak bandwidth\n```\n\nExample: on a T4 with TPOT 25 ms, achieved = 0.994 GB / 0.025 s ≈ 39.8 GB/s, so MBU ≈ 39.8 / 320 ≈ **12%**. Low MBU means time goes elsewhere: Python overhead, kernel launches, small inefficient kernels. For a 0.5 B model in eager PyTorch, overhead is a big share, and A-W7-D3's profiling finds where.\n\n**On CPU / MPS** use your device's memory bandwidth if you can find it (laptop memory: tens to ~100 GB/s); otherwise report achieved bandwidth only. In float32 on CPU, weight bytes double (1.98 GB).\n\n**Output.** `scripts/bench_cache.py` writes `results/cache_speedup/<host>.json` with TPOT for both runners at both lengths, the speedup, bytes per step, achieved bandwidth and, if peak is given (`--peak-gbps`), MBU. It records the environment with C's `folio.bench.env.environment()`.",
+      "eighty_twenty": {
+        "focus": [
+          "Cached TPOT stays flat with length; uncached TPOT grows.",
+          "Decode reads all weights per step for ~1 FLOP/byte: memory-bound.",
+          "MBU = (bytes per step / TPOT) / peak bandwidth; low MBU = overhead dominates."
+        ],
+        "skip": [
+          "Model FLOPs Utilization (MFU): relevant for prefill, not decode.",
+          "Tensor-parallel scaling (Databricks' later sections).",
+          "Kernel-level optimization (Week 7 profiling)."
+        ]
+      },
+      "resource": {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "author": "Databricks (Megha Agarwal et al.)",
+        "type": "article",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "locator": "Sections \"Why is memory bandwidth the main bottleneck for LLM inference speed?\" and \"What is Model Bandwidth Utilization (MBU)?\".",
+        "minutes": 10,
+        "focus": [
+          "The argument that decode time ≈ bytes moved / memory bandwidth.",
+          "The MBU formula and its worked example.",
+          "Why MBU drops at small batch sizes and how batching raises it."
+        ],
+        "skip": [
+          "The tensor-parallelism benchmarks.",
+          "The FAQ."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post and listed its headings, including the two named in the locator."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/bench_cache.py",
+            "action": "create"
+          },
+          {
+            "path": "results/cache_speedup/README.md",
+            "action": "create"
+          }
+        ],
+        "signatures": "def measure_tpot(runner_factory, prompt_ids: list[int], new_tokens: int, repeats: int = 3) -> float: ...\ndef bytes_per_decode_step(weight_bytes: int, context_tokens: int, kv_bytes_per_token: int = 12_288) -> int: ...",
+        "tasks": [
+          {
+            "id": "script",
+            "text": "Write `scripts/bench_cache.py`: TPOT for NoCacheRunner and CachedRunner at 64 and 256 new tokens (median of 3, warmup first).",
+            "minutes": 14
+          },
+          {
+            "id": "bandwidth",
+            "text": "Add bytes per step, achieved bandwidth and optional MBU (`--peak-gbps`).",
+            "minutes": 7
+          },
+          {
+            "id": "run",
+            "text": "Run it on your laptop (and Colab T4 with `--peak-gbps 320` if you can). Commit the JSON results.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Write the README interpreting the numbers in 5 lines; commit, push, open the PR.",
+            "minutes": 7
+          }
+        ],
+        "starter": [
+          {
+            "path": "scripts/bench_cache.py",
+            "lang": "python",
+            "code": "\"\"\"How much does the KV cache buy, and how close is decode to the memory-bandwidth limit?\"\"\"\n\nimport argparse\nimport json\nimport statistics\nimport time\nfrom pathlib import Path\n\nimport torch\n\nfrom folio.bench.env import environment\nfrom folio.model.qwen2 import Qwen2ForCausalLM\nfrom folio.utils.memory import kv_bytes_per_token\n\n\ndef bytes_per_decode_step(weight_bytes: int, context_tokens: int, kv_bpt: int = 12_288) -> int:\n    return weight_bytes + context_tokens * kv_bpt\n\n\ndef measure_tpot(generate_fn, prompt_ids, new_tokens, repeats=3) -> float:\n    generate_fn(prompt_ids, 4)                                   # warmup\n    t_first = statistics.median(_time(generate_fn, prompt_ids, 1) for _ in range(repeats))\n    t_all = statistics.median(_time(generate_fn, prompt_ids, new_tokens) for _ in range(repeats))\n    return (t_all - t_first) / (new_tokens - 1)\n\n\ndef _time(fn, ids, n) -> float:\n    t0 = time.perf_counter(); fn(ids, n); return time.perf_counter() - t0\n\n\n# TODO: argparse (--model, --peak-gbps, --dtype); load the model once\n# TODO: for new_tokens in (64, 256): tpot for greedy_generate (no cache) and generate_cached\n# TODO: weight_bytes = sum(p.numel() * p.element_size() for p in model.parameters())\n# TODO: achieved_gbps = bytes_per_decode_step(...) / tpot / 1e9 ; mbu = achieved / peak if peak\n# TODO: write results/cache_speedup/<host>.json with environment()\n"
+          }
+        ],
+        "acceptance": [
+          "A results JSON with TPOT (both runners, both lengths), speedup, bytes per step and achieved bandwidth is committed for your hardware.",
+          "The README states the speedup at 256 tokens and the MBU (or achieved GB/s) with one sentence of interpretation.",
+          "**Week 4 milestone (A): cache-vs-no-cache speedup measured.**"
+        ],
+        "tests": [
+          {
+            "name": "test_bytes_per_decode_step",
+            "cases": "bytes_per_decode_step(988_065_536, 512) == 988_065_536 + 6_291_456 == 994_356_992."
+          },
+          {
+            "name": "manual check",
+            "cases": "Cached TPOT at 256 tokens is within ~20% of its value at 64; uncached TPOT at 256 is clearly larger than at 64."
+          }
+        ],
+        "hints": [
+          "Measure TPOT as (time for N tokens − time for 1 token) / (N − 1). It removes prefill from the per-token number.",
+          "On CPU, set `torch.set_num_threads(...)` to a fixed value and keep it in the results JSON; thread count changes CPU timings a lot."
+        ]
+      },
+      "git": {
+        "branch": "a/w4d5-cache-speedup",
+        "commits": [
+          "bench: measure KV-cache speedup and decode bandwidth",
+          "docs(bench): interpret cache speedup results"
+        ],
+        "pr_title": "bench: KV-cache speedup and MBU (A-W4-D5)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W4-D5 · bench: KV-cache speedup and MBU",
+          "body": "Add scripts/bench_cache.py and results.\n\n- [ ] TPOT both runners at 64 and 256\n- [ ] achieved bandwidth / MBU\n\nMilestone: Week 4 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write the MBU formula.",
+          "a": "MBU = (bytes moved per decode step / TPOT) / peak memory bandwidth, where bytes per step ≈ weight bytes + KV bytes read."
+        },
+        {
+          "kind": "why",
+          "q": "Why does the uncached TPOT grow with output length while the cached TPOT stays flat?",
+          "a": "Without a cache, step n recomputes all n tokens, so work grows linearly per step. With a cache, each step computes one token and reads the cache. At these lengths the weight reads dominate, so step time barely changes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would make the MBU calculation misleading on CPU in float32?",
+          "a": "Using BF16 weight bytes (0.99 GB) when the model actually runs in float32 (1.98 GB) halves the bytes and understates achieved bandwidth. Always compute weight bytes from the actual parameter dtype."
+        },
+        {
+          "kind": "apply",
+          "q": "TPOT 40 ms on a 100 GB/s laptop, float32 weights (1.98 GB), 300-token context. Achieved bandwidth and MBU?",
+          "a": "Bytes ≈ 1.976 GB + 300 × 24,576 B (FP32 KV) ≈ 1.983 GB; / 0.040 s ≈ 49.6 GB/s; MBU ≈ 50%."
+        }
+      ],
+      "feynman": "In `notes/a/W4D5.md`, explain with your own measurements why decode is memory-bound and what MBU tells you.",
+      "interview": [
+        {
+          "q": "How do you tell whether LLM decode is limited by compute or by memory?",
+          "a": "Estimate bytes moved per step (weights plus KV cache read) and divide by measured time per token to get achieved bandwidth, then compare with the hardware's peak (MBU). Decode at small batch has arithmetic intensity near 1 FLOP/byte, far below the roofline ridge, so it's memory-bound; low MBU then points to software overhead rather than hardware limits."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W4-D4",
+            "note": "CachedRunner and generate_cached"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W7-D3",
+            "note": "profiling explains the gap between achieved and peak bandwidth"
+          }
+        ]
+      }
     },
     {
       "id": "A-W4-D6",
       "track": "A",
       "week": 4,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: token-identical with cache, continuous batching, baseline numbers, release v0.4",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 4 produces Folio's first measured result and its first real scheduling win: the cache makes generation fast and token-identical to HF, continuous batching beats static on the same workload, and the benchmark pipeline turns runs into results files. Today you publish it as the v0.4 release, with numbers.",
+      "resource": {
+        "title": "Managing releases in a repository",
+        "author": "GitHub Docs",
+        "type": "docs",
+        "url": "https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository",
+        "locator": "Sections \"About release management\" and \"Creating a release\". Skip \"Editing a release\" and \"Deleting a release\".",
+        "minutes": 8,
+        "focus": [
+          "How a release relates to a git tag.",
+          "Writing release notes (and the auto-generate option).",
+          "Attaching files (e.g. results JSON) to a release."
+        ],
+        "skip": [
+          "Editing and deleting releases.",
+          "GitHub CLI alternatives (optional)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; sections About release management, Creating a release, Editing a release, Deleting a release."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge your approved Week 4 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run `pytest -m model` on main: token-identical test passes.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review C's benchmark CLI (C-W4-D5): run it against your machine's server with --synthetic.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the sampler (top-p worked example); cached decoding and the position-based mask; the token-identical test; your cache speedup and MBU numbers.",
+          "**B (6 min):** Orca in two minutes; the simulator vs the real scheduler; workload_8 table; a live timeline of requests joining and leaving.",
+          "**C (6 min):** the metrics definitions; Poisson vs bursty arrivals; the results file; the naive vs KV-cache table."
+        ],
+        "cross_review": "A reviews C's benchmark CLI, B reviews A's CachedRunner, C reviews B's simulator.",
+        "milestone": "**Week 4 milestone:** A's greedy output with the KV cache is token-identical to HF and the cache speedup is measured; B's continuous batching serves requests that join and leave mid-batch on the fake model; C has naive and KV-cache baseline numbers. C publishes the **v0.4** GitHub release with the comparison table and results files attached."
+      },
+      "git": {
+        "branch": "a/w4d6-week4-wrap",
+        "commits": [
+          "docs(notes): add A-W4-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 4 summary (A-W4-D6)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W4-D6 · docs(notes): Week 4 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 4 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three numbers would you quote from Week 4?",
+          "a": "The KV-cache speedup (TPOT naive vs cached), continuous vs static on workload_8 (204 vs 260 steps; mean completion 74.0 vs 154.4), and the baseline TTFT/TPOT percentiles from the results files."
+        },
+        {
+          "kind": "why",
+          "q": "Why attach results files to a release instead of only pasting numbers in the notes?",
+          "a": "The files carry the full configuration and environment, so anyone can check how numbers were produced, recompute summaries or plot them later. Pasted numbers lose that context."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "The real server still runs one sequence per forward pass even with the continuous scheduler. What does that limit, and which week fixes it?",
+          "a": "Decode steps don't share weight reads across sequences, so throughput barely improves with more concurrent users. Week 5's packed runner (A) runs all scheduled sequences in one forward pass."
+        },
+        {
+          "kind": "apply",
+          "q": "Where in the code does a finished request's KV cache get freed?",
+          "a": "The engine calls runner.free(seq) on finish or abort (B-W4-D3); CachedRunner.free drops the request's ContiguousKVCache and sampler state (A-W4-D4)."
+        }
+      ],
+      "feynman": "In `notes/a/W4D6.md`, summarize Week 4 and explain the v0.4 numbers in your own words.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W4-D5",
+            "note": "cache speedup"
+          },
+          {
+            "id": "B-W4-D5",
+            "note": "timing and aborts"
+          },
+          {
+            "id": "C-W4-D5",
+            "note": "baseline numbers"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W5-D1",
+            "note": "Week 5 starts from v0.4"
+          }
+        ]
+      }
     },
     {
       "id": "A-W5-D1",

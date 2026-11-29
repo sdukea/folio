@@ -3277,60 +3277,1063 @@
       "track": "B",
       "week": 4,
       "day": 1,
-      "title": "Orca: iteration-level scheduling, selective batching",
+      "title": "Orca: iteration-level scheduling, and a scheduling simulator",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "Static batching wastes most of its slots because requests can only join or leave when a whole batch ends. The Orca paper's fix, scheduling at the granularity of single iterations, is the core idea behind every modern LLM server. Today you read it and write a tiny simulator that becomes the spec for your continuous scheduler.",
+      "explainer": "**Orca's diagnosis (C1: early-finished and late-joining requests).** In earlier systems, the server hands the engine a batch and waits until *every* request in it is done. A request that finishes early keeps its slot idle; a request that arrives just after a batch starts waits for the whole batch. For language models, where output lengths vary hugely, this wastes both throughput and latency. That's exactly the 62.5% waste you measured last week.\n\n**Orca's fix ([[iteration-level-scheduling|iteration-level scheduling]], S1).** Let the scheduler and engine interact after **every iteration**, one forward pass producing one token per sequence. Before each iteration, the scheduler decides which requests run. A finished request leaves immediately; a new one joins at the next iteration. This is what the industry now calls [[continuous-batching|continuous batching]].\n\n**Folio's continuous rule** (prefill-first, as in nano-vllm), every step:\n1. If there are waiting requests and free slots (`running < max_num_seqs`, token budget allowing): admit as many as fit and run a **prefill step** for just those newcomers. Running sequences pause for this one step.\n2. Otherwise: run a **decode step** for every running sequence.\n3. Sequences that finish leave `running` right away.\n\n**A simulator as the spec.** Before touching the engine, write `simulate(max_tokens, max_num_seqs, policy)`: a 30-line pure function that steps through the rules above (and static batching's) on a list of output lengths, returning total steps and each request's completion step. On workload_8 (`[20, 50, 200, 30, 40, 10, 60, 25]`, 4 slots):\n\n| policy | total steps | mean completion step |\n|---|---|---|\n| static | 260 | 154.4 |\n| continuous | 204 | 74.0 |\n\nContinuous batching halves the average completion time *and* finishes sooner overall. Tomorrow's real scheduler must reproduce the simulator's numbers exactly; that's its acceptance test.\n\n**One surprise to keep in mind.** Continuous isn't strictly better on every workload. Each admission costs a prefill step that pauses everyone's decoding. With 2 slots and lengths [10, 1, 1, 1], static needs 11 steps while continuous needs 12 (but mean completion drops from 8.25 to 4.5). That pause is what chunked prefill (Stretch) removes.",
+      "eighty_twenty": {
+        "focus": [
+          "Orca C1: request-granularity scheduling wastes slots and delays late arrivals.",
+          "Orca S1: decide the batch every iteration; finished requests leave, new ones join next step.",
+          "Folio's rule: prefill-first steps for newcomers, otherwise decode everyone; the simulator is the spec."
+        ],
+        "skip": [
+          "Orca's distributed architecture and pipeline parallelism (Section 4).",
+          "Selective batching details (B-W4-D4).",
+          "The evaluation section."
+        ]
+      },
+      "resource": {
+        "title": "Orca: A Distributed Serving System for Transformer-Based Generative Models (OSDI '22)",
+        "author": "Gyeong-In Yu, Joo Seong Jeong, et al.",
+        "type": "paper",
+        "url": "https://www.usenix.org/system/files/osdi22-yu.pdf",
+        "locator": "Section 3 \"Challenges and Proposed Solutions\": the introduction, paragraph \"C1: Early-finished and late-joining requests\" and paragraph \"S1: Iteration-level scheduling\" (PDF pages 5–6).",
+        "minutes": 12,
+        "focus": [
+          "The C1 argument: why request-level scheduling hurts both latency and throughput.",
+          "The S1 figure: the scheduler picking requests before every iteration.",
+          "Why the KV cache makes it cheap for a request to leave and rejoin batches."
+        ],
+        "skip": [
+          "C2/S2 (selective batching): B-W4-D4.",
+          "Section 4 onward."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Downloaded the PDF from usenix.org and extracted its text with pdftotext; Section 3 \"Challenges and Proposed Solutions\" starts on PDF page 5, with paragraphs C1/S1 (pages 5–6) and C2/S2 (pages 6–7)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/sim.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_sim.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "@dataclass\nclass SimResult:\n    total_steps: int\n    completion_step: list[int]\n    @property\n    def mean_completion(self) -> float: ...\n\ndef simulate(max_tokens: list[int], max_num_seqs: int, policy: str) -> SimResult:\n    \"\"\"policy: 'static' or 'continuous' (prefill-first). All requests arrive at step 0.\"\"\"",
+        "tasks": [
+          {
+            "id": "static",
+            "text": "Implement the static policy in `simulate`.",
+            "minutes": 8
+          },
+          {
+            "id": "continuous",
+            "text": "Implement the continuous (prefill-first) policy.",
+            "minutes": 12
+          },
+          {
+            "id": "tests",
+            "text": "Pin workload_8 (260/154.375 and 204/74.0) and the [10, 1, 1, 1] counterexample (11 vs 12 steps).",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 4
+          },
+          {
+            "id": "notes",
+            "text": "In your notes, explain in two sentences why continuous batching can take *more* total steps yet still be better.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/sim.py",
+            "lang": "python",
+            "code": "\"\"\"A step-level simulator of scheduling policies: the spec for the real schedulers.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass SimResult:\n    total_steps: int\n    completion_step: list[int]\n\n    @property\n    def mean_completion(self) -> float:\n        return sum(self.completion_step) / len(self.completion_step)\n\n\ndef simulate(max_tokens: list[int], max_num_seqs: int, policy: str) -> SimResult:\n    n = len(max_tokens)\n    done = [0] * n\n    if policy == \"static\":\n        step = 0\n        for start in range(0, n, max_num_seqs):\n            group = range(start, min(start + max_num_seqs, n))\n            # TODO: each member finishes at step + its max_tokens; the group lasts max(max_tokens of group)\n        return SimResult(step, done)\n    if policy == \"continuous\":\n        waiting, running, step = list(range(n)), {}, 0      # running: request -> tokens produced\n        while waiting or running:\n            step += 1\n            free = max_num_seqs - len(running)\n            if waiting and free > 0:\n                # TODO: admit up to `free` requests; this step is their prefill (each produces 1 token)\n                #       a request with max_tokens 1 finishes now; running sequences don't advance\n                ...\n            else:\n                # TODO: every running request produces one token; record and remove finished ones\n                ...\n        return SimResult(step, done)\n    raise ValueError(policy)\n"
+          }
+        ],
+        "acceptance": [
+          "simulate(workload_8, 4, 'static') → 260 steps, mean 154.375; 'continuous' → 204 steps, mean 74.0.",
+          "simulate([10, 1, 1, 1], 2, ...) → static 11 steps (mean 8.25), continuous 12 steps (mean 4.5).",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_workload8_static",
+            "cases": "total 260; completion [20, 50, 200, 30, 240, 210, 260, 225]."
+          },
+          {
+            "name": "test_workload8_continuous",
+            "cases": "total 204; completion [20, 53, 204, 31, 63, 41, 102, 78]; mean 74.0."
+          },
+          {
+            "name": "test_counterexample",
+            "cases": "[10, 1, 1, 1], 2 slots: static 11 / 8.25; continuous 12 / 4.5."
+          }
+        ],
+        "hints": [
+          "In the continuous policy, a prefill step produces the first token for each admitted request, so a request with max_tokens m needs m − 1 decode steps afterwards."
+        ]
+      },
+      "git": {
+        "branch": "b/w4d1-scheduling-sim",
+        "commits": [
+          "feat(engine): add scheduling-policy simulator",
+          "test(engine): pin static vs continuous numbers on workload_8"
+        ],
+        "pr_title": "feat(engine): scheduling simulator (B-W4-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W4-D1 · feat(engine): scheduling simulator",
+          "body": "Add folio/engine/sim.py.\n\n- [ ] workload_8: 260/154.4 vs 204/74.0\n- [ ] counterexample pinned\n\nMilestone: Week 4 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does \"iteration-level scheduling\" mean?",
+          "a": "The scheduler decides which requests run before every model iteration (one forward pass, one token per sequence), so requests can join or leave the batch at any iteration."
+        },
+        {
+          "kind": "why",
+          "q": "Why does continuous batching cut the mean completion step on workload_8 from 154.4 to 74.0?",
+          "a": "Short requests no longer wait behind the 200-token request: as soon as any slot frees, the next waiting request starts. Static batching made r4–r7 wait until step 200."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Why can continuous batching take more total steps than static batching?",
+          "a": "Every admission inserts a prefill step during which running sequences don't advance. With many short requests joining one by one, these pauses can add steps. Chunked prefill (mixing prefill with decode) removes that cost."
+        },
+        {
+          "kind": "apply",
+          "q": "Two slots, lengths [3, 3, 3, 3]. Steps for each policy?",
+          "a": "Static: 3 + 3 = 6. Continuous: prefill r0, r1 (step 1), decode (2, 3) → both done at 3; prefill r2, r3 (4), decode (5, 6) → 6. Equal when lengths are equal."
+        }
+      ],
+      "feynman": "In `notes/b/W4D1.md`, explain Orca's core idea in three sentences, then explain the [10, 1, 1, 1] counterexample.",
+      "interview": [
+        {
+          "q": "What is continuous batching and why does it improve LLM serving?",
+          "a": "Instead of running a fixed batch until all its requests finish, the scheduler re-forms the batch every iteration (Orca's iteration-level scheduling): finished sequences leave immediately and waiting ones join at the next step. Slots stop idling on early finishers and new requests don't wait for a whole batch, so both throughput and latency improve, often several-fold for variable-length chat workloads."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W3-D5",
+            "note": "workload_8 and static numbers"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W4-D2",
+            "note": "the continuous scheduler must match the simulator"
+          }
+        ]
+      }
     },
     {
       "id": "B-W4-D2",
       "track": "B",
       "week": 4,
       "day": 2,
-      "title": "Continuous scheduler: waiting/running queues, admit every step up to `max_num_seqs`",
+      "title": "The continuous-batching scheduler",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Today the simulator becomes real: a `ContinuousScheduler` that admits waiting requests into free slots every step and lets finished ones leave immediately. Its acceptance test is simple and strict: on workload_8, the engine must take exactly the steps the simulator predicts.",
+      "explainer": "**State:** `waiting` (a deque) and `running` (a list), plus the limits `max_num_seqs` and `max_num_batched_tokens`.\n\n**`schedule()`, prefill-first:**\n\n```\nadmitted, tokens = [], 0\nwhile waiting and len(running) + len(admitted) < max_num_seqs:\n    seq = waiting[0]\n    if tokens + seq.num_tokens > max_num_batched_tokens and admitted: break\n    waiting.popleft(); seq.set_status(RUNNING); admitted.append(seq); tokens += seq.num_tokens\nif admitted:\n    running += admitted\n    return SchedulerOutput(admitted, is_prefill=True, num_batched_tokens=tokens)\nif running:\n    return SchedulerOutput(list(running), is_prefill=False, num_batched_tokens=len(running))\nreturn None\n```\n\n**`finish(seq)`** removes a finished sequence from `running`, so its slot is free for the very next `schedule()` call. The engine already calls `finish` when a sequence stops.\n\n**Why prefill-first.** New requests' first token (their TTFT) is what users notice most, so admit them as soon as a slot frees. The cost: running sequences skip one decode step whenever someone joins. That's the trade-off the Anyscale post describes for continuous batching, and the one Week 5's token budget starts to manage.\n\n**The first-request exception.** If a single prompt is longer than `max_num_batched_tokens`, the `and admitted` condition still admits it alone; otherwise it could never run. (nano-vllm handles this case with chunked prefill instead.)\n\n**Matching the simulator.** With all 8 requests of workload_8 arriving at once, `max_num_seqs=4` and a large token budget, the engine's step count and completion steps must equal `simulate(..., 'continuous')` exactly: 204 steps, mean completion 74.0. If they differ, one of the rules differs: usually whether running sequences advance during a prefill step (they don't), or when finished sequences free their slot (immediately).",
+      "eighty_twenty": {
+        "focus": [
+          "Each step: admit waiting requests into free slots (prefill step), else decode all running.",
+          "finish() frees the slot for the very next step.",
+          "Acceptance: engine steps on workload_8 equal the simulator's (204, mean 74.0)."
+        ],
+        "skip": [
+          "Memory-based admission (Week 7).",
+          "Preemption (Week 7).",
+          "Mixing prefill and decode in one step (chunked prefill, Stretch)."
+        ]
+      },
+      "resource": {
+        "title": "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency",
+        "author": "Cade Daniel et al. (Anyscale blog)",
+        "type": "article",
+        "url": "https://www.anyscale.com/blog/continuous-batching-llm-inference",
+        "locator": "Sections \"Naive batching / static batching\" and \"Continuous batching\". Stop at \"PagedAttention and vLLM\".",
+        "minutes": 8,
+        "focus": [
+          "The static batching figure: idle slots after early finishers.",
+          "The continuous batching figure: new sequences filling freed slots each iteration.",
+          "The prefill-vs-decode trade-off described for continuous batching (the waiting_served_ratio idea)."
+        ],
+        "skip": [
+          "PagedAttention and the benchmarks (later weeks)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post and listed its headings (Naive batching / static batching, Continuous batching, PagedAttention and vLLM, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "edit",
+            "note": "add ContinuousScheduler"
+          },
+          {
+            "path": "tests/engine/conftest.py",
+            "action": "edit",
+            "note": "add 'continuous' to the scheduler fixture"
+          },
+          {
+            "path": "tests/engine/test_continuous.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class ContinuousScheduler:\n    def __init__(self, max_num_seqs: int = 8, max_num_batched_tokens: int = 4096) -> None: ...\n    def add(self, seq: Sequence) -> None: ...\n    def schedule(self) -> SchedulerOutput | None: ...\n    def finish(self, seq: Sequence) -> None: ...",
+        "tasks": [
+          {
+            "id": "sched",
+            "text": "Implement `ContinuousScheduler` as in the explainer (with utilization counters like the static one).",
+            "minutes": 12
+          },
+          {
+            "id": "fixture",
+            "text": "Add `\"continuous\"` to the parametrized `engine` fixture so every lifecycle scenario runs against it.",
+            "minutes": 4
+          },
+          {
+            "id": "match",
+            "text": "Test: engine steps and completion steps on workload_8 equal `simulate(..., 'continuous')`.",
+            "minutes": 10
+          },
+          {
+            "id": "budget",
+            "text": "Test the token budget and the oversized-first-prompt exception.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/engine/test_continuous.py",
+            "lang": "python",
+            "code": "from folio.engine.engine import LLMEngine\nfrom folio.engine.scheduler import ContinuousScheduler\nfrom folio.engine.sim import simulate\nfrom tests.engine.conftest import MAX_TOKENS_8\n\n\ndef run_counting_steps(engine):\n    step, completion = 0, {}\n    while engine.has_unfinished():\n        step += 1\n        for out in engine.step():\n            if out.finished:\n                completion[out.request_id] = step\n    return step, completion\n\n\ndef test_matches_simulator(fake_runner, workload_8):\n    engine = LLMEngine(fake_runner, scheduler=ContinuousScheduler(max_num_seqs=4, max_num_batched_tokens=10_000))\n    for rid, prompt, params in workload_8:\n        engine.add_request(rid, prompt, params)\n    steps, completion = run_counting_steps(engine)\n    expected = simulate(MAX_TOKENS_8, 4, \"continuous\")\n    # TODO: assert steps == expected.total_steps (204)\n    # TODO: assert [completion[f\"r{i}\"] for i in range(8)] == expected.completion_step\n"
+          }
+        ],
+        "acceptance": [
+          "On workload_8 the engine takes 204 steps and its completion steps equal the simulator's.",
+          "Every Week 2/3 lifecycle scenario passes with the continuous scheduler.",
+          "A prompt larger than the token budget is still admitted when it's alone. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_matches_simulator",
+            "cases": "workload_8, 4 slots → 204 steps; completion [20, 53, 204, 31, 63, 41, 102, 78]."
+          },
+          {
+            "name": "test_token_budget_splits_admissions",
+            "cases": "budget 10, prompts of 6, 6, 6 tokens → admitted one per prefill step."
+          },
+          {
+            "name": "test_oversized_prompt_alone",
+            "cases": "budget 10, one 50-token prompt → admitted alone and served."
+          },
+          {
+            "name": "test_lifecycle[continuous-*]",
+            "cases": "All existing scenarios."
+          }
+        ],
+        "hints": [
+          "`set_status(RUNNING)` happens at admission, before the runner sees the sequence, so the FakeModelRunner's prefill sees RUNNING sequences.",
+          "If the step count is 1–2 off, check whether you count the last step that produced the final token: the simulator counts every forward pass."
+        ]
+      },
+      "git": {
+        "branch": "b/w4d2-continuous-scheduler",
+        "commits": [
+          "feat(engine): add continuous-batching scheduler",
+          "test(engine): continuous scheduler matches the simulator"
+        ],
+        "pr_title": "feat(engine): continuous batching (B-W4-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W4-D2 · feat(engine): continuous batching",
+          "body": "Add ContinuousScheduler.\n\n- [ ] matches simulator on workload_8\n- [ ] token budget\n- [ ] all scenarios pass\n\nMilestone: Week 4 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "When does a newly arrived request join the batch in Folio's continuous scheduler?",
+          "a": "At the next step where a slot is free: that step becomes a prefill step for it (and any other admitted newcomers)."
+        },
+        {
+          "kind": "why",
+          "q": "Why test the scheduler against a separate simulator instead of only checking outputs?",
+          "a": "Outputs can be correct while the scheduling is subtly wrong (an extra idle step, slots freed one step late). The simulator encodes the intended rules independently, so matching its step counts exactly verifies the policy itself."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if a prompt longer than max_num_batched_tokens is never admitted?",
+          "a": "It stays at the head of the waiting queue forever, and with FIFO admission it also blocks every request behind it: a livelock. Admitting it alone avoids that."
+        },
+        {
+          "kind": "apply",
+          "q": "max_num_seqs 4, three running, two waiting with 100-token prompts, budget 150. What does the next step do?",
+          "a": "One free slot: admit the first waiting request (100 tokens ≤ 150) and run a prefill step for it alone. The second waits for another free slot."
+        }
+      ],
+      "feynman": "In `notes/b/W4D2.md`, walk through the first 5 steps of workload_8 under continuous batching, listing which requests run in each step.",
+      "interview": [
+        {
+          "q": "How would you implement a continuous-batching scheduler?",
+          "a": "Keep waiting and running queues. Every step, admit waiting requests into free slots subject to a max batch size and a per-step token budget; if any were admitted, run a prefill step for them, otherwise a decode step for all running sequences. Remove finished sequences immediately so their slots and memory are reused on the next step. Verify the policy against a simple step-level simulator."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W4-D1",
+            "note": "simulator"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W4-D3",
+            "note": "mid-batch joins and the timeline"
+          },
+          {
+            "id": "C-W5-D3",
+            "note": "static vs continuous benchmark"
+          }
+        ]
+      }
     },
     {
       "id": "B-W4-D3",
       "track": "B",
       "week": 4,
       "day": 3,
-      "title": "Retire finished sequences every step; mid-batch joins; step timeline log",
+      "title": "Requests join and leave mid-batch: retirement, timelines and freeing",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Continuous batching only pays off if finished requests leave cleanly and new ones join correctly *while others are mid-generation*. Today you add a step timeline you can read at a glance, release each finished request's model resources (Track A's caches), and test arrivals that happen mid-batch.",
+      "explainer": "**Arrivals don't wait for a convenient moment.** In a real server, requests arrive while others are halfway through. The engine must accept `add_request` between any two steps (the bridge applies commands between steps), and the scheduler admits the newcomer at the next step with a free slot.\n\n**Retirement: three things happen when a sequence finishes:**\n1. the scheduler removes it from `running` (`finish(seq)`), freeing its slot;\n2. the engine emits its final `RequestOutput`;\n3. **resources are released**: Track A's `CachedRunner` holds a KV cache per request, so the engine calls `runner.free(seq)` (when the runner has such a method). From Week 6 the same hook returns KV blocks to the allocator.\n\nForgetting step 3 is a memory leak that only shows up after thousands of requests, exactly the kind of bug a test should catch now.\n\n**Why packing makes this cheap.** Hugging Face's continuous batching post (today's reading) explains the problem with *padded* batches: inserting a new prompt into a decoding batch needs `(n − 1)(B − 1)` padding tokens (693 for B = 8, n = 100). Concatenating sequences instead (**ragged batching**) needs no padding at all. Folio's packed `make_inputs` (W3-D3) is ragged batching, which is why requests can join and leave freely.\n\n**A timeline you can read.** Record one entry per step: step number, kind (P for prefill, D for decode) and which requests ran. Render it as text:\n\n```\nstep  kind  requests\n  1   P     r0 r1 r2 r3\n  2   D     r0 r1 r2 r3\n ...\n 20   D     r0 r1 r2 r3      <- r0 finishes here\n 21   P     r4\n 22   D     r1 r2 r3 r4\n```\n\nWhen a scheduling test fails, the timeline shows *why* in seconds. Keep it in `engine.timeline` (a list of small records) with a `render_timeline()` helper; it costs nothing and Track C can export it for charts later.",
+      "eighty_twenty": {
+        "focus": [
+          "New requests can arrive between any two steps; they join at the next free slot.",
+          "On finish: free the slot, emit the final output, release runner resources (runner.free).",
+          "Ragged (packed) batching makes joining and leaving cost no padding; the timeline makes behaviour visible."
+        ],
+        "skip": [
+          "Chunked prefill (the HF post's section on it).",
+          "KV-block release (Week 6 uses the same hook).",
+          "Prefix caching."
+        ]
+      },
+      "resource": {
+        "title": "Continuous batching from first principles",
+        "author": "Hugging Face blog (ror, ArthurZ, mcpotato)",
+        "type": "article",
+        "url": "https://huggingface.co/blog/continuous_batching",
+        "locator": "Section \"Continuous batching\" (from its start to \"Conclusion\"): batched generation with padding, dynamic scheduling, ragged batching.",
+        "minutes": 10,
+        "focus": [
+          "The padding-cost formula (n − 1)(B − 1) when inserting a new prompt into a padded batch.",
+          "Ragged batching: concatenating sequences and using the attention mask to keep them apart.",
+          "Continuous batching = ragged batching + dynamic scheduling."
+        ],
+        "skip": [
+          "The earlier Attention, KV-cache and Chunked prefill sections (covered elsewhere in the roadmap)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post's source (huggingface/blog continuous_batching.md): sections Attention (l.23), KV-cache (83), Chunked prefill (105), Continuous batching (121), Conclusion (171)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "timeline + runner.free on finish"
+          },
+          {
+            "path": "folio/engine/timeline.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_midbatch.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "@dataclass(frozen=True)\nclass StepRecord:\n    step: int\n    kind: str                 # \"P\" or \"D\"\n    request_ids: tuple[str, ...]\n    finished: tuple[str, ...]\n\ndef render_timeline(records: list[StepRecord]) -> str: ...",
+        "tasks": [
+          {
+            "id": "free",
+            "text": "Call `runner.free(seq)` (if the runner defines it) whenever a sequence finishes or is aborted.",
+            "minutes": 5
+          },
+          {
+            "id": "timeline",
+            "text": "Record a `StepRecord` per step in `engine.timeline`; write `render_timeline`.",
+            "minutes": 10
+          },
+          {
+            "id": "midbatch",
+            "text": "Test mid-batch arrivals: two running, add a third at step 5, check it's prefilled at step 6 and decodes with the others from step 7.",
+            "minutes": 10
+          },
+          {
+            "id": "leak",
+            "text": "Test that a runner's `free` is called exactly once per request (finish and abort), with a recording fake.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          },
+          {
+            "id": "look",
+            "text": "Print the timeline for workload_8 and paste the first 25 lines into your notes.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/timeline.py",
+            "lang": "python",
+            "code": "\"\"\"A readable record of what the engine ran on every step.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass StepRecord:\n    step: int\n    kind: str\n    request_ids: tuple[str, ...]\n    finished: tuple[str, ...] = ()\n\n\ndef render_timeline(records: list[StepRecord]) -> str:\n    lines = [\"step  kind  requests\"]\n    for r in records:\n        done = f\"   <- {' '.join(r.finished)} finished\" if r.finished else \"\"\n        # TODO: lines.append(f\"{r.step:>4}  {r.kind:<4}  {' '.join(r.request_ids)}{done}\")\n    return \"\\n\".join(lines)\n"
+          }
+        ],
+        "acceptance": [
+          "A request added mid-generation is prefilled at the next step with a free slot and then decodes alongside the others.",
+          "`runner.free` is called exactly once per request, on finish or abort.",
+          "`render_timeline` output for workload_8 is in your notes. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_midbatch_join",
+            "cases": "max_num_seqs 4; r0, r1 running (max_tokens 20); add r2 after step 5 → step 6 is P [r2]; step 7 is D [r0, r1, r2]."
+          },
+          {
+            "name": "test_leave_frees_slot",
+            "cases": "max_num_seqs 2; r0 (max_tokens 2), r1 (10), r2 waiting → r2 is prefilled on the step right after r0 finishes."
+          },
+          {
+            "name": "test_free_called_once",
+            "cases": "Recording runner: 3 requests, one aborted → free called 3 times, once per id."
+          },
+          {
+            "name": "test_timeline_records",
+            "cases": "len(engine.timeline) == number of steps; kinds are only P or D."
+          }
+        ],
+        "hints": [
+          "Use `getattr(self.runner, \"free\", None)` so the FakeModelRunner (which has nothing to free) keeps working unchanged."
+        ]
+      },
+      "git": {
+        "branch": "b/w4d3-midbatch-timeline",
+        "commits": [
+          "feat(engine): free runner resources and record a step timeline",
+          "test(engine): requests join and leave mid-batch"
+        ],
+        "pr_title": "feat(engine): mid-batch joins, timeline and resource release (B-W4-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W4-D3 · feat(engine): mid-batch joins, timeline and resource release",
+          "body": "Timeline, runner.free hook, mid-batch tests.\n\n- [ ] mid-batch join at the next free slot\n- [ ] free called once per request\n\nMilestone: Week 4 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What three things happen when a sequence finishes?",
+          "a": "Its slot is freed in the scheduler, its final RequestOutput is emitted, and its runner resources (KV cache, sampler state) are released via runner.free."
+        },
+        {
+          "kind": "why",
+          "q": "Why is ragged (packed) batching essential for continuous batching?",
+          "a": "With padded batches, inserting a newcomer's prefill into a decoding batch requires padding every other row to the prompt length ((n − 1)(B − 1) wasted tokens). Packing concatenates only real tokens, so joins and departures cost nothing extra."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks over time if free() is skipped for aborted requests only?",
+          "a": "Every disconnect leaks a KV cache. Under real traffic with frequent disconnects, memory grows steadily until the server runs out, a bug that won't show up in short tests unless you count free calls."
+        },
+        {
+          "kind": "apply",
+          "q": "Padded batch, B = 8, a new 100-token prompt joins 7 decoding sequences. How many padding tokens? With Folio's packing?",
+          "a": "(100 − 1) × (8 − 1) = 693 padding tokens; with packing, 0."
+        }
+      ],
+      "feynman": "In `notes/b/W4D3.md`, read your workload_8 timeline aloud as a story: who joins, who leaves, and why.",
+      "interview": [
+        {
+          "q": "What has to happen when a request leaves a continuously batched engine?",
+          "a": "Remove it from the running set so its slot is reusable on the next iteration, emit its final output with the finish reason, and release all per-request resources: KV-cache blocks or buffers, sampler state, stream handles. Leaks here are invisible in short tests, so assert release counts explicitly."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W4-D2",
+            "note": "ContinuousScheduler"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W4-D4",
+            "note": "CachedRunner caches are freed by this hook"
+          },
+          {
+            "id": "B-W6-D5",
+            "note": "the same hook frees KV blocks"
+          }
+        ]
+      }
     },
     {
       "id": "B-W4-D4",
       "track": "B",
       "week": 4,
       "day": 4,
-      "title": "Tests: join/leave mid-batch; steps-to-drain vs static",
+      "title": "Proving continuous batching: workload tests and selective batching",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "This week's milestone is \"requests join and leave mid-batch (fake model)\". Today you prove it on several workloads at once, compare all three schedulers on workload_8 in one table, and read Orca's second idea, selective batching, which explains why packed batches of different-length requests work at all.",
+      "explainer": "**Orca's second problem (C2: batching an arbitrary set of requests).** With iteration-level scheduling, one iteration may contain requests at different stages: one in its prefill with 50 tokens, another decoding its 300th token. Their tensors have different shapes, so they can't simply be stacked into one batch tensor.\n\n**Orca's solution (S2: selective batching).** Most of a transformer works on each token independently: the linear projections, the MLP and the norms. Those operations don't care which request a token belongs to, so Orca *flattens* all tokens of all requests into one long batch for them. Only attention needs per-request structure (each token may only see its own request's earlier tokens), so Orca splits the batch per request just for attention, then merges again.\n\nThat's exactly Folio's design: `make_inputs` flattens all tokens into one row, every linear layer runs on that row, and attention uses per-sequence lengths and positions to keep sequences apart (Track A builds that in Week 5). Selective batching is why packed (ragged) batching works.\n\n**Today's tests: scheduler comparison as a table.** Run workload_8 through the engine with each scheduler and collect total steps, mean completion step and utilization:\n\n| scheduler | steps | mean completion | utilization |\n|---|---|---|---|\n| FIFO (one at a time) | 435 | (compute) | 0.25 |\n| static (4) | 260 | 154.4 | 0.418 |\n| continuous (4) | 204 | 74.0 | (compute) |\n\nFIFO's utilization is 0.25 by definition (1 of 4 slots), assuming capacity is counted with `max_num_seqs = 4` for comparison. Print the table in the test output (`-s`) and save it to `docs/design.md`.\n\n**Randomized workloads.** Generate 50 seeded workloads (8–20 requests, lengths 1–200). For each, assert every request finishes with exactly `max_tokens` tokens under the continuous scheduler, and that the engine matches the simulator. Don't assert \"continuous always takes fewer steps\": the [10, 1, 1, 1] counterexample shows it's false. Do assert its **mean completion step is never worse than static's** on these workloads, and record any exception you find in your notes rather than hiding it.",
+      "eighty_twenty": {
+        "focus": [
+          "Orca C2/S2: flatten all tokens for token-wise layers; split per request only for attention.",
+          "That's Folio's packed batching: one row for linear layers, per-sequence structure for attention.",
+          "Compare schedulers on workload_8 and on 50 seeded random workloads; assert what's true, document what isn't."
+        ],
+        "skip": [
+          "Orca's distributed implementation.",
+          "The exact attention kernel used for split attention (A-W5)."
+        ]
+      },
+      "resource": {
+        "title": "Orca: A Distributed Serving System for Transformer-Based Generative Models (OSDI '22)",
+        "author": "Gyeong-In Yu, Joo Seong Jeong, et al.",
+        "type": "paper",
+        "url": "https://www.usenix.org/system/files/osdi22-yu.pdf",
+        "locator": "Section 3: paragraph \"C2: Batching an arbitrary set of requests\" and paragraph \"S2: Selective batching\" (PDF pages 6–7).",
+        "minutes": 10,
+        "focus": [
+          "The three cases that make batching hard: different stages, different lengths, different positions.",
+          "Which operations are batched by flattening tokens and which are split per request.",
+          "The figure showing the split-and-merge around attention."
+        ],
+        "skip": [
+          "The discussion of attention-key/value managers beyond the main idea.",
+          "Section 4."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Downloaded the PDF from usenix.org and extracted its text with pdftotext; Section 3 \"Challenges and Proposed Solutions\" starts on PDF page 5, with paragraphs C1/S1 (pages 5–6) and C2/S2 (pages 6–7)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "tests/engine/test_compare.py",
+            "action": "create"
+          },
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "Engine → Scheduler comparison"
+          }
+        ],
+        "signatures": "def run_and_measure(engine: LLMEngine, workload) -> dict: ...   # reuse/extend from B-W3-D5\ndef random_workload(seed: int, n_min: int = 8, n_max: int = 20, max_len: int = 200) -> list[int]: ...",
+        "tasks": [
+          {
+            "id": "table",
+            "text": "Write `test_scheduler_table`: run workload_8 under FIFO, static and continuous, assert the known numbers, print the table.",
+            "minutes": 12
+          },
+          {
+            "id": "random",
+            "text": "Write `test_random_workloads` (50 seeds): correct token counts; engine == simulator; continuous mean completion ≤ static's.",
+            "minutes": 12
+          },
+          {
+            "id": "design",
+            "text": "Add the comparison table and the counterexample to `docs/design.md`.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          },
+          {
+            "id": "notes",
+            "text": "Note any random workload where an assertion surprised you.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/engine/test_compare.py",
+            "lang": "python",
+            "code": "import random\n\nimport pytest\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import ContinuousScheduler, StaticBatchScheduler\nfrom folio.engine.sim import simulate\nfrom folio.interfaces import SamplingParams\n\n\ndef random_workload(seed, n_min=8, n_max=20, max_len=200):\n    rng = random.Random(seed)\n    return [rng.randint(1, max_len) for _ in range(rng.randint(n_min, n_max))]\n\n\n@pytest.mark.parametrize(\"seed\", range(50))\ndef test_random_workloads(seed):\n    lengths = random_workload(seed)\n    # TODO: run the engine with ContinuousScheduler(max_num_seqs=4, max_num_batched_tokens=10_000)\n    # TODO: every request finishes with num_output_tokens == its max_tokens\n    # TODO: total steps == simulate(lengths, 4, \"continuous\").total_steps\n    # TODO: simulate(..., \"continuous\").mean_completion <= simulate(..., \"static\").mean_completion\n"
+          }
+        ],
+        "acceptance": [
+          "The workload_8 table (FIFO / static / continuous) is asserted in a test and recorded in `docs/design.md`.",
+          "All 50 random workloads pass (correct lengths, engine == simulator, continuous mean completion ≤ static).",
+          "**Week 4 milestone (B): requests join and leave mid-batch on the fake model.** CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_scheduler_table",
+            "cases": "workload_8: FIFO 435 steps; static 260 / 154.375 / 0.418; continuous 204 / 74.0."
+          },
+          {
+            "name": "test_random_workloads[0-49]",
+            "cases": "Seeded workloads of 8–20 requests, lengths 1–200: token counts exact; engine steps == simulator; mean completion continuous ≤ static."
+          }
+        ],
+        "hints": [
+          "If the mean-completion assertion fails for some seed, print both timelines and check whether it's a genuine property violation or a bug. If genuine, keep the seed as a documented example and relax the assertion to a fraction of seeds; don't silently delete it."
+        ]
+      },
+      "git": {
+        "branch": "b/w4d4-scheduler-comparison",
+        "commits": [
+          "test(engine): compare schedulers on workload_8 and random workloads",
+          "docs(engine): record scheduler comparison"
+        ],
+        "pr_title": "test(engine): scheduler comparison (B-W4-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W4-D4 · test(engine): scheduler comparison",
+          "body": "Compare FIFO, static and continuous.\n\n- [ ] workload_8 table asserted\n- [ ] 50 random workloads pass\n\nMilestone: Week 4 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which transformer operations does selective batching run on the flattened token batch, and which per request?",
+          "a": "Token-wise operations (linear projections, MLP, norms, residual adds) run on all tokens flattened together; attention is computed per request so each token only sees its own sequence."
+        },
+        {
+          "kind": "why",
+          "q": "Why can linear layers ignore which request a token belongs to?",
+          "a": "They transform each token's vector independently with shared weights; there's no interaction between tokens, so concatenating tokens from different requests gives the same per-token results."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if attention also ran on the flattened batch without per-sequence boundaries?",
+          "a": "Tokens would attend to other requests' tokens, mixing users' contexts. Outputs become wrong and one user's text can leak into another's answer."
+        },
+        {
+          "kind": "apply",
+          "q": "FIFO on workload_8: why 435 steps?",
+          "a": "One request at a time; each request with m tokens takes m steps (1 prefill + m − 1 decodes). Total = 20 + 50 + 200 + 30 + 40 + 10 + 60 + 25 = 435."
+        }
+      ],
+      "feynman": "In `notes/b/W4D4.md`, explain selective batching and connect it to Folio's make_inputs and Track A's packed attention.",
+      "interview": [
+        {
+          "q": "How can one forward pass contain requests at different stages and lengths?",
+          "a": "Flatten all tokens of all requests into one batch for token-wise operations (projections, MLPs, norms), and handle attention per sequence using sequence offsets, positions and a block-diagonal or paged causal structure. Orca called this selective batching; modern engines implement it with packed (ragged) batches and varlen or paged attention kernels."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W4-D3",
+            "note": "mid-batch behaviour"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W5-D1",
+            "note": "packed attention implements the per-sequence part of selective batching"
+          },
+          {
+            "id": "B-W4-D6",
+            "note": "Week 4 milestone"
+          }
+        ]
+      }
     },
     {
       "id": "B-W4-D5",
       "track": "B",
       "week": 4,
       "day": 5,
-      "title": "Timing stamps (arrival, first token, each token, finish) for TTFT/TPOT; abort mid-batch",
+      "title": "Timing stamps for TTFT and TPOT, and aborts mid-batch",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Track C measures latency from the client's side; the engine should also know its own view: when each request arrived, got its first token and finished. Today you add precise, testable timing to the engine and make sure aborting one request in a running batch leaves the others untouched.",
+      "explainer": "**Which clock.** Python offers several:\n- `time.time()` is wall-clock time. It can jump (NTP corrections, daylight saving), which makes it unsuitable for measuring durations.\n- `time.monotonic()` never goes backwards: right for durations.\n- `time.perf_counter()` is monotonic with the highest available resolution: right for short intervals like a single step.\n\nFolio's engine uses `monotonic()` for request timestamps and `perf_counter()` for step durations.\n\n**What to stamp on each Sequence:**\n- `arrival_time`: when `add_request` was called (or given by the caller, so the load generator's arrival time can be passed through);\n- `first_token_time`: when its first token was appended;\n- `finish_time`: when it finished (any reason);\n- per-step: the engine records each step's duration in its timeline entries.\n\nFrom these, the engine-side metrics are:\n\n```\nttft  = first_token_time − arrival_time\ne2e   = finish_time − arrival_time\ntpot  = (finish_time − first_token_time) / (num_output_tokens − 1)     (if > 1 token)\n```\n\nTrack C's client-side numbers include network and HTTP overhead; the difference between the two views tells you where time goes.\n\n**Testable time.** Real clocks make tests flaky. Give the engine a `clock` parameter (default `time.monotonic`). Tests pass a fake clock that advances by a fixed amount each step, so a TTFT of exactly 3 steps × 0.025 s can be asserted precisely.\n\n**Aborts mid-batch.** Abort one of four running requests at step 10. On the next step, the others must decode normally, the aborted one must get its final `abort` output, its resources must be freed (`runner.free`), and its slot must be available to a waiting request. With the timeline from yesterday, the test can assert all of this by reading the step records.",
+      "eighty_twenty": {
+        "focus": [
+          "monotonic() for request timestamps; perf_counter() for step durations; never time.time().",
+          "TTFT = first_token − arrival; TPOT = (finish − first_token) / (tokens − 1).",
+          "Inject the clock so timing tests are exact; aborting one request must not disturb the rest."
+        ],
+        "skip": [
+          "Wall-clock formatting and timezones.",
+          "Client-side metrics (Track C).",
+          "Percentiles (C-W4-D4)."
+        ]
+      },
+      "resource": {
+        "title": "time: Time access and conversions",
+        "author": "Python documentation",
+        "type": "docs",
+        "url": "https://docs.python.org/3/library/time.html#time.monotonic",
+        "locator": "Under \"Functions\": the entries for `time.monotonic()`, `time.perf_counter()` and `time.time()` (read their notes on resolution and adjustments).",
+        "minutes": 6,
+        "focus": [
+          "Why monotonic() can't go backwards and time() can.",
+          "perf_counter()'s resolution and intended use for benchmarking.",
+          "That only differences between monotonic/perf_counter values are meaningful."
+        ],
+        "skip": [
+          "Time zone and formatting functions (strftime, gmtime…).",
+          "Clock ID constants."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; the Functions section contains monotonic, perf_counter and time entries."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "clock injection, timestamps, step durations, metrics helper"
+          },
+          {
+            "path": "tests/engine/test_timing.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class LLMEngine:\n    def __init__(self, runner, scheduler=None, tokenizer=None, clock: Callable[[], float] = time.monotonic) -> None: ...\n\ndef request_metrics(seq: Sequence) -> dict[str, float | None]:\n    \"\"\"ttft_s, e2e_s, tpot_s from the sequence's timestamps (None where undefined).\"\"\"",
+        "tasks": [
+          {
+            "id": "clock",
+            "text": "Add the `clock` parameter; stamp arrival, first token and finish with it.",
+            "minutes": 8
+          },
+          {
+            "id": "metrics",
+            "text": "Write `request_metrics(seq)`.",
+            "minutes": 6
+          },
+          {
+            "id": "fakeclock",
+            "text": "Write a `FakeClock` for tests that advances 0.025 s per step (the runner can tick it).",
+            "minutes": 7
+          },
+          {
+            "id": "tests",
+            "text": "Write the timing and mid-batch abort tests below.",
+            "minutes": 15
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/engine/test_timing.py",
+            "lang": "python",
+            "code": "from folio.engine.engine import LLMEngine, request_metrics\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import ContinuousScheduler\nfrom folio.interfaces import SamplingParams\n\n\nclass FakeClock:\n    def __init__(self): self.t = 100.0\n    def __call__(self): return self.t\n    def tick(self, dt=0.025): self.t += dt\n\n\nclass TickingRunner(FakeModelRunner):\n    def __init__(self, clock, **kw):\n        super().__init__(**kw); self.clock = clock\n    def execute(self, sched):\n        self.clock.tick(); return super().execute(sched)\n\n\ndef test_ttft_and_tpot_exact():\n    clock = FakeClock()\n    engine = LLMEngine(TickingRunner(clock), scheduler=ContinuousScheduler(), clock=clock)\n    engine.add_request(\"r\", [1, 2, 3], SamplingParams(max_tokens=5))\n    while engine.has_unfinished():\n        engine.step()\n    m = request_metrics(engine.seqs[\"r\"])\n    # TODO: ttft == 0.025 (one prefill step); e2e == 5 * 0.025; tpot == 0.025\n"
+          }
+        ],
+        "acceptance": [
+          "With the fake clock, TTFT, E2E and TPOT are asserted exactly.",
+          "Aborting one of four running requests: the other three finish with the right token counts, the aborted one gets an `abort` output, `free` is called for it, and a waiting request takes its slot on the next step.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_ttft_and_tpot_exact",
+            "cases": "max_tokens 5, 0.025 s per step: ttft 0.025, e2e 0.125, tpot 0.025."
+          },
+          {
+            "name": "test_queueing_shows_in_ttft",
+            "cases": "max_num_seqs 1, two requests: the second's TTFT includes the first's whole generation time."
+          },
+          {
+            "name": "test_abort_one_of_four",
+            "cases": "Abort r2 at step 10: r0, r1, r3 finish normally; r2's last output reason \"abort\"; a waiting r4 is prefilled on step 11."
+          },
+          {
+            "name": "test_metrics_none_for_single_token",
+            "cases": "max_tokens 1 → tpot is None."
+          }
+        ],
+        "hints": [
+          "Use `pytest.approx` for float comparisons: `assert m['ttft_s'] == pytest.approx(0.025)`."
+        ]
+      },
+      "git": {
+        "branch": "b/w4d5-engine-timing",
+        "commits": [
+          "feat(engine): add injectable clock and request timing metrics",
+          "test(engine): exact TTFT/TPOT and aborts mid-batch"
+        ],
+        "pr_title": "feat(engine): timing stamps and mid-batch aborts (B-W4-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W4-D5 · feat(engine): timing stamps and mid-batch aborts",
+          "body": "Engine timing and abort-in-batch tests.\n\n- [ ] exact TTFT/TPOT with fake clock\n- [ ] abort one of four\n\nMilestone: Week 4 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which Python clock should timestamp request arrival and why?",
+          "a": "time.monotonic(): it never goes backwards, so durations computed from it are always valid. time.time() can jump with clock adjustments."
+        },
+        {
+          "kind": "why",
+          "q": "Why inject the clock instead of calling time.monotonic() directly?",
+          "a": "Tests can then control time exactly (advance it by a fixed amount per step), so latency assertions are deterministic instead of depending on how fast the CI machine runs."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks in TPOT if first_token_time is stamped at arrival for requests that were queued?",
+          "a": "TTFT becomes zero and TPOT absorbs all the queueing time, so the metrics misattribute delay: the scheduler looks like it generates tokens slowly when it's actually admitting requests late."
+        },
+        {
+          "kind": "apply",
+          "q": "Arrival 10.0 s, first token 10.4 s, finish 12.4 s, 101 tokens. TTFT, E2E, TPOT?",
+          "a": "TTFT 0.4 s; E2E 2.4 s; TPOT = 2.0 / 100 = 20 ms."
+        }
+      ],
+      "feynman": "In `notes/b/W4D5.md`, explain the difference between engine-side and client-side TTFT, and what could account for a gap between them.",
+      "interview": [
+        {
+          "q": "How do you measure latency inside a serving engine reliably?",
+          "a": "Use a monotonic clock (never wall-clock time) for request timestamps (arrival, first token, finish) and a high-resolution counter for step durations; derive TTFT, TPOT and E2E per request. Make the clock injectable so tests can assert latencies exactly, and compare with client-side measurements to separate engine time from network/HTTP overhead."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W4-D3",
+            "note": "timeline"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W4-D1",
+            "note": "engine-side metrics complement client-side ones"
+          },
+          {
+            "id": "B-W10-D4",
+            "note": "SLO attainment uses these timestamps"
+          }
+        ]
+      }
     },
     {
       "id": "B-W4-D6",
       "track": "B",
       "week": 4,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: token-identical with cache, continuous batching, baseline numbers, release v0.4",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 4 produces Folio's first measured result and its first real scheduling win: the cache makes generation fast and token-identical to HF, continuous batching beats static on the same workload, and the benchmark pipeline turns runs into results files. Today you publish it as the v0.4 release, with numbers.",
+      "resource": {
+        "title": "Managing releases in a repository",
+        "author": "GitHub Docs",
+        "type": "docs",
+        "url": "https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository",
+        "locator": "Sections \"About release management\" and \"Creating a release\". Skip \"Editing a release\" and \"Deleting a release\".",
+        "minutes": 8,
+        "focus": [
+          "How a release relates to a git tag.",
+          "Writing release notes (and the auto-generate option).",
+          "Attaching files (e.g. results JSON) to a release."
+        ],
+        "skip": [
+          "Editing and deleting releases.",
+          "GitHub CLI alternatives (optional)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; sections About release management, Creating a release, Editing a release, Deleting a release."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge your approved Week 4 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the 50 random workloads and the scheduler table on main.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review A's CachedRunner (A-W4-D4): confirm free() is called by your engine hook.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the sampler (top-p worked example); cached decoding and the position-based mask; the token-identical test; your cache speedup and MBU numbers.",
+          "**B (6 min):** Orca in two minutes; the simulator vs the real scheduler; workload_8 table; a live timeline of requests joining and leaving.",
+          "**C (6 min):** the metrics definitions; Poisson vs bursty arrivals; the results file; the naive vs KV-cache table."
+        ],
+        "cross_review": "A reviews C's benchmark CLI, B reviews A's CachedRunner, C reviews B's simulator.",
+        "milestone": "**Week 4 milestone:** A's greedy output with the KV cache is token-identical to HF and the cache speedup is measured; B's continuous batching serves requests that join and leave mid-batch on the fake model; C has naive and KV-cache baseline numbers. C publishes the **v0.4** GitHub release with the comparison table and results files attached."
+      },
+      "git": {
+        "branch": "b/w4d6-week4-wrap",
+        "commits": [
+          "docs(notes): add B-W4-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 4 summary (B-W4-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W4-D6 · docs(notes): Week 4 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 4 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three numbers would you quote from Week 4?",
+          "a": "The KV-cache speedup (TPOT naive vs cached), continuous vs static on workload_8 (204 vs 260 steps; mean completion 74.0 vs 154.4), and the baseline TTFT/TPOT percentiles from the results files."
+        },
+        {
+          "kind": "why",
+          "q": "Why attach results files to a release instead of only pasting numbers in the notes?",
+          "a": "The files carry the full configuration and environment, so anyone can check how numbers were produced, recompute summaries or plot them later. Pasted numbers lose that context."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "The real server still runs one sequence per forward pass even with the continuous scheduler. What does that limit, and which week fixes it?",
+          "a": "Decode steps don't share weight reads across sequences, so throughput barely improves with more concurrent users. Week 5's packed runner (A) runs all scheduled sequences in one forward pass."
+        },
+        {
+          "kind": "apply",
+          "q": "Where in the code does a finished request's KV cache get freed?",
+          "a": "The engine calls runner.free(seq) on finish or abort (B-W4-D3); CachedRunner.free drops the request's ContiguousKVCache and sampler state (A-W4-D4)."
+        }
+      ],
+      "feynman": "In `notes/b/W4D6.md`, summarize Week 4 and explain the v0.4 numbers in your own words.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W4-D5",
+            "note": "cache speedup"
+          },
+          {
+            "id": "B-W4-D5",
+            "note": "timing and aborts"
+          },
+          {
+            "id": "C-W4-D5",
+            "note": "baseline numbers"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W5-D1",
+            "note": "Week 5 starts from v0.4"
+          }
+        ]
+      }
     },
     {
       "id": "B-W5-D1",

@@ -3370,60 +3370,1096 @@
       "track": "C",
       "week": 4,
       "day": 1,
-      "title": "Metrics: TTFT, TPOT, ITL, E2E, throughput (Databricks blog)",
+      "title": "Serving metrics: TTFT, TPOT, ITL, E2E and throughput",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "Every claim Folio makes (\"continuous batching is faster\", \"INT8 fits more users\") will be backed by these numbers. Today you define them precisely and implement them as pure functions over timestamps, so the load generator only has to record when things happened.",
+      "explainer": "**The client's view of one request.** The load generator records three kinds of timestamps (`time.perf_counter()`): when it sent the request, when each streamed chunk arrived, and when the stream ended. Everything else is derived:\n\n- **[[ttft|TTFT]]**: first content chunk − send. Includes queueing, prefill and network. It's what makes a chat feel responsive.\n- **[[itl|ITL]]** (inter-token latencies): the gaps between consecutive chunks. One request has many.\n- **[[tpot|TPOT]]**: (last chunk − first chunk) ÷ (output tokens − 1), the average decode speed this user saw. Worked example: TTFT 0.35 s, E2E 3.00 s, 120 tokens → (3.00 − 0.35) ÷ 119 = **22.3 ms**, about 45 tokens/s.\n- **[[e2e-latency|E2E]]**: last chunk − send.\n\n**Across a run:**\n- **[[throughput|Output throughput]]** = total output tokens ÷ wall-clock duration of the run (tokens/s), and requests completed ÷ duration (requests/s).\n- **[[goodput|Goodput]]** (later, C-W6-D5): requests per second that met TTFT and TPOT targets.\n\n**Tokens vs chunks.** One SSE chunk usually carries one token, but not always: the incremental detokenizer holds back incomplete characters, and the server skips empty deltas. So TPOT should divide by the real token count. OpenAI's API has a standard way to get it in a stream: request `\"stream_options\": {\"include_usage\": true}` and the server sends a final chunk with `usage` before `[DONE]`. Folio's server adds that tomorrow; today's functions take the token count as an input.\n\n**TPOT vs ITL.** TPOT is one number per request (its average); ITL is every gap. A request with smooth 20 ms gaps and one with 19 gaps of 1 ms and one of 400 ms have similar TPOT but feel very different. Report ITL percentiles too.\n\n**Design: pure functions.** `RequestRecord` holds raw timestamps; `ttft(r)`, `tpot(r)`, `itls(r)`, `e2e(r)` compute from it; `aggregate(records, duration)` totals the run. No I/O, no clocks, so every metric is unit-testable with hand-made timestamps.",
+      "eighty_twenty": {
+        "focus": [
+          "Record raw timestamps; derive everything else.",
+          "TTFT = first chunk − send; TPOT = (last − first) / (tokens − 1); ITL = every gap; E2E = last − send.",
+          "Divide by real token counts (usage), not chunk counts."
+        ],
+        "skip": [
+          "MFU and hardware-level metrics.",
+          "Percentiles (C-W4-D4).",
+          "Goodput and SLOs (C-W6-D5)."
+        ]
+      },
+      "resource": {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "author": "Databricks (Megha Agarwal et al.)",
+        "type": "article",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "locator": "Sections \"How do large language models generate text?\" and \"What metrics matter for measuring LLM serving performance?\".",
+        "minutes": 10,
+        "focus": [
+          "The four metrics: time to first token, time per output token, latency, throughput.",
+          "The formula latency = TTFT + TPOT × (tokens − 1).",
+          "The throughput-vs-latency tension and why both must be reported."
+        ],
+        "skip": [
+          "The optimization techniques and benchmarks sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post and listed its headings, including the two named in the locator."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/metrics.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/bench/test_metrics.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "@dataclass\nclass RequestRecord:\n    request_id: str\n    send_time: float\n    chunk_times: list[float]\n    output_tokens: int\n    prompt_tokens: int = 0\n    ok: bool = True\n    error: str | None = None\n\ndef ttft(r: RequestRecord) -> float | None: ...\ndef e2e(r: RequestRecord) -> float | None: ...\ndef tpot(r: RequestRecord) -> float | None: ...\ndef itls(r: RequestRecord) -> list[float]: ...\ndef aggregate(records: list[RequestRecord], duration_s: float) -> dict[str, float]: ...",
+        "tasks": [
+          {
+            "id": "record",
+            "text": "Write `RequestRecord` and the four per-request functions (None for failed or empty requests).",
+            "minutes": 12
+          },
+          {
+            "id": "aggregate",
+            "text": "Write `aggregate`: completed, failed, output tokens/s, requests/s.",
+            "minutes": 7
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below, including the 22.3 ms worked example.",
+            "minutes": 13
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          },
+          {
+            "id": "notes",
+            "text": "Write in your notes why TPOT and ITL can disagree, with the example from the explainer.",
+            "minutes": 2
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/metrics.py",
+            "lang": "python",
+            "code": "\"\"\"Per-request and per-run serving metrics, computed from raw timestamps.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass, field\n\n\n@dataclass\nclass RequestRecord:\n    request_id: str\n    send_time: float\n    chunk_times: list[float] = field(default_factory=list)\n    output_tokens: int = 0\n    prompt_tokens: int = 0\n    ok: bool = True\n    error: str | None = None\n\n\ndef ttft(r: RequestRecord) -> float | None:\n    return r.chunk_times[0] - r.send_time if r.ok and r.chunk_times else None\n\n\ndef e2e(r: RequestRecord) -> float | None:\n    ...  # TODO\n\n\ndef tpot(r: RequestRecord) -> float | None:\n    # TODO: (last chunk - first chunk) / (output_tokens - 1); None if fewer than 2 tokens or failed\n    ...\n\n\ndef itls(r: RequestRecord) -> list[float]:\n    ...  # TODO: consecutive differences of chunk_times\n\n\ndef aggregate(records: list[RequestRecord], duration_s: float) -> dict[str, float]:\n    ...  # TODO: completed, failed, output_tokens_per_s, requests_per_s\n"
+          }
+        ],
+        "acceptance": [
+          "The worked example (send 0, first chunk 0.35, last 3.00, 120 tokens) gives TTFT 0.35, TPOT 0.0223, E2E 3.00.",
+          "Failed requests yield None metrics and count as failed in `aggregate`.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_worked_example",
+            "cases": "TTFT 0.35; TPOT ≈ 0.02227 (approx 1e-5); E2E 3.00."
+          },
+          {
+            "name": "test_itls",
+            "cases": "chunks at [1.0, 1.1, 1.3] → ITLs [0.1, 0.2]."
+          },
+          {
+            "name": "test_single_token_tpot_none",
+            "cases": "output_tokens 1 → tpot None."
+          },
+          {
+            "name": "test_failed_request",
+            "cases": "ok False → all per-request metrics None; aggregate counts it as failed."
+          },
+          {
+            "name": "test_aggregate_throughput",
+            "cases": "Two requests of 100 tokens in a 4 s run → 50 tokens/s, 0.5 requests/s."
+          }
+        ],
+        "hints": [
+          "Use `pytest.approx` for every float comparison."
+        ]
+      },
+      "git": {
+        "branch": "c/w4d1-metrics",
+        "commits": [
+          "feat(bench): add per-request and per-run serving metrics",
+          "test(bench): cover metrics with hand-made timestamps"
+        ],
+        "pr_title": "feat(bench): serving metrics (C-W4-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W4-D1 · feat(bench): serving metrics",
+          "body": "Add folio/bench/metrics.py.\n\n- [ ] worked example\n- [ ] failed requests\n- [ ] aggregate throughput\n\nMilestone: Week 4 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write the formula connecting E2E, TTFT and TPOT.",
+          "a": "E2E ≈ TTFT + TPOT × (output tokens − 1)."
+        },
+        {
+          "kind": "why",
+          "q": "Why compute metrics from raw timestamps in pure functions instead of inside the load generator?",
+          "a": "Pure functions are trivially testable with hand-made numbers, can be recomputed later from saved raw records (e.g. with a different definition), and keep the load generator focused on sending requests and recording times."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if TPOT divides by the number of chunks when the detokenizer sometimes merges two tokens into one chunk?",
+          "a": "Fewer chunks than tokens makes TPOT too large, so Folio would look slower than it is, and differently so for text with many multi-token characters (emoji, CJK), biasing comparisons."
+        },
+        {
+          "kind": "apply",
+          "q": "A run lasts 60 s, completes 30 requests averaging 150 output tokens. Output throughput?",
+          "a": "30 × 150 / 60 = 75 tokens/s (and 0.5 requests/s)."
+        }
+      ],
+      "feynman": "In `notes/c/W4D1.md`, define each metric in one plain sentence a product manager would understand.",
+      "interview": [
+        {
+          "q": "What metrics do you use to evaluate an LLM serving system?",
+          "a": "Per request: time to first token (responsiveness; queueing + prefill), time per output token or inter-token latency (streaming speed), and end-to-end latency. Per run: output tokens/s and requests/s throughput, and goodput (requests/s meeting TTFT and TPOT SLOs). Report percentiles (p50, p99), not just means, and measure at several request rates because latency rises sharply near saturation."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W1-D5",
+            "note": "environment capture"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W4-D2",
+            "note": "the load generator fills RequestRecords"
+          },
+          {
+            "id": "C-W4-D4",
+            "note": "percentiles over these metrics"
+          }
+        ]
+      }
     },
     {
       "id": "C-W4-D2",
       "track": "C",
       "week": 4,
       "day": 2,
-      "title": "Async load-generator client with per-chunk timestamps",
+      "title": "An async load-generator client with per-chunk timestamps",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "To measure Folio you need a client that sends many streaming requests concurrently and records exactly when every chunk arrives. Today you build that client with httpx's async API, and teach the server OpenAI's `include_usage` option so the client gets exact token counts.",
+      "explainer": "**One request, timed.**\n\n```python\nasync def send(client, url, payload) -> RequestRecord:\n    rec = RequestRecord(request_id=..., send_time=time.perf_counter())\n    async with client.stream(\"POST\", url, json=payload) as resp:\n        async for line in resp.aiter_lines():\n            if not line.startswith(\"data: \"): continue\n            data = line[6:]\n            if data == \"[DONE]\": break\n            chunk = json.loads(data)\n            if chunk.get(\"usage\"): rec.output_tokens = chunk[\"usage\"][\"completion_tokens\"]\n            if has_text(chunk): rec.chunk_times.append(time.perf_counter())\n    return rec\n```\n\nTimestamps are taken the moment each line arrives, and only for chunks that carry text. Errors (connection refused, HTTP 500, timeout) are caught and recorded in the record (`ok=False`), never raised: one failed request must not crash a 500-request benchmark.\n\n**Concurrency.** Many `send` coroutines run at once on one event loop, sharing one `httpx.AsyncClient` (connection pooling). Set its timeout generously (e.g. 600 s for slow CPU runs) and raise `max_connections` above the number of concurrent requests, or requests queue inside the client and corrupt TTFT.\n\n**`include_usage`.** Add to Folio's server: when a streaming request has `\"stream_options\": {\"include_usage\": true}`, send one extra chunk before `[DONE]` with empty `choices` and a `usage` object (`prompt_tokens`, `completion_tokens`, `total_tokens`). This follows OpenAI's convention, so the official SDK understands it too. The engine knows the exact count, and the client no longer has to guess from chunks.\n\n**Testing without a server.** `httpx.ASGITransport(app=app)` lets an `AsyncClient` call the FastAPI app in-process. The load generator's tests run against `create_app(fake=True)` (FakeEngine) or the real engine with a fake model, with no ports and no flakiness.\n\n**Where it goes.** `folio/bench/loadgen.py` holds `send_request` and `run_concurrent(payloads, concurrency)`. Tomorrow adds Poisson arrival times on top.",
+      "eighty_twenty": {
+        "focus": [
+          "Timestamp each SSE data line on arrival with perf_counter; only text chunks count.",
+          "Record failures in the record (ok=False); never let one request crash the run.",
+          "Server: stream_options.include_usage → final usage chunk with exact completion_tokens."
+        ],
+        "skip": [
+          "HTTP/2 and connection tuning beyond limits and timeouts.",
+          "Trio/AnyIO backends.",
+          "Request arrival patterns (tomorrow)."
+        ]
+      },
+      "resource": {
+        "title": "Async Support",
+        "author": "HTTPX documentation",
+        "type": "docs",
+        "url": "https://www.python-httpx.org/async/",
+        "locator": "Sections \"Making Async requests\", \"API Differences\" (Making requests, Opening and closing clients, Streaming responses) and \"Calling into Python Web Apps\".",
+        "minutes": 8,
+        "focus": [
+          "`async with httpx.AsyncClient()` and why to reuse one client.",
+          "`client.stream(...)` with `aiter_lines()` for streamed responses.",
+          "\"Calling into Python Web Apps\": ASGITransport for in-process tests."
+        ],
+        "skip": [
+          "Trio and AnyIO sections.",
+          "Streaming *requests* (uploads)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Making Async requests, API Differences, Streaming responses, Supported async environments, Calling into Python Web Apps)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/loadgen.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/sse.py",
+            "action": "edit",
+            "note": "include_usage final chunk"
+          },
+          {
+            "path": "folio/server/chat.py",
+            "action": "edit",
+            "note": "include_usage final chunk"
+          },
+          {
+            "path": "folio/server/schemas.py",
+            "action": "edit",
+            "note": "stream_options field"
+          },
+          {
+            "path": "tests/bench/test_loadgen.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "async def send_request(client: httpx.AsyncClient, url: str, payload: dict, request_id: str) -> RequestRecord: ...\nasync def run_concurrent(base_url: str, payloads: list[dict], concurrency: int, transport=None) -> list[RequestRecord]: ...",
+        "tasks": [
+          {
+            "id": "usage",
+            "text": "Server: support `stream_options.include_usage` in both streaming endpoints (final chunk with usage, empty choices).",
+            "minutes": 10
+          },
+          {
+            "id": "send",
+            "text": "Implement `send_request` with per-chunk timestamps, usage parsing and error capture.",
+            "minutes": 12
+          },
+          {
+            "id": "concurrent",
+            "text": "Implement `run_concurrent` with an `asyncio.Semaphore` limiting concurrency.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Test against the app in-process with `ASGITransport`: 10 concurrent requests; exact output_tokens; a failing request is recorded, not raised.",
+            "minutes": 9
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/loadgen.py",
+            "lang": "python",
+            "code": "\"\"\"Send streaming requests to an OpenAI-compatible server and time every chunk.\"\"\"\n\nfrom __future__ import annotations\n\nimport asyncio\nimport json\nimport time\n\nimport httpx\n\nfrom folio.bench.metrics import RequestRecord\n\n\ndef _has_text(chunk: dict) -> bool:\n    for c in chunk.get(\"choices\", []):\n        if c.get(\"text\") or (c.get(\"delta\") or {}).get(\"content\"):\n            return True\n    return False\n\n\nasync def send_request(client: httpx.AsyncClient, url: str, payload: dict, request_id: str) -> RequestRecord:\n    payload = {**payload, \"stream\": True, \"stream_options\": {\"include_usage\": True}}\n    rec = RequestRecord(request_id=request_id, send_time=time.perf_counter())\n    try:\n        async with client.stream(\"POST\", url, json=payload) as resp:\n            resp.raise_for_status()\n            async for line in resp.aiter_lines():\n                # TODO: parse \"data: \" lines; stop at [DONE]; record usage; timestamp text chunks\n                ...\n    except Exception as exc:                      # noqa: BLE001 - every failure is recorded\n        rec.ok, rec.error = False, f\"{type(exc).__name__}: {exc}\"\n    return rec\n\n\nasync def run_concurrent(base_url, payloads, concurrency, transport=None) -> list[RequestRecord]:\n    sem = asyncio.Semaphore(concurrency)\n    limits = httpx.Limits(max_connections=concurrency + 8)\n    async with httpx.AsyncClient(base_url=base_url, transport=transport, timeout=600, limits=limits) as client:\n        async def one(i, p):\n            async with sem:\n                return await send_request(client, \"/v1/completions\", p, f\"req-{i}\")\n        # TODO: return await asyncio.gather(*(one(i, p) for i, p in enumerate(payloads)))\n"
+          }
+        ],
+        "acceptance": [
+          "10 concurrent requests against the in-process app each produce a record with chunk times and the exact `output_tokens` from the usage chunk.",
+          "A request to a non-existent path (404) is recorded with ok=False, and the others still complete.",
+          "The OpenAI SDK still parses streams with include_usage. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_usage_chunk",
+            "cases": "Streaming completion with include_usage → second-to-last data line has `usage.completion_tokens` equal to the generated tokens; choices is []."
+          },
+          {
+            "name": "test_concurrent_records",
+            "cases": "10 payloads, concurrency 4, FakeEngine → 10 ok records; each has 5 chunk times and output_tokens 5."
+          },
+          {
+            "name": "test_failures_recorded",
+            "cases": "One payload sent to a bad URL → that record ok False with an error message; others ok."
+          }
+        ],
+        "hints": [
+          "`ASGITransport` needs the app's lifespan to run for the real engine: wrap the test in `async with app.router.lifespan_context(app):`.",
+          "Take the timestamp before JSON-parsing the line, so parsing time isn't counted as latency."
+        ]
+      },
+      "git": {
+        "branch": "c/w4d2-loadgen-client",
+        "commits": [
+          "feat(server): support stream_options.include_usage",
+          "feat(bench): add async streaming load-generator client",
+          "test(bench): time chunks and record failures"
+        ],
+        "pr_title": "feat(bench): async load-generator client (C-W4-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W4-D2 · feat(bench): async load-generator client",
+          "body": "Add folio/bench/loadgen.py and include_usage.\n\n- [ ] per-chunk timestamps\n- [ ] exact token counts\n- [ ] failures recorded\n\nMilestone: Week 4 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does the server send when a stream requests include_usage?",
+          "a": "An extra chunk before `data: [DONE]` with empty choices and a usage object (prompt_tokens, completion_tokens, total_tokens)."
+        },
+        {
+          "kind": "why",
+          "q": "Why must the load generator catch every exception per request?",
+          "a": "A benchmark sends hundreds of requests; under overload some will fail. Those failures are data (error rate) and mustn't abort the run or skew timings of the rest. Each failure is recorded with its error and counted."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the httpx client's max_connections is lower than the concurrency?",
+          "a": "Extra requests wait inside the client for a free connection before being sent, but their send_time was already recorded, so TTFT includes client-side queueing that has nothing to do with the server."
+        },
+        {
+          "kind": "apply",
+          "q": "Which SSE lines get a timestamp for a chat stream of 5 content pieces with include_usage?",
+          "a": "Only the 5 content chunks. The role chunk, the final empty-delta chunk, the usage chunk and [DONE] carry no text."
+        }
+      ],
+      "feynman": "In `notes/c/W4D2.md`, explain how the load generator measures TTFT, and three ways that measurement could be wrong.",
+      "interview": [
+        {
+          "q": "How do you build an accurate client-side benchmark for a streaming API?",
+          "a": "Use an async client so many requests run concurrently without threads; reuse one connection pool sized above the concurrency; record a high-resolution timestamp at send time and on arrival of each content chunk; get exact token counts from the server (usage in the final chunk) rather than counting chunks; and record failures per request instead of aborting."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W4-D1",
+            "note": "RequestRecord and metrics"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W4-D3",
+            "note": "Poisson arrivals drive this client"
+          }
+        ]
+      }
     },
     {
       "id": "C-W4-D3",
       "track": "C",
       "week": 4,
       "day": 3,
-      "title": "Poisson arrivals (exponential gaps, seeded)",
+      "title": "Poisson arrivals: realistic request timing",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Real users don't send requests all at once, or at perfectly regular intervals. A benchmark that does either misjudges latency. Today you generate arrival times the standard way, as a Poisson process (with optional burstiness, like vLLM's benchmark), and make the load generator follow them.",
+      "explainer": "**A Poisson process.** If requests arrive independently at an average rate of λ per second, the gaps between arrivals follow an **exponential distribution** with mean 1/λ. Draw gaps `g_i ~ Exponential(1/λ)` and arrival times are their running sum. At λ = 2 requests/s, gaps average 0.5 s, but individual gaps vary a lot: some under 0.1 s, some over 1.5 s. That randomness creates the short bursts and lulls real servers see.\n\n**Why not send everything at once, or every 0.5 s?** All at once measures a worst-case burst, not steady service. A fixed interval never produces bursts, so queues never form and latency looks better than it will be. Poisson is the standard middle ground and what vLLM's `benchmark_serving` uses by default.\n\n**Burstiness, the vLLM way.** vLLM generalizes the exponential to a **gamma distribution** with shape *k* (its `burstiness`) and scale θ = 1 / (λ·k). The mean gap stays 1/λ for any k. The variability changes: the coefficient of variation (std ÷ mean) of the gaps is **1/√k**.\n- k = 1: exponential, CV = 1 (Poisson);\n- k = 0.25: CV = 2, much burstier;\n- k → ∞: CV → 0, nearly regular.\n\nComparing CV values connects to Folio's data: the Azure conversation trace you preprocessed has CV ≈ 1.09 (close to Poisson), while the Azure code trace has CV ≈ 13, far burstier than any gamma with a reasonable k. That's why Track C also replays real traces (BurstGPT next week).\n\n**Seeds.** Use `numpy.random.default_rng(seed)`, a private generator, so the same seed gives the same arrival times on every run.\n\n**Following the schedule.** `run_with_arrivals(payloads, arrival_times)` starts each request's task at `start + arrival_times[i]` using `await asyncio.sleep(...)`, without waiting for earlier requests to finish. That's an **open-loop** benchmark: load doesn't slow down when the server does, exactly as with real users. (A closed-loop benchmark, where each client waits for its reply before sending the next request, hides overload.)",
+      "eighty_twenty": {
+        "focus": [
+          "Poisson process ⇒ exponential gaps with mean 1/λ; arrival times are the cumulative sum.",
+          "Gamma(shape k, scale 1/(λk)): same mean, CV = 1/√k (k = 1 is Poisson).",
+          "Open loop: start requests on schedule regardless of earlier ones finishing."
+        ],
+        "skip": [
+          "Formal queueing theory (M/M/1 etc.).",
+          "Ramp-up strategies in vLLM's code.",
+          "Trace replay (C-W5-D1)."
+        ]
+      },
+      "resource": {
+        "title": "vLLM: benchmarks/serve.py, get_request",
+        "author": "vLLM project (GitHub)",
+        "type": "code",
+        "url": "https://github.com/vllm-project/vllm/blob/728ed0bb3b4bd1d9325d05284e4b21db4231f58c/vllm/benchmarks/serve.py#L455-L560",
+        "locator": "At commit 728ed0b: `get_request` (lines 455–560): the docstring on request rate and burstiness, and the gamma-distributed delay computation.",
+        "minutes": 10,
+        "focus": [
+          "How `request_rate` and `burstiness` map to the gamma's shape and scale (theta = 1 / (rate × burstiness)).",
+          "That arrival delays are precomputed, then slept on: open loop.",
+          "The `inf` rate case (send everything at once)."
+        ],
+        "skip": [
+          "The ramp-up strategies.",
+          "Everything outside `get_request`."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched vllm/benchmarks/serve.py at 728ed0b; `async def get_request(` is at line 455 and the gamma sampling (theta = 1.0 / (current_request_rate * burstiness)) is within lines 455–560."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/arrivals.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/loadgen.py",
+            "action": "edit",
+            "note": "run_with_arrivals"
+          },
+          {
+            "path": "tests/bench/test_arrivals.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def arrival_times(n: int, rate: float, seed: int = 0, burstiness: float = 1.0) -> list[float]:\n    \"\"\"Cumulative arrival times (s from start) with gamma(burstiness, 1/(rate*burstiness)) gaps; rate=inf -> all 0.\"\"\"\n\nasync def run_with_arrivals(base_url: str, payloads: list[dict], times: list[float], transport=None) -> tuple[list[RequestRecord], float]:\n    \"\"\"Open loop: start request i at times[i]. Returns records and the run's duration.\"\"\"",
+        "tasks": [
+          {
+            "id": "arrivals",
+            "text": "Implement `arrival_times` with `numpy.random.default_rng(seed).gamma(...)`.",
+            "minutes": 8
+          },
+          {
+            "id": "stats",
+            "text": "Test the statistics: mean gap within 3% of 1/rate and CV within 0.05 of 1/√k (n = 20,000) for k = 1 and k = 0.25.",
+            "minutes": 10
+          },
+          {
+            "id": "open-loop",
+            "text": "Implement `run_with_arrivals` (start each task on schedule; gather at the end; measure duration).",
+            "minutes": 10
+          },
+          {
+            "id": "test-loop",
+            "text": "Test that request start times follow the schedule within ~20 ms against the in-process app.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/arrivals.py",
+            "lang": "python",
+            "code": "\"\"\"Request arrival schedules: Poisson (exponential gaps) or burstier gamma gaps, as in vLLM.\"\"\"\n\nfrom __future__ import annotations\n\nimport math\n\nimport numpy as np\n\n\ndef arrival_times(n: int, rate: float, seed: int = 0, burstiness: float = 1.0) -> list[float]:\n    if math.isinf(rate):\n        return [0.0] * n\n    assert rate > 0 and burstiness > 0\n    rng = np.random.default_rng(seed)\n    # TODO: gaps = rng.gamma(shape=burstiness, scale=1.0 / (rate * burstiness), size=n)\n    # TODO: return the cumulative sum as a list, starting with the first gap (or 0.0 for the first request)\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "Mean gap within 3% of 1/rate and CV within 0.05 of 1/√k for k = 1 and k = 0.25 (n = 20,000, seed 0).",
+          "Same seed → identical schedule; rate=inf → all zeros.",
+          "Requests start on schedule (open loop) within ~20 ms in the in-process test. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_mean_gap",
+            "cases": "rate 4, n 20,000 → mean gap 0.25 ± 3%."
+          },
+          {
+            "name": "test_cv_poisson_and_bursty",
+            "cases": "k 1 → CV 1.0 ± 0.05; k 0.25 → CV 2.0 ± 0.1."
+          },
+          {
+            "name": "test_reproducible",
+            "cases": "Two calls with seed 7 → identical lists; seed 8 differs."
+          },
+          {
+            "name": "test_open_loop_schedule",
+            "cases": "times [0, 0.1, 0.2, 0.3] → each request's send_time − run start within 0.02 s of its scheduled time, even though FakeEngine replies take 0.1 s."
+          }
+        ],
+        "hints": [
+          "CV = std / mean of the gaps (`np.diff` of the arrival times, or the gaps themselves).",
+          "Compute each task's sleep from a fixed start time (`start + t_i − now`), not from the previous request; otherwise errors accumulate."
+        ]
+      },
+      "git": {
+        "branch": "c/w4d3-poisson-arrivals",
+        "commits": [
+          "feat(bench): add Poisson and gamma arrival schedules",
+          "feat(bench): run requests open-loop on an arrival schedule",
+          "test(bench): check arrival statistics and open-loop timing"
+        ],
+        "pr_title": "feat(bench): Poisson arrivals and open-loop runs (C-W4-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W4-D3 · feat(bench): Poisson arrivals and open-loop runs",
+          "body": "Add folio/bench/arrivals.py and run_with_arrivals.\n\n- [ ] mean and CV checks\n- [ ] open-loop schedule\n\nMilestone: Week 4 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What distribution do inter-arrival gaps follow in a Poisson process with rate λ?",
+          "a": "Exponential with mean 1/λ."
+        },
+        {
+          "kind": "why",
+          "q": "Why must a serving benchmark be open-loop?",
+          "a": "Real users keep arriving whether or not the server is slow. In a closed loop, each client waits for its reply before sending again, so a slow server automatically receives less load and queues never build, hiding overload and tail latency."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if each request sleeps 'gap_i' after the previous request *finishes*?",
+          "a": "The actual arrival rate drops whenever the server slows down, so the benchmark measures a lower, self-adjusting load and the latency at the intended rate is never observed."
+        },
+        {
+          "kind": "apply",
+          "q": "Rate 2 req/s with burstiness 0.25. Mean gap and CV?",
+          "a": "Mean gap 0.5 s (rate unchanged); CV = 1/√0.25 = 2."
+        }
+      ],
+      "feynman": "In `notes/c/W4D3.md`, explain Poisson arrivals and burstiness to someone who has never studied probability, using a coffee-shop queue.",
+      "interview": [
+        {
+          "q": "How should request arrivals be generated for an LLM serving benchmark?",
+          "a": "Open-loop, at a target rate, with random inter-arrival gaps: exponential gaps (a Poisson process) by default, or gamma-distributed gaps to dial burstiness (CV = 1/√shape) at the same mean rate, with a fixed seed. Also replay real traces (e.g. BurstGPT, Azure) because production arrivals are often burstier than Poisson."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W4-D2",
+            "note": "load-generator client"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W5-D2",
+            "note": "request-rate sweeps"
+          }
+        ]
+      }
     },
     {
       "id": "C-W4-D4",
       "track": "C",
       "week": 4,
       "day": 4,
-      "title": "Percentiles p50/p99; results JSON schema",
+      "title": "Percentiles, summaries and the results file",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "A benchmark produces hundreds of per-request numbers; readers need a few that tell the truth, including the slow tail. Today you compute p50/p90/p99 summaries and define Folio's results file format, which every chart and experiment from now on reads.",
+      "explainer": "**[[percentile|Percentiles]].** The p-th percentile is the value below which p% of measurements fall. p50 (the median) is the typical request; p99 is the slowest 1%. Means hide the tail: 99 requests at 0.2 s and one at 20 s average 0.398 s, which describes nobody. Folio reports p50, p90 and p99 for TTFT, TPOT, ITL and E2E.\n\n**Which percentile definition.** With finite samples, the percentile usually falls between two data points, and libraries interpolate differently. `numpy.percentile(x, q)` defaults to **linear** interpolation (method `\"linear\"`). For the values 1, 2, …, 100: p50 = 50.5 and p99 = 99.01. Always use the same method and state it in the results file, so numbers are comparable across runs.\n\n**Sample size matters.** With 200 requests, only 2 lie above p99, so the p99 estimate is noisy. That's why Folio's protocol uses ≥ 200 requests and repeats each run (C-W6). ITL percentiles are computed over **all gaps from all requests** (thousands of samples), so they're more stable than per-request TPOT percentiles.\n\n**The results file (`folio.results/v1`).** One JSON file per run:\n\n```json\n{\n  \"schema\": \"folio.results/v1\",\n  \"name\": \"kv-cache-rate1\",\n  \"created\": \"2026-12-03T14:05:00Z\",\n  \"config\": {\"server\": \"...\", \"runner\": \"cached\", \"scheduler\": \"continuous\", \"rate\": 1.0, \"n\": 50, \"seed\": 0},\n  \"environment\": { ... folio.bench.env.environment() ... },\n  \"workload\": { ... length_stats of the sampled requests ... },\n  \"summary\": {\"completed\": 50, \"failed\": 0, \"duration_s\": 61.2,\n              \"output_tokens_per_s\": 98.4, \"requests_per_s\": 0.82,\n              \"ttft_s\": {\"mean\": …, \"p50\": …, \"p90\": …, \"p99\": …},\n              \"tpot_s\": {…}, \"itl_s\": {…}, \"e2e_s\": {…},\n              \"percentile_method\": \"linear\"},\n  \"requests\": [ … one compact record per request … ]\n}\n```\n\nSummaries go in `results/<name>.json` (committed); if the per-request list is large, write the full file to `results/raw/` (gitignored) and keep only the summary in the committed file. Every chart reads this format, so its schema is fixed today and versioned in the `schema` field.",
+      "eighty_twenty": {
+        "focus": [
+          "Report p50/p90/p99, not just means; the tail is what users remember.",
+          "numpy's default linear interpolation: p50(1..100) = 50.5, p99 = 99.01; record the method.",
+          "One versioned JSON per run: config + environment + workload + summary (+ raw records)."
+        ],
+        "skip": [
+          "Confidence intervals across repeats (C-W6-D3).",
+          "HDR histograms and streaming quantile estimators.",
+          "Plotting (Week 5)."
+        ]
+      },
+      "resource": {
+        "title": "numpy.percentile",
+        "author": "NumPy documentation",
+        "type": "docs",
+        "url": "https://numpy.org/doc/stable/reference/generated/numpy.percentile.html",
+        "locator": "The parameters (especially `q` and `method`) and the \"Notes\" section describing the interpolation methods.",
+        "minutes": 8,
+        "focus": [
+          "The `method` parameter and its default ('linear').",
+          "How the Notes define the position between sorted samples.",
+          "The difference between percentile (q in 0–100) and quantile (q in 0–1)."
+        ],
+        "skip": [
+          "The weighted-percentile options.",
+          "The list of rarely used methods beyond comparing two or three."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page (~1,200 words); it documents the q and method parameters and the Notes on interpolation methods."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/results.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/metrics.py",
+            "action": "edit",
+            "note": "summarize()"
+          },
+          {
+            "path": "tests/bench/test_results.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def pct(values: list[float]) -> dict[str, float | None]:   # mean, p50, p90, p99 (linear)\ndef summarize(records: list[RequestRecord], duration_s: float) -> dict: ...\ndef write_results(name: str, config: dict, records: list[RequestRecord], duration_s: float, workload: dict | None = None, out_dir: str = \"results\") -> Path: ...\ndef read_results(path: str | Path) -> dict: ...",
+        "tasks": [
+          {
+            "id": "pct",
+            "text": "Implement `pct` (handles empty lists) and `summarize` (TTFT, TPOT, E2E per request; ITL over all gaps).",
+            "minutes": 10
+          },
+          {
+            "id": "write",
+            "text": "Implement `write_results` / `read_results` with the `folio.results/v1` structure (summary file + raw file).",
+            "minutes": 12
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below.",
+            "minutes": 13
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/results.py",
+            "lang": "python",
+            "code": "\"\"\"Folio's results file format (folio.results/v1).\"\"\"\n\nfrom __future__ import annotations\n\nimport json\nfrom dataclasses import asdict\nfrom datetime import datetime, timezone\nfrom pathlib import Path\n\nfrom folio.bench.env import environment\nfrom folio.bench.metrics import RequestRecord, summarize\n\nSCHEMA = \"folio.results/v1\"\n\n\ndef write_results(name, config, records: list[RequestRecord], duration_s, workload=None, out_dir=\"results\") -> Path:\n    doc = {\n        \"schema\": SCHEMA,\n        \"name\": name,\n        \"created\": datetime.now(timezone.utc).isoformat(timespec=\"seconds\"),\n        \"config\": config,\n        \"environment\": environment(),\n        \"workload\": workload or {},\n        \"summary\": summarize(records, duration_s),\n    }\n    # TODO: write the summary-only doc to out_dir/<name>.json\n    # TODO: write doc + {\"requests\": [asdict(r) for r in records]} to out_dir/raw/<name>.json\n    raise NotImplementedError\n\n\ndef read_results(path) -> dict:\n    doc = json.loads(Path(path).read_text())\n    # TODO: raise ValueError if doc.get(\"schema\") != SCHEMA\n    return doc\n"
+          }
+        ],
+        "acceptance": [
+          "`pct(list(range(1, 101)))` gives p50 50.5 and p99 99.01.",
+          "A results file round-trips through write/read with schema checking; the raw file holds every request.",
+          "Empty or all-failed runs summarize without crashing (None values). CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_pct_linear",
+            "cases": "1..100 → mean 50.5, p50 50.5, p90 90.1, p99 99.01."
+          },
+          {
+            "name": "test_summarize_itl_over_all_gaps",
+            "cases": "Two requests with chunk gaps [0.1, 0.1] and [0.3] → ITL p50 0.1 over 3 gaps."
+          },
+          {
+            "name": "test_roundtrip",
+            "cases": "write_results to tmp_path then read_results → same summary; schema 'folio.results/v1'; raw file has len(records) requests."
+          },
+          {
+            "name": "test_wrong_schema",
+            "cases": "A file with schema 'other' → ValueError."
+          },
+          {
+            "name": "test_all_failed",
+            "cases": "Every record ok False → summary completed 0, percentiles None."
+          }
+        ],
+        "hints": [
+          "pytest's built-in `tmp_path` fixture gives each test a fresh temporary directory: pass it as `out_dir`."
+        ]
+      },
+      "git": {
+        "branch": "c/w4d4-results-format",
+        "commits": [
+          "feat(bench): add percentile summaries",
+          "feat(bench): define the folio.results/v1 file format",
+          "test(bench): cover percentiles and results round-trip"
+        ],
+        "pr_title": "feat(bench): summaries and results files (C-W4-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W4-D4 · feat(bench): summaries and results files",
+          "body": "Add folio/bench/results.py and summarize().\n\n- [ ] linear percentiles\n- [ ] results v1 round-trip\n- [ ] failed runs handled\n\nMilestone: Week 4 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "numpy's default percentile method, and p99 of the values 1..100?",
+          "a": "Linear interpolation; p99 = 99.01."
+        },
+        {
+          "kind": "why",
+          "q": "Why compute ITL percentiles over all gaps from all requests rather than per request?",
+          "a": "Users feel individual stalls. Pooling every gap captures the distribution of stalls across the whole run with thousands of samples, so the p99 ITL is stable and reflects the worst pauses anyone saw. Per-request averages (TPOT) smooth stalls away."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if two runs use different percentile methods?",
+          "a": "Their p90/p99 values aren't comparable: differences may come from interpolation rather than the system. Recording the method in every results file prevents silent mismatches."
+        },
+        {
+          "kind": "apply",
+          "q": "99 requests at 0.2 s and one at 20 s. Mean and p50 latency?",
+          "a": "Mean = (99 × 0.2 + 20) / 100 = 0.398 s; p50 = 0.2 s. The mean describes no actual request."
+        }
+      ],
+      "feynman": "In `notes/c/W4D4.md`, explain why Folio reports p99, and why 200 requests is a minimum for it.",
+      "interview": [
+        {
+          "q": "Why do latency SLOs use percentiles like p99 instead of averages?",
+          "a": "Averages hide the tail: a few very slow requests barely move the mean but ruin those users' experience, and users making many requests will hit the tail often (with 50 requests, ~40% chance of exceeding p99 at least once). Percentiles describe what fraction of requests meet a target; estimating p99 well needs enough samples and repeated runs."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W4-D1",
+            "note": "metrics"
+          },
+          {
+            "id": "C-W1-D5",
+            "note": "environment()"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W4-D5",
+            "note": "baseline runs write results files"
+          },
+          {
+            "id": "C-W5-D4",
+            "note": "charts read results files"
+          }
+        ]
+      }
     },
     {
       "id": "C-W4-D5",
       "track": "C",
       "week": 4,
       "day": 5,
-      "title": "Naive vs KV-cache baseline numbers",
+      "title": "First baseline numbers: no cache vs KV cache through the API",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Everything from this week comes together: real ShareGPT prompts, Poisson arrivals, the async client, metrics and results files, aimed at Folio's own server with Track A's runners. You measure the first two points of Folio's progression chart: naive (no cache) and KV cache.",
+      "explainer": "**The experiment.** Same workload, same arrival schedule, same hardware; only the runner changes:\n- **naive**: server started with `--runner nocache` (A-W3-D5's NoCacheRunner);\n- **kv-cache**: server started with `--runner cached` (A-W4-D4's CachedRunner).\n\nBoth use B's engine (continuous scheduler, though each runner still runs one sequence per forward pass this week) and C's bridge.\n\n**A benchmark CLI.** `python -m folio.bench.run --base-url http://localhost:8000 --name kv-cache-rate0.5 --n 30 --rate 0.5 --seed 0 --max-tokens-cap 64` does:\n1. load and sample ShareGPT requests (C-W3-D4) with the seed;\n2. cap `max_tokens` (`--max-tokens-cap`) so a CPU run finishes in minutes; record the cap in the config;\n3. generate Poisson arrival times (C-W4-D3);\n4. run open-loop (C-W4-D2/D3), then write a results file (C-W4-D4).\n\n**Keep the comparison fair.** Same n, seed, rate and cap for both runs; warm the server up with a few requests first (not recorded); nothing else heavy running on the machine; record the runner in `config`. These rules become the written benchmark protocol in Week 6.\n\n**What to expect.** Without a cache, every token recomputes the whole sequence, so TPOT grows with length and the server falls behind at rates it could otherwise sustain: queues build and TTFT climbs. With the cache, TPOT stays flat and the same rate is served comfortably. On a laptop CPU, choose a rate low enough that the cached server keeps up (e.g. 0.2–0.5 req/s), then use the *same* rate for naive. The Anyscale post's benchmark sections show how such comparisons are set up and reported.\n\n**Output.** Two files, `results/naive-rate0.5.json` and `results/kv-cache-rate0.5.json`, and a short table in `results/README.md` (TTFT p50/p99, TPOT p50, output tokens/s). These are the first two points of the progression chart in Week 5.\n\n**If ShareGPT isn't downloaded yet,** use `--synthetic` (fixed 128-token prompts, max_tokens 64) and say so in the results; the comparison is still valid.",
+      "eighty_twenty": {
+        "focus": [
+          "Change exactly one thing (the runner); keep workload, seed, rate, cap and hardware fixed.",
+          "bench.run = sample → cap → Poisson schedule → open-loop run → results file.",
+          "Pick a rate the cached server can sustain on your hardware; use the same rate for naive."
+        ],
+        "skip": [
+          "Rate sweeps (C-W5-D2).",
+          "Charts (C-W5-D4).",
+          "Repeats and variance (C-W6)."
+        ]
+      },
+      "resource": {
+        "title": "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency",
+        "author": "Cade Daniel et al. (Anyscale blog)",
+        "type": "article",
+        "url": "https://www.anyscale.com/blog/continuous-batching-llm-inference",
+        "locator": "Sections \"Benchmarking setup\", \"Experiments\" (with \"Hardware/model\" and \"Frameworks\") and \"Benchmarking results: Latency\".",
+        "minutes": 10,
+        "focus": [
+          "How the workload is defined (lengths, arrival pattern) and held fixed across systems.",
+          "Which metrics they report and how latency is plotted against load.",
+          "How they keep hardware and model identical across frameworks."
+        ],
+        "skip": [
+          "The throughput results (similar story; skim if curious).",
+          "The Ray-specific sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post and listed its headings (Benchmarking setup, Experiments, Hardware/model, Frameworks, Benchmarking results: Throughput, Benchmarking results: Latency, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/run.py",
+            "action": "create",
+            "note": "python -m folio.bench.run"
+          },
+          {
+            "path": "folio/server/__main__.py",
+            "action": "edit",
+            "note": "--runner nocache|cached"
+          },
+          {
+            "path": "results/README.md",
+            "action": "create"
+          },
+          {
+            "path": "tests/bench/test_run.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def main(argv: list[str] | None = None) -> Path:\n    \"\"\"--base-url --name --n --rate --seed --burstiness --max-tokens-cap --synthetic --warmup. Returns the results path.\"\"\"",
+        "tasks": [
+          {
+            "id": "cli",
+            "text": "Write `folio/bench/run.py`: sample, cap, schedule, warm up, run, write results.",
+            "minutes": 12
+          },
+          {
+            "id": "runner-flag",
+            "text": "Add `--runner nocache|cached` to `python -m folio.server` (needs A-W4-D4's CachedRunner).",
+            "minutes": 5
+          },
+          {
+            "id": "test",
+            "text": "Test the CLI end to end against the in-process fake app with `--synthetic --n 5 --rate inf`.",
+            "minutes": 6
+          },
+          {
+            "id": "runs",
+            "text": "Run both baselines on your laptop at the same rate (cached first to choose a sustainable rate).",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit both results files and the README table; push; open the PR.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/run.py",
+            "lang": "python",
+            "code": "\"\"\"Run one benchmark against an OpenAI-compatible server and write a results file.\n\n    python -m folio.bench.run --base-url http://localhost:8000 --name kv-cache-rate0.5 --n 30 --rate 0.5\n\"\"\"\n\nfrom __future__ import annotations\n\nimport argparse\nimport asyncio\n\nfrom folio.bench.arrivals import arrival_times\nfrom folio.bench.datasets import length_stats, load_sharegpt, sample\nfrom folio.bench.loadgen import run_with_arrivals\nfrom folio.bench.results import write_results\n\n\ndef build_payloads(args) -> tuple[list[dict], dict]:\n    if args.synthetic:\n        prompt = \"word \" * 128\n        reqs = [{\"model\": \"folio\", \"prompt\": prompt, \"max_tokens\": args.max_tokens_cap} for _ in range(args.n)]\n        return reqs, {\"synthetic\": True, \"prompt_tokens\": 128, \"max_tokens\": args.max_tokens_cap}\n    picked = sample(load_sharegpt(), args.n, seed=args.seed)\n    # TODO: payloads with max_tokens = min(r.max_tokens, args.max_tokens_cap); workload = length_stats(picked)\n    raise NotImplementedError\n\n\ndef main(argv=None):\n    ap = argparse.ArgumentParser()\n    # TODO: --base-url, --name, --n (30), --rate (0.5; \"inf\" allowed), --seed (0), --burstiness (1.0),\n    #       --max-tokens-cap (64), --synthetic, --warmup (3)\n    args = ap.parse_args(argv)\n    payloads, workload = build_payloads(args)\n    times = arrival_times(len(payloads), args.rate, seed=args.seed, burstiness=args.burstiness)\n    # TODO: warm up with args.warmup requests (not recorded), then:\n    records, duration = asyncio.run(run_with_arrivals(args.base_url, payloads, times))\n    config = {k: v for k, v in vars(args).items()}\n    return write_results(args.name, config, records, duration, workload)\n\n\nif __name__ == \"__main__\":\n    main()\n"
+          }
+        ],
+        "acceptance": [
+          "`results/naive-rate<r>.json` and `results/kv-cache-rate<r>.json` exist with identical config except the runner, and 0 failed requests.",
+          "`results/README.md` has a table comparing TTFT p50/p99, TPOT p50 and output tokens/s, with two sentences of interpretation.",
+          "**Week 4 milestone (C): naive and KV-cache baseline numbers.** CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_run_cli_synthetic",
+            "cases": "Against the in-process FakeEngine app with `--synthetic --n 5 --rate inf`: returns a results path; summary completed 5, failed 0."
+          },
+          {
+            "name": "manual check",
+            "cases": "kv-cache TPOT p50 is clearly lower than naive's at the same rate; naive's TTFT p99 is higher (queues build)."
+          }
+        ],
+        "hints": [
+          "`asyncio.run` can't be called inside an already running loop (e.g. in an async test). Split `main` into an async `run(args)` and a sync wrapper so tests can await `run`.",
+          "Start the server in one terminal, run the benchmark in another. Note the server command (runner, scheduler) in the results config by passing it as an argument."
+        ]
+      },
+      "git": {
+        "branch": "c/w4d5-baseline-numbers",
+        "commits": [
+          "feat(bench): add benchmark CLI writing results files",
+          "feat(server): select the runner from the command line",
+          "bench: record naive and KV-cache baselines"
+        ],
+        "pr_title": "bench: naive vs KV-cache baseline (C-W4-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W4-D5 · bench: naive vs KV-cache baseline",
+          "body": "Add folio/bench/run.py and the first two baselines.\n\n- [ ] identical configs except runner\n- [ ] README table\n\nMilestone: Week 4 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What is the only thing that differs between the naive and kv-cache runs?",
+          "a": "The server's runner (nocache vs cached). Workload, seed, rate, max-tokens cap, scheduler and hardware are identical."
+        },
+        {
+          "kind": "why",
+          "q": "Why choose the request rate based on the cached server and then reuse it for naive?",
+          "a": "At a rate the faster system sustains, the slower one either keeps up (showing TPOT differences) or falls behind (showing queueing in TTFT). Using different rates per system would make the comparison meaningless."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the first few requests of each run include model warm-up?",
+          "a": "Their TTFT includes one-time costs (lazy initialization, memory allocation, kernel selection), inflating p99 and distorting comparisons. Warm-up requests should run first and not be recorded."
+        },
+        {
+          "kind": "apply",
+          "q": "Naive TPOT p50 is 180 ms, kv-cache 32 ms. Speedup in per-token speed?",
+          "a": "180 / 32 ≈ 5.6× faster token generation with the cache."
+        }
+      ],
+      "feynman": "In `notes/c/W4D5.md`, explain your two baseline numbers to a teammate who missed the week: what was measured, how, and what the difference means.",
+      "interview": [
+        {
+          "q": "How do you set up a fair before/after performance comparison for a serving optimization?",
+          "a": "Fix everything except the change: same hardware, model, workload sample and seed, arrival process and rate, output caps, warm-up procedure and software versions; record them all in the results file. Choose a load the improved system can sustain and run both at it; report percentiles of TTFT and TPOT and throughput, with repeats to show variance."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W4-D4",
+            "note": "CachedRunner"
+          },
+          {
+            "id": "C-W4-D4",
+            "note": "results files"
+          },
+          {
+            "id": "C-W3-D4",
+            "note": "ShareGPT loader"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W5-D4",
+            "note": "first two points of the progression chart"
+          }
+        ]
+      }
     },
     {
       "id": "C-W4-D6",
       "track": "C",
       "week": 4,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: token-identical with cache, continuous batching, baseline numbers, release v0.4",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 4 produces Folio's first measured result and its first real scheduling win: the cache makes generation fast and token-identical to HF, continuous batching beats static on the same workload, and the benchmark pipeline turns runs into results files. Today you publish it as the v0.4 release, with numbers.",
+      "resource": {
+        "title": "Managing releases in a repository",
+        "author": "GitHub Docs",
+        "type": "docs",
+        "url": "https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository",
+        "locator": "Sections \"About release management\" and \"Creating a release\". Skip \"Editing a release\" and \"Deleting a release\".",
+        "minutes": 8,
+        "focus": [
+          "How a release relates to a git tag.",
+          "Writing release notes (and the auto-generate option).",
+          "Attaching files (e.g. results JSON) to a release."
+        ],
+        "skip": [
+          "Editing and deleting releases.",
+          "GitHub CLI alternatives (optional)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; sections About release management, Creating a release, Editing a release, Deleting a release."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge your approved Week 4 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Write the v0.4 release note with the naive vs KV-cache table and attach both results files; tag `v0.4`.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review B's simulator (B-W4-D1): recompute one continuous step by hand.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the sampler (top-p worked example); cached decoding and the position-based mask; the token-identical test; your cache speedup and MBU numbers.",
+          "**B (6 min):** Orca in two minutes; the simulator vs the real scheduler; workload_8 table; a live timeline of requests joining and leaving.",
+          "**C (6 min):** the metrics definitions; Poisson vs bursty arrivals; the results file; the naive vs KV-cache table."
+        ],
+        "cross_review": "A reviews C's benchmark CLI, B reviews A's CachedRunner, C reviews B's simulator.",
+        "milestone": "**Week 4 milestone:** A's greedy output with the KV cache is token-identical to HF and the cache speedup is measured; B's continuous batching serves requests that join and leave mid-batch on the fake model; C has naive and KV-cache baseline numbers. C publishes the **v0.4** GitHub release with the comparison table and results files attached."
+      },
+      "git": {
+        "branch": "c/w4d6-week4-wrap",
+        "commits": [
+          "docs(notes): add C-W4-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 4 summary (C-W4-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W4-D6 · docs(notes): Week 4 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 4 · Labels: integration"
+        },
+        "tag": "v0.4"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three numbers would you quote from Week 4?",
+          "a": "The KV-cache speedup (TPOT naive vs cached), continuous vs static on workload_8 (204 vs 260 steps; mean completion 74.0 vs 154.4), and the baseline TTFT/TPOT percentiles from the results files."
+        },
+        {
+          "kind": "why",
+          "q": "Why attach results files to a release instead of only pasting numbers in the notes?",
+          "a": "The files carry the full configuration and environment, so anyone can check how numbers were produced, recompute summaries or plot them later. Pasted numbers lose that context."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "The real server still runs one sequence per forward pass even with the continuous scheduler. What does that limit, and which week fixes it?",
+          "a": "Decode steps don't share weight reads across sequences, so throughput barely improves with more concurrent users. Week 5's packed runner (A) runs all scheduled sequences in one forward pass."
+        },
+        {
+          "kind": "apply",
+          "q": "Where in the code does a finished request's KV cache get freed?",
+          "a": "The engine calls runner.free(seq) on finish or abort (B-W4-D3); CachedRunner.free drops the request's ContiguousKVCache and sampler state (A-W4-D4)."
+        }
+      ],
+      "feynman": "In `notes/c/W4D6.md`, summarize Week 4 and explain the v0.4 numbers in your own words.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W4-D5",
+            "note": "cache speedup"
+          },
+          {
+            "id": "B-W4-D5",
+            "note": "timing and aborts"
+          },
+          {
+            "id": "C-W4-D5",
+            "note": "baseline numbers"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W5-D1",
+            "note": "Week 5 starts from v0.4"
+          }
+        ]
+      }
     },
     {
       "id": "C-W5-D1",
