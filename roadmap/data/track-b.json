@@ -2788,8 +2788,8 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Streaming means sending text after every token, but a single token doesn't always decode to valid text. Qwen splits \" 🚀\" into three tokens, and each one alone decodes to \"�\". Today you build the detokenizer that streams exactly the right text: nothing broken, nothing missing.",
-      "explainer": "**The problem, with real ids.** Qwen2.5's tokenizer is byte-level BPE: tokens are sequences of *bytes*, not characters. An emoji is 4 bytes in UTF-8, and BPE may split them across tokens. For `\"Folio 🚀 serves 多用户\"`:\n\n| ids | decoded one at a time |\n|---|---|\n| 37, 72167 | `F`, `olio` |\n| 11162, 248, 222 | ` �`, `�`, `�` (the space + 🚀's 4 bytes, split over 3 tokens) |\n| 17045 | ` serves` |\n| 40666, 248 | ` �`, `�` (the space + 多 split over 2 tokens) |\n| 20002 | `用户` |\n\nDecoding token by token and concatenating would stream `F olio ���  serves ��用户`: garbage. (`�`, U+FFFD, is what the decoder emits for incomplete byte sequences.)\n\n**The fix: decode windows, emit the new suffix.** Keep two offsets into the output ids:\n- `prefix_offset`: start of a small window of already-emitted tokens (for context);\n- `read_offset`: end of what's been emitted.\n\nAfter appending a token:\n\n```\nprefix_text = decode(ids[prefix_offset:read_offset])\nnew_text    = decode(ids[prefix_offset:])\nif new_text ends with \"\\ufffd\":       # bytes still incomplete: wait for more tokens\n    return \"\"\ndelta = new_text[len(prefix_text):]\nprefix_offset, read_offset = read_offset, len(ids)\nreturn delta\n```\n\nFor the 🚀 tokens: after 11162 and 248 the window still ends in `�`, so nothing is emitted. After 222 the bytes complete and the delta is ` 🚀`. Decoding a small window instead of the whole output each time keeps the cost constant per token. vLLM's detokenizer uses this prefix/read-offset scheme.\n\n**Invariant:** joining every delta must equal `decode(all output ids)`, and no delta may contain `\\ufffd` unless the model really produced invalid bytes at the end.\n\n**Where it plugs in.** `LLMEngine` gets an `IncrementalDetokenizer` per sequence. `RequestOutput.delta_text` is what it returns, and Track B's stop-string checker (W2-D4) consumes those deltas.",
+      "why": "Streaming means sending text after every token, but a single token doesn't always decode to valid text. Qwen splits \" 🚀\" into three tokens, and each one alone decodes to \"&#xFFFD;\". Today you build the detokenizer that streams exactly the right text: nothing broken, nothing missing.",
+      "explainer": "**The problem, with real ids.** Qwen2.5's tokenizer is byte-level BPE: tokens are sequences of *bytes*, not characters. An emoji is 4 bytes in UTF-8, and BPE may split them across tokens. For `\"Folio 🚀 serves 多用户\"`:\n\n| ids | decoded one at a time |\n|---|---|\n| 37, 72167 | `F`, `olio` |\n| 11162, 248, 222 | &#xFFFD; &#xFFFD; &#xFFFD; (each shows the replacement character; the space + 🚀's 4 bytes, split over 3 tokens) |\n| 17045 | ` serves` |\n| 40666, 248 | &#xFFFD; &#xFFFD; (the space + 多 split over 2 tokens) |\n| 20002 | `用户` |\n\nDecoding token by token and concatenating would stream \"F olio &#xFFFD;&#xFFFD;&#xFFFD;  serves &#xFFFD;&#xFFFD;用户\": garbage. (&#xFFFD;, U+FFFD, is what the decoder emits for incomplete byte sequences.)\n\n**The fix: decode windows, emit the new suffix.** Keep two offsets into the output ids:\n- `prefix_offset`: start of a small window of already-emitted tokens (for context);\n- `read_offset`: end of what's been emitted.\n\nAfter appending a token:\n\n```\nprefix_text = decode(ids[prefix_offset:read_offset])\nnew_text    = decode(ids[prefix_offset:])\nif new_text ends with \"\\ufffd\":       # bytes still incomplete: wait for more tokens\n    return \"\"\ndelta = new_text[len(prefix_text):]\nprefix_offset, read_offset = read_offset, len(ids)\nreturn delta\n```\n\nFor the 🚀 tokens: after 11162 and 248 the window still ends in U+FFFD (&#xFFFD;), so nothing is emitted. After 222 the bytes complete and the delta is ` 🚀`. Decoding a small window instead of the whole output each time keeps the cost constant per token. vLLM's detokenizer uses this prefix/read-offset scheme.\n\n**Invariant:** joining every delta must equal `decode(all output ids)`, and no delta may contain `\\ufffd` unless the model really produced invalid bytes at the end.\n\n**Where it plugs in.** `LLMEngine` gets an `IncrementalDetokenizer` per sequence. `RequestOutput.delta_text` is what it returns, and Track B's stop-string checker (W2-D4) consumes those deltas.",
       "eighty_twenty": {
         "focus": [
           "Byte-level tokens can split one character across several tokens.",
@@ -2811,7 +2811,7 @@
         "minutes": 6,
         "focus": [
           "Why decoding arbitrary token sequences can produce invalid UTF-8.",
-          "`errors=\"replace\"` and where the replacement character � comes from.",
+          "`errors=\"replace\"` and where the replacement character &#xFFFD; comes from.",
           "That tokens are byte strings, not characters."
         ],
         "skip": [
@@ -2874,7 +2874,7 @@
           }
         ],
         "acceptance": [
-          "Feeding the ids of `Folio 🚀 serves 多用户` one by one emits deltas whose join equals the original text, and no delta contains �.",
+          "Feeding the ids of `Folio 🚀 serves 多用户` one by one emits deltas whose join equals the original text, and no delta contains &#xFFFD;.",
           "The three 🚀 tokens emit `\"\"`, `\"\"`, `\" 🚀\"`.",
           "Engine outputs carry clean deltas when a tokenizer is given. CI green."
         ],
@@ -2922,7 +2922,7 @@
         {
           "kind": "recall",
           "q": "How many Qwen2.5 tokens does \" 🚀\" take in the explainer's sentence, and what do they decode to individually?",
-          "a": "Three (11162, 248, 222); each decodes to the replacement character \"�\" on its own."
+          "a": "Three (11162, 248, 222); each decodes to the replacement character \"&#xFFFD;\" on its own."
         },
         {
           "kind": "why",
