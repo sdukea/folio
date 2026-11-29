@@ -2278,60 +2278,1092 @@
       "track": "C",
       "week": 3,
       "day": 1,
-      "title": "asyncio: event loop, tasks, queues",
+      "title": "asyncio essentials: the event loop, tasks and queues",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "The server must hold many open streams while the engine works in the background, handing each request its own tokens as they appear. That's an asyncio problem. Today you learn the three pieces you need (event loop, tasks, queues) and build `RequestStream`, the per-request channel the bridge uses tomorrow.",
+      "explainer": "**The event loop.** asyncio runs many coroutines on one thread by switching between them whenever one *awaits* something: a network read, a sleep, a queue. Nothing runs in parallel; it just never sits idle waiting. That fits Folio's server: hundreds of HTTP streams mostly waiting for the next token.\n\n**Coroutines and tasks.** An `async def` function returns a coroutine when called; it only runs when awaited or wrapped in a **task**: `asyncio.create_task(coro)` schedules it to run concurrently. The engine loop tomorrow is one long-running task; each HTTP request handler is another.\n\n**Queues: the hand-off.** `asyncio.Queue` is a FIFO for passing items between coroutines:\n- `await q.put(item)` (or `q.put_nowait(item)`) adds an item;\n- `await q.get()` waits until an item is available, without blocking the loop.\n\nSo the engine task can drop each `RequestOutput` into the right request's queue, and that request's handler awaits `q.get()` and streams it. Each request gets its own queue; that's the core of the bridge.\n\n**RequestStream.** A small wrapper with a clear protocol:\n\n```python\nstream = RequestStream(request_id)\nstream.put(output)          # engine side, non-blocking\nstream.finish()             # engine side: no more outputs\nasync for out in stream:    # server side: ends after finish()\n    ...\n```\n\nInternally it's a queue plus a sentinel marking the end, and an `__aiter__`/`__anext__` that raises `StopAsyncIteration` when the sentinel arrives. It also records errors: if the engine fails, `stream.fail(exc)` makes the consumer raise instead of hanging forever.\n\n**The golden rule.** Never call blocking code (a long computation, `time.sleep`, a synchronous model forward) directly in a coroutine: it freezes every other request. Tomorrow you'll run the engine's `step()` in a worker thread for exactly this reason.",
+      "eighty_twenty": {
+        "focus": [
+          "One thread, many coroutines: switches happen at `await`.",
+          "create_task runs coroutines concurrently; Queue hands items between them.",
+          "RequestStream = one queue per request + an end sentinel + error propagation."
+        ],
+        "skip": [
+          "PriorityQueue and LifoQueue.",
+          "Thread-safe queues (queue.Queue).",
+          "asyncio streams and protocols (low-level networking)."
+        ]
+      },
+      "resource": {
+        "title": "asyncio Queues",
+        "author": "Python documentation",
+        "type": "docs",
+        "url": "https://docs.python.org/3/library/asyncio-queue.html",
+        "locator": "Sections \"Queue\" and \"Examples\". Skip \"Priority Queue\", \"LIFO Queue\" and \"Exceptions\".",
+        "minutes": 8,
+        "focus": [
+          "`put`, `get`, `put_nowait`, `get_nowait` and which ones block.",
+          "`task_done` and `join` (and why Folio's streams don't need them).",
+          "The worker example: several tasks consuming one queue."
+        ],
+        "skip": [
+          "Priority and LIFO queues.",
+          "QueueShutDown (newer Python versions)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Queue, Priority Queue, LIFO Queue, Exceptions, Examples)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/streams.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/server/test_streams.py",
+            "action": "create"
+          },
+          {
+            "path": "pyproject.toml",
+            "action": "edit",
+            "note": "asyncio_mode = \"auto\" for pytest-asyncio"
+          }
+        ],
+        "signatures": "class RequestStream:\n    def __init__(self, request_id: str) -> None: ...\n    def put(self, output: RequestOutput) -> None: ...\n    def finish(self) -> None: ...\n    def fail(self, exc: BaseException) -> None: ...\n    def __aiter__(self) -> \"RequestStream\": ...\n    async def __anext__(self) -> RequestOutput: ...",
+        "tasks": [
+          {
+            "id": "stream",
+            "text": "Implement `RequestStream` (starter).",
+            "minutes": 12
+          },
+          {
+            "id": "config",
+            "text": "Set `asyncio_mode = \"auto\"` under `[tool.pytest.ini_options]` so `async def` tests just work.",
+            "minutes": 3
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below, including a producer task and a consumer running concurrently.",
+            "minutes": 15
+          },
+          {
+            "id": "playground",
+            "text": "In your notes, explain what happens if the producer used `time.sleep(0.01)` instead of `await asyncio.sleep(0.01)` (try it).",
+            "minutes": 4
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/streams.py",
+            "lang": "python",
+            "code": "\"\"\"Per-request async channel between the engine loop and an HTTP handler.\"\"\"\n\nfrom __future__ import annotations\n\nimport asyncio\n\nfrom folio.interfaces import RequestOutput\n\n_END = object()\n\n\nclass RequestStream:\n    def __init__(self, request_id: str) -> None:\n        self.request_id = request_id\n        self._q: asyncio.Queue = asyncio.Queue()\n        self.finished = False\n\n    def put(self, output: RequestOutput) -> None:\n        self._q.put_nowait(output)\n\n    def finish(self) -> None:\n        # TODO: mark finished and enqueue the _END sentinel (only once)\n        ...\n\n    def fail(self, exc: BaseException) -> None:\n        # TODO: enqueue the exception; the consumer should raise it\n        ...\n\n    def __aiter__(self) -> \"RequestStream\":\n        return self\n\n    async def __anext__(self) -> RequestOutput:\n        item = await self._q.get()\n        # TODO: _END -> raise StopAsyncIteration; BaseException -> raise item; else return item\n        raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "A consumer iterating the stream receives all outputs in order and stops after `finish()`.",
+          "`fail(exc)` makes the consumer raise exc.",
+          "A concurrent producer (task) and consumer work together without deadlock. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_in_order_then_stop",
+            "cases": "put 3 outputs, finish → `[o async for o in stream]` has those 3 in order."
+          },
+          {
+            "name": "test_fail_propagates",
+            "cases": "put 1, fail(RuntimeError(\"boom\")) → consumer gets 1 output then raises RuntimeError."
+          },
+          {
+            "name": "test_concurrent_producer",
+            "cases": "A task puts 5 outputs with `await asyncio.sleep(0.01)` between them, then finishes; the consumer collects 5 in ≥ 0.05 s."
+          },
+          {
+            "name": "test_finish_idempotent",
+            "cases": "finish() twice → the consumer still stops cleanly after the outputs."
+          }
+        ],
+        "hints": [
+          "pytest-asyncio's auto mode runs every `async def test_*` on an event loop; no decorator needed.",
+          "`asyncio.Queue()` should be created inside a running loop (in tests that's automatic). Create streams inside coroutines, not at import time."
+        ]
+      },
+      "git": {
+        "branch": "c/w3d1-request-stream",
+        "commits": [
+          "feat(server): add RequestStream async channel",
+          "test(server): cover stream ordering, completion and failure"
+        ],
+        "pr_title": "feat(server): RequestStream (C-W3-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W3-D1 · feat(server): RequestStream",
+          "body": "Add folio/server/streams.py with tests.\n\n- [ ] ordered delivery\n- [ ] finish / fail\n- [ ] concurrent producer\n\nMilestone: Week 3 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does `await q.get()` do when the queue is empty?",
+          "a": "It suspends the current coroutine (without blocking the thread) until an item is put; meanwhile the event loop runs other coroutines."
+        },
+        {
+          "kind": "why",
+          "q": "Why does each request get its own queue instead of one shared queue for all outputs?",
+          "a": "Each HTTP handler only wants its own request's outputs. With one queue per request, the engine routes outputs by request id and each handler simply iterates its stream, with no filtering and no handler stealing another's items."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the engine crashes and never calls finish() or fail() on a stream?",
+          "a": "The handler waits on `q.get()` forever: the client's connection hangs and the server leaks a coroutine per affected request. fail() exists so errors reach the client and the handler ends."
+        },
+        {
+          "kind": "apply",
+          "q": "A producer task calls `time.sleep(1)` once. What happens to a `/health` request arriving during that second?",
+          "a": "It waits until the sleep finishes, because the event loop is blocked: no coroutine can run during a synchronous sleep."
+        }
+      ],
+      "feynman": "In `notes/c/W3D1.md`, explain the event loop with a restaurant analogy (one waiter, many tables), then map it to Folio's server.",
+      "interview": [
+        {
+          "q": "How does an asyncio server handle many concurrent streaming requests on one thread?",
+          "a": "Each request is a coroutine. Whenever it awaits I/O or a queue, the event loop switches to another ready coroutine, so many connections progress concurrently without threads. CPU-heavy or blocking work must be moved off the loop (to a thread or process), otherwise it stalls every request."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W2-D6",
+            "note": "Week 2 server"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W3-D2",
+            "note": "the bridge routes outputs into RequestStreams"
+          }
+        ]
+      }
     },
     {
       "id": "C-W3-D2",
       "track": "C",
       "week": 3,
       "day": 2,
-      "title": "Async engine bridge: background loop, `asyncio.to_thread(engine.step)`, per-request queues",
+      "title": "The async engine bridge: a background loop and to_thread",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "Track B's engine is synchronous: `step()` runs a forward pass and blocks for milliseconds to seconds. The server is asynchronous and must never block. The bridge connects them: a background task that feeds new requests to the engine, runs `step()` in a worker thread, and routes each output to its request's stream.",
+      "explainer": "**Two worlds.**\n- The **engine** (Track B) is plain synchronous Python: `add_request`, `step() -> list[RequestOutput]`, `abort`. One `step()` is one forward pass.\n- The **server** is asyncio: handlers await streams.\n\nCalling `engine.step()` directly inside a coroutine would freeze the event loop for the whole forward pass: no new requests accepted, no tokens streamed.\n\n**`asyncio.to_thread`.** `outputs = await asyncio.to_thread(engine.step)` runs `step()` in a worker thread and suspends the loop task until it returns. Meanwhile the event loop keeps serving every other coroutine. (PyTorch releases Python's GIL inside its heavy operations, so the model really runs concurrently with the loop.)\n\n**The loop task:**\n\n```\nwhile running:\n    apply pending commands (new requests, aborts) to the engine\n    if engine.has_unfinished():\n        outputs = await asyncio.to_thread(engine.step)\n        for out in outputs: route to streams[out.request_id]; finish it if out.finished\n    else:\n        await wake_event.wait(); wake_event.clear()      # sleep until a request arrives\n```\n\n**Thread safety, the subtle part.** While `step()` runs in the worker thread, it reads and modifies the engine's queues. If a handler called `engine.add_request` at the same moment from the event-loop thread, both threads would touch the same deque, a race condition. Fix: handlers **never** touch the engine. `generate()` puts a command on a pending list and sets the wake event; the loop task applies commands *between* steps, when no step is running. The engine is only ever used by one thread at a time.\n\n**`generate()` from the server's point of view:**\n\n```python\nasync def generate(self, request_id, prompt, params):\n    stream = RequestStream(request_id)\n    self.streams[request_id] = stream\n    self.pending.append((\"add\", request_id, self.tokenizer.encode(prompt), params))\n    self.wake.set()\n    async for out in stream:\n        yield out\n```\n\nThis is the same shape as vLLM's `AsyncLLMEngine` (one background loop, per-request output queues).",
+      "eighty_twenty": {
+        "focus": [
+          "Never call engine.step() on the event loop: await asyncio.to_thread(engine.step).",
+          "Handlers never touch the engine directly; commands are applied between steps.",
+          "A wake event lets the loop sleep when idle."
+        ],
+        "skip": [
+          "Process-based engines (vLLM's multi-process front end).",
+          "Task groups and structured concurrency.",
+          "Thread pools tuning."
+        ]
+      },
+      "resource": {
+        "title": "Coroutines and Tasks",
+        "author": "Python documentation",
+        "type": "docs",
+        "url": "https://docs.python.org/3/library/asyncio-task.html",
+        "locator": "Sections \"Creating tasks\", \"Task cancellation\" and \"Running in threads\" (asyncio.to_thread).",
+        "minutes": 12,
+        "focus": [
+          "`create_task` and why you must keep a reference to the task.",
+          "How cancellation is delivered (CancelledError at the next await).",
+          "`asyncio.to_thread`: what it's for and the GIL caveat in its note."
+        ],
+        "skip": [
+          "Task groups, eager task factory, shielding and timeouts.",
+          "The Task object API details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its section anchors (creating-tasks, task-cancellation, running-in-threads)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/bridge.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/server/test_bridge.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class AsyncEngine:   # implements EngineClient\n    def __init__(self, engine: Engine, tokenizer) -> None: ...\n    async def start(self) -> None: ...\n    async def stop(self) -> None: ...\n    async def generate(self, request_id: str, prompt: str, params: SamplingParams) -> AsyncIterator[RequestOutput]: ...\n    async def abort(self, request_id: str) -> None: ...",
+        "tasks": [
+          {
+            "id": "skeleton",
+            "text": "Write `AsyncEngine.__init__`, `start` (creates the loop task) and `stop` (cancels it).",
+            "minutes": 6
+          },
+          {
+            "id": "loop",
+            "text": "Implement `_loop`: apply pending commands, `await asyncio.to_thread(self.engine.step)`, route outputs, sleep on the wake event when idle.",
+            "minutes": 14
+          },
+          {
+            "id": "generate",
+            "text": "Implement `generate` and `abort` as commands (never touching the engine directly).",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Test with B's `LLMEngine(FakeModelRunner(decode_s=0.01))` and a tiny fake tokenizer: 5 concurrent requests all complete with correct outputs.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 2
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/bridge.py",
+            "lang": "python",
+            "code": "\"\"\"Bridge between Track B's synchronous engine and the asyncio HTTP server.\"\"\"\n\nfrom __future__ import annotations\n\nimport asyncio\nfrom collections.abc import AsyncIterator\n\nfrom folio.interfaces import Engine, RequestOutput, SamplingParams\nfrom folio.server.streams import RequestStream\n\n\nclass AsyncEngine:\n    def __init__(self, engine: Engine, tokenizer) -> None:\n        self.engine, self.tokenizer = engine, tokenizer\n        self.streams: dict[str, RequestStream] = {}\n        self.pending: list[tuple] = []\n        self.wake = asyncio.Event()\n        self._task: asyncio.Task | None = None\n\n    async def start(self) -> None:\n        self._task = asyncio.create_task(self._loop())\n\n    async def stop(self) -> None:\n        # TODO: cancel self._task and await it (suppress CancelledError)\n        ...\n\n    def _apply_pending(self) -> None:\n        for cmd in self.pending:\n            # TODO: (\"add\", rid, ids, params) -> engine.add_request ; (\"abort\", rid) -> engine.abort\n            ...\n        self.pending.clear()\n\n    async def _loop(self) -> None:\n        while True:\n            self._apply_pending()\n            if self.engine.has_unfinished():\n                try:\n                    outputs = await asyncio.to_thread(self.engine.step)\n                except Exception as exc:\n                    # TODO: fail every open stream with exc, then continue or re-raise\n                    raise\n                # TODO: route each output to its stream; finish() and drop the stream if out.finished\n            else:\n                await self.wake.wait()\n                self.wake.clear()\n\n    async def generate(self, request_id: str, prompt: str, params: SamplingParams) -> AsyncIterator[RequestOutput]:\n        stream = RequestStream(request_id)\n        self.streams[request_id] = stream\n        # TODO: append (\"add\", request_id, self.tokenizer.encode(prompt), params); self.wake.set()\n        async for out in stream:\n            yield out\n\n    async def abort(self, request_id: str) -> None:\n        # TODO: append (\"abort\", request_id); self.wake.set()\n        ...\n"
+          }
+        ],
+        "acceptance": [
+          "5 concurrent `generate` calls through the bridge each receive their own complete outputs.",
+          "`/health`-style coroutines stay responsive while steps run (test: a concurrent `asyncio.sleep(0)` loop keeps ticking during generation).",
+          "An engine exception fails all open streams instead of hanging them. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_concurrent_requests",
+            "cases": "5 requests, max_tokens 4, FakeModelRunner(decode_s=0.01): each yields 4 outputs, last finished; request ids never mixed."
+          },
+          {
+            "name": "test_loop_stays_responsive",
+            "cases": "While generating, a ticker coroutine increments a counter every `await asyncio.sleep(0.001)`; it advances ≥ 10 times."
+          },
+          {
+            "name": "test_engine_error_fails_streams",
+            "cases": "A runner that raises on step 2 → every consumer raises instead of waiting forever (use `asyncio.wait_for(..., 2)`)."
+          },
+          {
+            "name": "test_abort",
+            "cases": "Abort mid-stream → the consumer's last output has finish_reason \"abort\"."
+          }
+        ],
+        "hints": [
+          "A tiny fake tokenizer for tests: `encode = lambda s: [ord(c) % 1000 for c in s]` is enough; the fake runner ignores the ids' meaning.",
+          "If the loop busy-spins at 100% CPU when idle, you forgot to wait on the event when there's nothing to do."
+        ]
+      },
+      "hard_part": [
+        {
+          "step": "Start/stop only: start the task, stop it, check it's cancelled cleanly.",
+          "minutes": 5
+        },
+        {
+          "step": "One request, no to_thread yet (call step() directly) to get routing right.",
+          "minutes": 8
+        },
+        {
+          "step": "Switch to `await asyncio.to_thread(self.engine.step)` and add the responsiveness test.",
+          "minutes": 8
+        },
+        {
+          "step": "Add the wake event and error propagation; run 5 concurrent requests.",
+          "minutes": 9
+        }
+      ],
+      "git": {
+        "branch": "c/w3d2-async-bridge",
+        "commits": [
+          "feat(server): add AsyncEngine bridge with background loop",
+          "test(server): concurrent requests, responsiveness and error propagation"
+        ],
+        "pr_title": "feat(server): async engine bridge (C-W3-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W3-D2 · feat(server): async engine bridge",
+          "body": "Add folio/server/bridge.py with tests.\n\n- [ ] 5 concurrent requests\n- [ ] loop stays responsive\n- [ ] errors fail streams\n\nMilestone: Week 3 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does `await asyncio.to_thread(engine.step)` do?",
+          "a": "Runs engine.step() in a worker thread and suspends the calling coroutine until it returns, leaving the event loop free to run other coroutines meanwhile."
+        },
+        {
+          "kind": "why",
+          "q": "Why are new requests queued as commands instead of calling engine.add_request directly from the handler?",
+          "a": "engine.step() may be running in the worker thread at that moment, mutating the same queues. Applying commands only between steps, from the loop task, guarantees one thread touches the engine at a time, which avoids race conditions without locks."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the loop calls engine.step() directly (no to_thread)?",
+          "a": "Each forward pass blocks the event loop: no new HTTP requests are accepted, health checks hang, and already-generated tokens aren't streamed until the step ends. Under load the server appears frozen."
+        },
+        {
+          "kind": "apply",
+          "q": "Requests A and B are added while a step for C runs. When do A and B enter the engine?",
+          "a": "Right after C's step returns: the loop applies pending commands at the top of its next iteration, before the next step."
+        }
+      ],
+      "feynman": "In `notes/c/W3D2.md`, draw the two threads (event loop, worker) and show where a request's tokens travel from the model to the HTTP response.",
+      "interview": [
+        {
+          "q": "How do you serve a synchronous, GPU-bound engine from an async web server?",
+          "a": "Run a single background loop task that owns the engine: it applies incoming requests and aborts between steps, runs each blocking step in a worker thread (asyncio.to_thread or an executor) or a separate process, and routes outputs to per-request async queues that HTTP handlers stream from. Handlers never touch the engine directly, avoiding races, and the event loop never blocks."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W3-D1",
+            "note": "RequestStream"
+          },
+          {
+            "id": "B-W2-D3",
+            "note": "LLMEngine"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W3-D3",
+            "note": "the app starts this bridge on start-up"
+          }
+        ]
+      }
     },
     {
       "id": "C-W3-D3",
       "track": "C",
       "week": 3,
       "day": 3,
-      "title": "FastAPI lifespan starts the loop; wire A's no-cache runner",
+      "title": "FastAPI lifespan: start the bridge with B's real engine",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The bridge must start when the server starts and stop cleanly when it stops. FastAPI's lifespan hook does exactly that. Today the server switches from FakeEngine to the real stack: AsyncEngine around Track B's LLMEngine, still with a fake model until A's runner arrives.",
+      "explainer": "**Lifespan.** Some things must exist for the server's whole lifetime: the model in memory, the engine, its background loop task. FastAPI lets you write one async context manager:\n\n```python\n@asynccontextmanager\nasync def lifespan(app):\n    await app.state.engine.start()      # before the first request\n    yield                               # the server runs here\n    await app.state.engine.stop()       # on shutdown\napp = FastAPI(lifespan=lifespan)\n```\n\nCode before `yield` runs once at start-up; code after runs at shutdown. That's where Folio loads the model (seconds) and starts the engine loop, so the first request doesn't pay for it.\n\n**Choosing the engine.** `create_app` grows options:\n- `create_app(fake=True)`: Week 2's FakeEngine (no lifecycle needed);\n- `create_app(engine=AsyncEngine(LLMEngine(FakeModelRunner(...)), tokenizer))`: the real engine and bridge, fake model;\n- (C-W3-D5) the same with A's `NoCacheRunner` and the real tokenizer.\n\nEndpoints don't change: they only see an `EngineClient`. That's the payoff of the protocol: FakeEngine and AsyncEngine are interchangeable.\n\n**Tokenization moves into the bridge.** With FakeEngine, the prompt string was never tokenized. AsyncEngine encodes prompts to ids before handing them to the engine, and B's engine decodes outputs (W3-D4's incremental detokenizer when it merges; a plain `decode([id])` until then). Track C's `usage.prompt_tokens` becomes exact: the length of the encoded prompt.\n\n**TestClient and lifespan.** `with TestClient(app) as client:` runs the lifespan (start-up on enter, shutdown on exit). Without the `with`, the lifespan never runs and the engine loop never starts, a classic test bug.\n\n**Graceful shutdown.** `stop()` cancels the loop task and waits for it. Any stream still open should be failed or finished, so clients get a clean end rather than a dropped connection.",
+      "eighty_twenty": {
+        "focus": [
+          "lifespan = async context manager: start before `yield`, stop after.",
+          "create_app chooses FakeEngine or AsyncEngine; endpoints only see EngineClient.",
+          "Use `with TestClient(app)` so the lifespan runs in tests."
+        ],
+        "skip": [
+          "The deprecated startup/shutdown events.",
+          "Sub-application lifespans.",
+          "Multiple workers (Folio runs one process: one model, one engine)."
+        ]
+      },
+      "resource": {
+        "title": "Lifespan Events",
+        "author": "FastAPI documentation",
+        "type": "docs",
+        "url": "https://fastapi.tiangolo.com/advanced/events/",
+        "locator": "Sections \"Use Case\", \"Lifespan\", \"Lifespan function\" and \"Async Context Manager\". Skip \"Alternative Events (deprecated)\".",
+        "minutes": 8,
+        "focus": [
+          "The ML-model example in \"Use Case\": exactly Folio's situation.",
+          "What runs before and after `yield`.",
+          "Passing the lifespan to `FastAPI(lifespan=...)`."
+        ],
+        "skip": [
+          "The deprecated startup/shutdown events.",
+          "\"Sub Applications\"."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Use Case, Lifespan, Lifespan function, Async Context Manager, Alternative Events (deprecated), …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/app.py",
+            "action": "edit",
+            "note": "lifespan + engine selection"
+          },
+          {
+            "path": "tests/server/test_lifespan.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def create_app(engine: EngineClient | None = None, *, fake: bool = False, renderer=None) -> FastAPI:\n    \"\"\"If engine has start()/stop(), they are called by the lifespan.\"\"\"",
+        "tasks": [
+          {
+            "id": "lifespan",
+            "text": "Add the lifespan context manager: call `engine.start()`/`stop()` when the engine has them.",
+            "minutes": 8
+          },
+          {
+            "id": "usage",
+            "text": "Compute `usage.prompt_tokens` from the bridge's tokenizer when available.",
+            "minutes": 6
+          },
+          {
+            "id": "wire",
+            "text": "Run the server with `AsyncEngine(LLMEngine(FakeModelRunner(decode_s=0.02)), tokenizer)` and stream with curl.",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below with `with TestClient(app)`.",
+            "minutes": 14
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/app.py (lifespan)",
+            "lang": "python",
+            "code": "from contextlib import asynccontextmanager\n\n\ndef create_app(engine=None, *, fake=False, renderer=None):\n    if engine is None:\n        if not fake:\n            raise ValueError(\"pass an engine or fake=True\")\n        engine = FakeEngine()\n\n    @asynccontextmanager\n    async def lifespan(app):\n        if hasattr(engine, \"start\"):\n            await engine.start()\n        try:\n            yield\n        finally:\n            # TODO: await engine.stop() if it has one\n            ...\n\n    app = FastAPI(title=\"Folio\", version=\"0.3.0\", lifespan=lifespan)\n    app.state.engine = engine\n    # ... endpoints unchanged ...\n    return app\n"
+          }
+        ],
+        "acceptance": [
+          "The server streams through AsyncEngine + LLMEngine + FakeModelRunner exactly as it did with FakeEngine (curl and SDK tests unchanged).",
+          "The engine loop starts at start-up and stops at shutdown (test it).",
+          "usage.prompt_tokens equals the tokenized prompt length. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_lifespan_starts_and_stops",
+            "cases": "Inside `with TestClient(app)`, the bridge's task is running; after exit, it's done."
+          },
+          {
+            "name": "test_stream_through_real_engine",
+            "cases": "SDK chat stream through AsyncEngine(LLMEngine(FakeModelRunner())) with max_tokens 5: 5 content chunks, finish_reason \"length\"."
+          },
+          {
+            "name": "test_prompt_tokens_usage",
+            "cases": "Non-streaming completion: usage.prompt_tokens == len(tokenizer.encode(prompt))."
+          },
+          {
+            "name": "test_week2_tests_still_pass",
+            "cases": "The C-W2 SDK tests run unchanged with fake=True."
+          }
+        ],
+        "hints": [
+          "The engine for tests needs a tokenizer with `encode` and `decode`; a tiny character-level fake keeps CI fast. Use the real Qwen tokenizer only in `model`-marked tests.",
+          "If requests hang in tests, check you used `with TestClient(app) as client:`: without it, the lifespan (and the engine loop) never starts."
+        ]
+      },
+      "git": {
+        "branch": "c/w3d3-lifespan-engine",
+        "commits": [
+          "feat(server): start and stop the engine bridge in the app lifespan",
+          "test(server): stream through the real engine with a fake model"
+        ],
+        "pr_title": "feat(server): lifespan and the real engine (C-W3-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W3-D3 · feat(server): lifespan and the real engine",
+          "body": "Add the lifespan and AsyncEngine wiring.\n\n- [ ] loop starts/stops\n- [ ] streaming via LLMEngine + FakeModelRunner\n- [ ] exact prompt_tokens\n\nMilestone: Week 3 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "When does code after `yield` in the lifespan run?",
+          "a": "Once, at server shutdown."
+        },
+        {
+          "kind": "why",
+          "q": "Why load the model and start the engine in the lifespan rather than on the first request?",
+          "a": "Loading takes seconds and must happen once. Doing it at start-up means the first user doesn't pay that latency, failures surface before the server accepts traffic, and the engine loop exists before any request needs it."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if a test uses `TestClient(app)` without `with`?",
+          "a": "The lifespan never runs, so engine.start() isn't called and the background loop doesn't exist. Requests are queued but never processed, and the test hangs."
+        },
+        {
+          "kind": "apply",
+          "q": "Which line of the endpoints changed when switching FakeEngine to AsyncEngine?",
+          "a": "None: endpoints only use the EngineClient interface (generate and abort); only create_app's engine selection changed."
+        }
+      ],
+      "feynman": "In `notes/c/W3D3.md`, list what happens, in order, from `uvicorn` starting to the first token reaching a client.",
+      "interview": [
+        {
+          "q": "How do you manage expensive resources like a model in a FastAPI service?",
+          "a": "Use the lifespan context manager: load the model and start background workers before yielding, store them on app.state for handlers, and release them after the yield on shutdown. This keeps one instance per process, avoids first-request latency and gives clean shutdown."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W3-D2",
+            "note": "AsyncEngine"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W3-D5",
+            "note": "swap the fake model for A's runner"
+          }
+        ]
+      }
     },
     {
       "id": "C-W3-D4",
       "track": "C",
       "week": 3,
       "day": 4,
-      "title": "ShareGPT loader: fields, filters, Qwen length stats, seed=0 sampling",
+      "title": "The ShareGPT loader: fields, filters and fixed-seed sampling",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Benchmarks are only meaningful with realistic requests. ShareGPT gives real user prompts and real answer lengths. Today you turn the preprocessing output into a loader the load generator can use: same filter as vLLM's benchmarks, Qwen token counts, and a fixed seed so every run sends the same requests.",
+      "explainer": "**What ShareGPT is.** ~94,000 conversations people shared from ChatGPT, as JSON: each item has an `id` and a `conversations` list of turns with `from` (\"human\" or \"gpt\") and `value` (text). For serving benchmarks, the first human turn is the **prompt** and the first gpt turn's length tells us a realistic **output length**.\n\n**Why filter.** Raw conversations include one-word prompts and essay-length ones. Benchmarks commonly keep requests that fit a small model's context and aren't trivially short. vLLM's `is_valid_sequence` (today's reading) uses:\n- prompt and output at least **4** tokens;\n- prompt at most **1,024** tokens;\n- prompt + output at most **2,048** tokens.\n\nFolio's `scripts/preprocess_data.py` already applies exactly this filter with Qwen's tokenizer and writes `data/processed/sharegpt.jsonl` (prompt, prompt_len, output_len). Comparing against vLLM's code confirms we're measuring the same thing other projects measure.\n\n**Lengths in tokens, from the right tokenizer.** Prompt and output lengths are counted with Qwen2.5's tokenizer, not GPT's: the same text has different token counts in each. `output_len` becomes the request's `max_tokens`, so the engine generates a realistic amount of text even though our model's answer differs from ChatGPT's.\n\n**Fixed-seed sampling.** `sample(n, seed=0)` uses `random.Random(seed).sample(...)`, a private generator, so two runs (or two teammates) send the identical request list. Never use the global `random` state in benchmarks: any other library call that uses it would change your sample.\n\n**What the loader returns:** `BenchRequest(id, prompt, prompt_len, max_tokens)`. Plus `length_stats(requests)` giving count, mean, p50, p90 and p99 of prompt and output lengths, recorded in every results file so readers know what the workload looked like.\n\n**If ShareGPT isn't downloaded** (642 MB), the loader raises a clear error pointing at `scripts/download_data.sh`. Tests use a 5-line fixture file in `tests/data/`.",
+      "eighty_twenty": {
+        "focus": [
+          "First human turn = prompt; first gpt turn's token length = max_tokens.",
+          "vLLM's filter: ≥ 4 tokens each, prompt ≤ 1,024, total ≤ 2,048; ours matches.",
+          "random.Random(seed) for reproducible samples; record length stats with results."
+        ],
+        "skip": [
+          "Multi-turn replay (only the first exchange is used).",
+          "LMSYS-Chat-1M (Week 12, Stretch).",
+          "vLLM's other dataset classes."
+        ]
+      },
+      "resource": {
+        "title": "vLLM: benchmarks/datasets/datasets.py (is_valid_sequence and ShareGPTDataset)",
+        "author": "vLLM project (GitHub)",
+        "type": "code",
+        "url": "https://github.com/vllm-project/vllm/blob/728ed0bb3b4bd1d9325d05284e4b21db4231f58c/vllm/benchmarks/datasets/datasets.py#L340-L360",
+        "locator": "At commit 728ed0b: `is_valid_sequence` (lines 340–360) and `ShareGPTDataset` with its `sample` method (lines 1343–1430).",
+        "minutes": 10,
+        "focus": [
+          "The four filter conditions and their default thresholds.",
+          "How `sample` turns a conversation into a prompt and an expected output length.",
+          "How the random seed is applied."
+        ],
+        "skip": [
+          "Multimodal (image) handling.",
+          "LoRA and other dataset classes."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched datasets.py at 728ed0b; is_valid_sequence at line 340 (defaults 4 / 1024 / 2048), ShareGPTDataset at 1343, its sample at 1368."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/datasets.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/bench/test_datasets.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/data/sharegpt_tiny.jsonl",
+            "action": "create",
+            "note": "5 hand-written lines"
+          }
+        ],
+        "signatures": "@dataclass(frozen=True)\nclass BenchRequest:\n    id: str; prompt: str; prompt_len: int; max_tokens: int\n\ndef load_sharegpt(path: str | Path = \"data/processed/sharegpt.jsonl\") -> list[BenchRequest]: ...\ndef sample(requests: list[BenchRequest], n: int, seed: int = 0) -> list[BenchRequest]: ...\ndef length_stats(requests: list[BenchRequest]) -> dict: ...\ndef is_valid(prompt_len: int, output_len: int, min_len=4, max_prompt=1024, max_total=2048) -> bool: ...",
+        "tasks": [
+          {
+            "id": "loader",
+            "text": "Implement `BenchRequest`, `load_sharegpt` (with a helpful error if the file is missing) and `sample`.",
+            "minutes": 10
+          },
+          {
+            "id": "filter",
+            "text": "Implement `is_valid` with vLLM's thresholds and use it from `scripts/preprocess_data.py` too (one definition).",
+            "minutes": 7
+          },
+          {
+            "id": "stats",
+            "text": "Implement `length_stats` (count, mean, p50, p90, p99 for prompts and outputs).",
+            "minutes": 7
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below on the tiny fixture file.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/datasets.py",
+            "lang": "python",
+            "code": "\"\"\"Benchmark workloads. ShareGPT first; LMSYS later (Stretch).\"\"\"\n\nfrom __future__ import annotations\n\nimport json\nimport random\nfrom dataclasses import dataclass\nfrom pathlib import Path\n\nimport numpy as np\n\n\n@dataclass(frozen=True)\nclass BenchRequest:\n    id: str\n    prompt: str\n    prompt_len: int\n    max_tokens: int\n\n\ndef is_valid(prompt_len: int, output_len: int, min_len: int = 4, max_prompt: int = 1024, max_total: int = 2048) -> bool:\n    # TODO: same four conditions as vLLM's is_valid_sequence\n    raise NotImplementedError\n\n\ndef load_sharegpt(path: str | Path = \"data/processed/sharegpt.jsonl\") -> list[BenchRequest]:\n    path = Path(path)\n    if not path.exists():\n        raise FileNotFoundError(f\"{path} not found: run `bash scripts/download_data.sh` then `python scripts/preprocess_data.py`\")\n    # TODO: one BenchRequest per line (max_tokens = output_len)\n    raise NotImplementedError\n\n\ndef sample(requests: list[BenchRequest], n: int, seed: int = 0) -> list[BenchRequest]:\n    # TODO: random.Random(seed).sample(requests, n)\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "`sample(reqs, n, seed=0)` returns the same list every time and a different one for seed=1.",
+          "`is_valid` matches vLLM's boundaries exactly (tests at 3/4, 1024/1025, 2048/2049).",
+          "A missing file raises an error naming the download script. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_is_valid_boundaries",
+            "cases": "(3, 10) False; (4, 4) True; (1024, 4) True; (1025, 4) False; (1000, 1048) True; (1000, 1049) False."
+          },
+          {
+            "name": "test_sample_reproducible",
+            "cases": "Same seed → identical ids; seed 0 vs 1 → different (on a 100-item synthetic list)."
+          },
+          {
+            "name": "test_load_tiny",
+            "cases": "tests/data/sharegpt_tiny.jsonl → 5 BenchRequests with max_tokens = output_len."
+          },
+          {
+            "name": "test_length_stats",
+            "cases": "Lengths [10, 20, 30, 40, 50] → mean 30, p50 30."
+          }
+        ],
+        "hints": [
+          "`random.Random(seed)` creates an independent generator. Don't call `random.seed()`: that changes global state other code may rely on."
+        ]
+      },
+      "git": {
+        "branch": "c/w3d4-sharegpt-loader",
+        "commits": [
+          "feat(bench): add ShareGPT loader with vLLM-compatible filter",
+          "refactor(scripts): reuse the shared length filter in preprocessing",
+          "test(bench): cover filter boundaries and seeded sampling"
+        ],
+        "pr_title": "feat(bench): ShareGPT loader (C-W3-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W3-D4 · feat(bench): ShareGPT loader",
+          "body": "Add folio/bench/datasets.py.\n\n- [ ] vLLM filter boundaries\n- [ ] seeded sampling\n- [ ] length stats\n\nMilestone: Week 3 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What are vLLM's ShareGPT filter thresholds?",
+          "a": "Prompt and output at least 4 tokens; prompt at most 1,024; prompt + output at most 2,048."
+        },
+        {
+          "kind": "why",
+          "q": "Why count lengths with Qwen's tokenizer instead of reusing token counts from elsewhere?",
+          "a": "Different tokenizers split the same text into different numbers of tokens. Folio's memory use, step counts and filters all depend on Qwen tokens, so lengths must be measured with Qwen's tokenizer to be meaningful."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if `sample` uses the global `random` module after other code also calls `random`?",
+          "a": "The sample depends on how many random numbers other code consumed, so runs aren't reproducible: two benchmark runs send different requests and their results can't be compared."
+        },
+        {
+          "kind": "apply",
+          "q": "A conversation has a 900-token prompt and a 1,200-token answer. Is it kept?",
+          "a": "No: 900 + 1,200 = 2,100 > 2,048."
+        }
+      ],
+      "feynman": "In `notes/c/W3D4.md`, explain why benchmark workloads must be realistic and reproducible, and how the loader achieves both.",
+      "interview": [
+        {
+          "q": "How do you build a realistic, reproducible workload for LLM serving benchmarks?",
+          "a": "Sample real prompts (e.g. ShareGPT's first user turns), use the reference answers' token lengths as max_tokens, filter to the model's context limits with the same thresholds other benchmarks use, count tokens with the target model's tokenizer, and sample with a fixed seed from a private RNG. Record the length distribution with every result."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W1-D3",
+            "note": "data scripts"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W4-D5",
+            "note": "baseline numbers use this workload"
+          }
+        ]
+      }
     },
     {
       "id": "C-W3-D5",
       "track": "C",
       "week": 3,
       "day": 5,
-      "title": "Real model streams through the API; disconnect handling",
+      "title": "The real model through the API, and client disconnects",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "This week's milestone for Track C: the real Qwen model streams through Folio's own API. Today you add a real-model mode using Track A's NoCacheRunner, and handle the case every real server sees constantly: the client goes away mid-stream.",
+      "explainer": "**Real-model mode.** A small entry point builds the full stack:\n\n```\ntokenizer = AutoTokenizer.from_pretrained(model_dir)\nmodel     = Qwen2ForCausalLM.from_pretrained(model_dir)     # Track A\nrunner    = NoCacheRunner(model)                            # Track A, W3-D5\nengine    = LLMEngine(runner, tokenizer=tokenizer)          # Track B\napp       = create_app(engine=AsyncEngine(engine, tokenizer))\n```\n\nRun it with `python -m folio.server --model models/Qwen2.5-0.5B-Instruct`, then stream a chat reply with curl or the demo client. It's slow without a KV cache (each token recomputes the whole sequence), but it's Folio's own model answering through Folio's own API.\n\n**Clients disconnect all the time.** A user closes the tab, a load generator times out, a phone loses signal. If the server keeps generating, it wastes compute on tokens nobody will read, and (from Week 6) holds KV-cache memory another user needs.\n\n**How a disconnect shows up.** When the client goes away, Starlette stops consuming the `StreamingResponse` generator and **cancels** it: an `asyncio.CancelledError` is raised at the generator's current `await`. Handle it there:\n\n```python\nasync def completion_stream(...):\n    try:\n        async for out in engine.generate(request_id, prompt, params):\n            yield sse_event(chunk(out))\n        yield sse_event(\"[DONE]\")\n    except asyncio.CancelledError:\n        await engine.abort(request_id)      # free the engine's resources\n        raise                               # always re-raise CancelledError\n```\n\nThe abort travels through the bridge to Track B's engine, which marks the sequence FINISHED_ABORTED and removes it from the batch on the next step.\n\n**Testing a disconnect.** Open a stream, read two chunks, then close the response early. Afterwards the engine must have no unfinished requests, and the runner's history must show the request stopped being scheduled.",
+      "eighty_twenty": {
+        "focus": [
+          "Real stack: tokenizer → Qwen2ForCausalLM → NoCacheRunner → LLMEngine → AsyncEngine → app.",
+          "A disconnect cancels the stream generator: catch CancelledError, abort, re-raise.",
+          "Aborting frees engine work now and KV memory later."
+        ],
+        "skip": [
+          "Performance (no KV cache yet; Week 4).",
+          "Timeouts and backpressure (Week 8).",
+          "Running several server processes."
+        ]
+      },
+      "resource": {
+        "title": "Custom Response: StreamingResponse",
+        "author": "FastAPI documentation",
+        "type": "docs",
+        "url": "https://fastapi.tiangolo.com/advanced/custom-response/#streamingresponse",
+        "locator": "Section \"StreamingResponse\" under \"Available responses\" (including its file-like objects example).",
+        "minutes": 5,
+        "focus": [
+          "StreamingResponse takes an async generator (or iterator) and sends each yielded chunk.",
+          "That the response is sent while the generator still runs, which is why cancellation can interrupt it.",
+          "The `media_type` argument: Folio passes `text/event-stream`."
+        ],
+        "skip": [
+          "Other response classes and orjson."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings; StreamingResponse is under Available responses."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/__main__.py",
+            "action": "create",
+            "note": "python -m folio.server --model DIR"
+          },
+          {
+            "path": "folio/server/sse.py",
+            "action": "edit",
+            "note": "abort on cancellation"
+          },
+          {
+            "path": "folio/server/chat.py",
+            "action": "edit",
+            "note": "abort on cancellation"
+          },
+          {
+            "path": "tests/server/test_disconnect.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def build_real_app(model_dir: str) -> FastAPI:\n    \"\"\"Tokenizer + Qwen2ForCausalLM + NoCacheRunner + LLMEngine + AsyncEngine.\"\"\"\n\ndef main() -> None:  # argparse: --model, --host, --port; uvicorn.run(app)",
+        "tasks": [
+          {
+            "id": "main",
+            "text": "Write `folio/server/__main__.py` with `build_real_app` and `main` (if A-W3-D5 isn't merged yet, check out A's branch locally).",
+            "minutes": 10
+          },
+          {
+            "id": "run",
+            "text": "Start it with the real model and stream one chat reply with curl. Paste the reply and the time it took into your notes.",
+            "minutes": 8
+          },
+          {
+            "id": "cancel",
+            "text": "Handle `CancelledError` in both stream generators: abort, then re-raise.",
+            "minutes": 7
+          },
+          {
+            "id": "test",
+            "text": "Write the disconnect test with the fake model through AsyncEngine.",
+            "minutes": 11
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/server/test_disconnect.py",
+            "lang": "python",
+            "code": "import httpx\nimport pytest\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.server.app import create_app\nfrom folio.server.bridge import AsyncEngine\n\n\nclass CharTokenizer:\n    def encode(self, s): return [ord(c) % 1000 for c in s]\n    def decode(self, ids, **_): return \"\".join(chr(97 + i % 26) for i in ids)\n\n\nasync def test_disconnect_aborts_request():\n    engine = LLMEngine(FakeModelRunner(decode_s=0.01))\n    bridge = AsyncEngine(engine, CharTokenizer())\n    app = create_app(engine=bridge)\n    async with app.router.lifespan_context(app):\n        transport = httpx.ASGITransport(app=app)\n        async with httpx.AsyncClient(transport=transport, base_url=\"http://test\") as client:\n            body = {\"model\": \"folio\", \"prompt\": \"Hi\", \"max_tokens\": 200, \"stream\": True}\n            async with client.stream(\"POST\", \"/v1/completions\", json=body) as r:\n                lines = r.aiter_lines()\n                # TODO: read two non-empty lines, then break out (closing the response)\n        # TODO: wait briefly (e.g. await asyncio.sleep(0.1)); assert not engine.has_unfinished()\n"
+          }
+        ],
+        "acceptance": [
+          "`python -m folio.server --model models/Qwen2.5-0.5B-Instruct` serves real streamed answers (reply recorded in notes).",
+          "Closing a stream early aborts the request: the engine has nothing unfinished afterwards.",
+          "CancelledError is re-raised after the abort. **Week 3 milestone (C): the real model streams through the API.**"
+        ],
+        "tests": [
+          {
+            "name": "test_disconnect_aborts_request",
+            "cases": "200-token request, client reads 2 lines and closes: within 0.1 s, `engine.has_unfinished()` is False and the sequence is FINISHED_ABORTED."
+          },
+          {
+            "name": "test_real_model_stream (model)",
+            "cases": "build_real_app on the real weights: a chat request with max_tokens 8 streams 8 content chunks."
+          }
+        ],
+        "hints": [
+          "Never swallow `asyncio.CancelledError`: always `raise` after cleanup, or the task machinery gets confused.",
+          "If the abort isn't seen by the engine, check the bridge applies pending commands even while requests are running (at the top of every loop iteration)."
+        ]
+      },
+      "git": {
+        "branch": "c/w3d5-real-model-disconnect",
+        "commits": [
+          "feat(server): add real-model entry point",
+          "fix(server): abort requests when clients disconnect",
+          "test(server): disconnect aborts the engine request"
+        ],
+        "pr_title": "feat(server): real model through the API, abort on disconnect (C-W3-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W3-D5 · feat(server): real model through the API, abort on disconnect",
+          "body": "Add folio/server/__main__.py and disconnect handling.\n\n- [ ] real model streams\n- [ ] disconnect aborts\n\nMilestone: Week 3 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How does a client disconnect reach the stream generator?",
+          "a": "Starlette cancels the response's generator, raising asyncio.CancelledError at its current await."
+        },
+        {
+          "kind": "why",
+          "q": "Why abort the engine request on disconnect instead of letting it finish?",
+          "a": "Nobody will read the remaining tokens, so finishing wastes compute that other users are waiting for, and (from Week 6) the request holds KV-cache blocks that could serve someone else."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the CancelledError handler aborts but doesn't re-raise?",
+          "a": "The generator appears to end normally, so Starlette and asyncio may try to keep sending, log confusing errors, or not clean up the task properly. Cancellation must propagate."
+        },
+        {
+          "kind": "apply",
+          "q": "Without a KV cache, why does each streamed token arrive more slowly than the previous one?",
+          "a": "Each step recomputes the entire sequence so far, which grows by one token per step, so step time grows linearly with the output length."
+        }
+      ],
+      "feynman": "In `notes/c/W3D5.md`, describe the full path of a real chat request through all three tracks' code, and what happens when the client hangs up halfway.",
+      "interview": [
+        {
+          "q": "How should an LLM server handle a client disconnecting mid-stream?",
+          "a": "Detect it (in ASGI, the streaming generator is cancelled, or poll request.is_disconnected()), then abort the request in the engine so it's removed from the batch and its KV-cache memory is freed, and re-raise the cancellation. Otherwise abandoned requests keep consuming GPU time and memory."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W3-D5",
+            "note": "NoCacheRunner (use A's branch until merged)"
+          },
+          {
+            "id": "C-W3-D3",
+            "note": "lifespan and AsyncEngine"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W5-D4",
+            "note": "continuous batching through the API"
+          },
+          {
+            "id": "C-W4-D5",
+            "note": "naive baseline numbers"
+          }
+        ]
+      }
     },
     {
       "id": "C-W3-D6",
       "track": "C",
       "week": 3,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: logits match HF, static batching, real model streams, tag v0.3",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 3 connects tracks for the first time: Track A's model now runs behind Track B's engine, served by Track C's API. Today you make sure that path works on `main`, see each other's work, and tag v0.3.",
+      "resource": {
+        "title": "Pro Git, 3.6 Git Branching: Rebasing",
+        "author": "Scott Chacon and Ben Straub (git-scm.com)",
+        "type": "docs",
+        "url": "https://git-scm.com/book/en/v2/Git-Branching-Rebasing",
+        "locator": "Sections \"The Basic Rebase\", \"The Perils of Rebasing\" and \"Rebase vs. Merge\". Skip \"More Interesting Rebases\" and \"Rebase When You Rebase\".",
+        "minutes": 10,
+        "focus": [
+          "What `git rebase main` does to your branch's commits.",
+          "The one rule: don't rebase commits others have based work on.",
+          "Why the team uses squash-merge and linear history on main."
+        ],
+        "skip": [
+          "--onto and the other advanced examples."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; it contains the sections The Basic Rebase, More Interesting Rebases, The Perils of Rebasing, Rebase When You Rebase, Rebase vs. Merge."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Rebase your open branches on main if needed, then merge approved Week 3 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, run `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the real-model server from main for the teach-back demo; tag `v0.3` after the integration run.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review B's static batching tests (B-W3-D5): recompute 260 steps by hand.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the per-layer diff table vs HF; the bug you found (or the one you'd expect); greedy output and NoCacheRunner.",
+          "**B (6 min):** batching measurements; static batching's 37.5% example and workload_8 numbers; packed step inputs; the 🚀 detokenization example.",
+          "**C (6 min):** live demo of the real model streaming through the API; the bridge's two threads; a disconnect aborting a request."
+        ],
+        "cross_review": "A reviews C's real-model entry point, B reviews A's logits test, C reviews B's static batching tests.",
+        "milestone": "**Week 3 milestone:** A's logits match HF and greedy text is sensible; B's static batching passes its tests; the real model streams through the API. C tags **v0.3**."
+      },
+      "git": {
+        "branch": "c/w3d6-week3-wrap",
+        "commits": [
+          "docs(notes): add C-W3-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 3 summary (C-W3-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W3-D6 · docs(notes): Week 3 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 3 · Labels: integration"
+        },
+        "tag": "v0.3"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three tracks' code runs when a chat request hits the real-model server?",
+          "a": "C (API, bridge), B (engine, scheduler, detokenizer, stop checks) and A (Qwen2 model and NoCacheRunner)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is rebasing a shared branch dangerous, but rebasing your own feature branch fine?",
+          "a": "Rebasing rewrites commits. If others built on the old commits, their history no longer matches and they must untangle it. Your own unpublished (or solo) feature branch has no dependants, so rewriting it before merging is safe."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would make this week's integration fail even though every track's own tests pass?",
+          "a": "Mismatched assumptions at the interfaces: e.g. the runner returning tokens in a different order than sched.seqs, the engine expecting a tokenizer method C's code doesn't pass, or C's code expecting RequestOutput fields B doesn't set. The integration run catches these."
+        },
+        {
+          "kind": "apply",
+          "q": "Why is the real-model server so slow this week, and which day fixes it?",
+          "a": "No KV cache: every token recomputes the whole sequence. A-W4-D2 to D4 add the cache; Week 5 adds batching in the real runner."
+        }
+      ],
+      "feynman": "In `notes/c/W3D6.md`, summarize Week 3 and describe the end-to-end path of a request in your own words.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W3-D5",
+            "note": "NoCacheRunner"
+          },
+          {
+            "id": "B-W3-D5",
+            "note": "static batching"
+          },
+          {
+            "id": "C-W3-D5",
+            "note": "real model via the API"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W4-D1",
+            "note": "Week 4 starts from v0.3"
+          }
+        ]
+      }
     },
     {
       "id": "C-W4-D1",

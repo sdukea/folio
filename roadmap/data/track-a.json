@@ -2277,60 +2277,1072 @@
       "track": "A",
       "week": 3,
       "day": 1,
-      "title": "GQA attention II: o_proj, SDPA path, equivalence test vs `Qwen2Attention`",
+      "title": "GQA attention II: output projection, SDPA and the HF equivalence test",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "Today the attention layer becomes complete and provably correct: add the output projection, add a fast path through PyTorch's fused attention, and match Hugging Face's `Qwen2Attention` on the same weights. Attention is the hardest module in the model; after today the rest of Week 3 is assembly.",
+      "explainer": "**What's missing from yesterday.** `core()` returns the 14 heads' outputs concatenated: `[T, 896]`. Each head saw the tokens through its own 64-number lens, but the heads haven't been combined. `o_proj` (896 × 896, no bias) mixes them back into the residual stream's coordinates:\n\n```\nattn_out = o_proj(core(x, cos, sin))          # [T, 896]\n```\n\n**HF's eager path, line by line.** Read `eager_attention_forward` in today's resource. It computes `query @ key.T * scaling`, adds a mask, applies softmax **in float32**, casts back, then multiplies by the values. The float32 softmax is the same trick as RMSNorm: in BF16, `exp()` of large scores loses precision. Your einsum path must do the same to match in reduced precision.\n\n**The fused path.** `torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True)` does scores, mask, softmax and mixing in one call, without building the `[14, T, T]` score tensor in memory where an efficient kernel is available. It expects `[batch, heads, T, d]`, so you transpose your `[T, heads, d]` to `[heads, T, d]` and back. Keep both paths, selected by a flag (`impl=\"einsum\"` or `\"sdpa\"`), and test them against each other. The einsum path is your readable reference; SDPA is what runs in benchmarks.\n\n**Matching HF's module.** Build HF's `Qwen2Attention(config, layer_idx=0)` with a tiny `Qwen2Config`, copy your weights into it with `load_state_dict` (the names match), and call it the way `Qwen2DecoderLayer` does: input `[1, T, hidden]`, `position_embeddings=(cos[None], sin[None])` and a causal attention mask. Its output must equal yours to about 1e-5 in float32.\n\n**Why this test matters so much.** Almost every bug a model forward pass can have lives in attention: head order, RoPE layout, scale, mask, bias. A per-module equivalence test turns \"the final logits are wrong somewhere\" into \"attention is wrong\" or \"attention is right\". That's the debugging strategy for the whole week: verify each module before assembling them.",
+      "eighty_twenty": {
+        "focus": [
+          "o_proj (no bias) mixes the 14 heads back into the 896-wide stream.",
+          "HF computes softmax in float32; match it.",
+          "Keep a readable einsum path and a fused SDPA path, tested against each other and against HF."
+        ],
+        "skip": [
+          "Flash-attention internals (how SDPA avoids building the score matrix).",
+          "Sliding-window attention (unused by Qwen2.5-0.5B).",
+          "Attention dropout (training only)."
+        ]
+      },
+      "resource": {
+        "title": "transformers: eager_attention_forward and Qwen2Attention.forward",
+        "author": "Hugging Face (GitHub)",
+        "type": "code",
+        "url": "https://github.com/huggingface/transformers/blob/518453161921c2e908a64913949dbaaafba64e3e/src/transformers/models/qwen2/modeling_qwen2.py#L142-L229",
+        "locator": "At commit 5184531: `eager_attention_forward` (lines 142–166) and `Qwen2Attention.__init__` / `forward` (lines 168–229).",
+        "minutes": 10,
+        "focus": [
+          "The order inside `eager_attention_forward`: repeat_kv, matmul × scaling, add mask, softmax in float32, cast, matmul with values.",
+          "Where `apply_rotary_pos_emb` is called and on which tensors.",
+          "The reshape back to `[*input_shape, -1]` before `o_proj`."
+        ],
+        "skip": [
+          "`cache.update(...)` and the attention-interface dispatch.",
+          "Dropout and the `sliding_window` argument."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched modeling_qwen2.py at 5184531; eager_attention_forward starts at line 142, Qwen2Attention at 168, its forward at 188."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/attention.py",
+            "action": "edit",
+            "note": "forward() with o_proj; einsum and SDPA paths"
+          },
+          {
+            "path": "tests/model/test_attention.py",
+            "action": "edit"
+          }
+        ],
+        "signatures": "class Qwen2Attention(nn.Module):\n    def __init__(self, cfg: ModelConfig, impl: str = \"sdpa\") -> None: ...\n    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:\n        \"\"\"x: [T, hidden] -> [T, hidden]. impl selects einsum (reference) or SDPA (fast).\"\"\"",
+        "tasks": [
+          {
+            "id": "softmax32",
+            "text": "Make the einsum path compute softmax in float32 and cast back, like HF.",
+            "minutes": 4
+          },
+          {
+            "id": "sdpa",
+            "text": "Add the SDPA path: transpose to [heads, T, d], call SDPA with `is_causal=True`, transpose back.",
+            "minutes": 9
+          },
+          {
+            "id": "forward",
+            "text": "Add `forward = o_proj(core(...))` with the `impl` switch.",
+            "minutes": 4
+          },
+          {
+            "id": "vs-hf",
+            "text": "Write the HF equivalence test on the tiny config (starter).",
+            "minutes": 15
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          },
+          {
+            "id": "impl-test",
+            "text": "Add a test that the einsum and SDPA paths agree.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/model/test_attention.py (additions)",
+            "lang": "python",
+            "code": "import torch\nfrom transformers import Qwen2Config\nfrom transformers.models.qwen2.modeling_qwen2 import Qwen2Attention as HFAttention\n\nfrom folio.model.attention import Qwen2Attention\nfrom folio.model.config import tiny_config\nfrom folio.model.rope import RotaryCache\n\n\ndef hf_config(cfg):\n    return Qwen2Config(hidden_size=cfg.hidden_size, num_attention_heads=cfg.num_attention_heads,\n                       num_key_value_heads=cfg.num_key_value_heads, intermediate_size=cfg.intermediate_size,\n                       rope_theta=cfg.rope_theta, vocab_size=cfg.vocab_size, attn_implementation=\"eager\")\n\n\ndef test_matches_hf_attention():\n    torch.manual_seed(0)\n    cfg = tiny_config(); T = 7\n    ours = Qwen2Attention(cfg, impl=\"einsum\").eval()\n    ref = HFAttention(hf_config(cfg), layer_idx=0).eval()\n    ref.load_state_dict(ours.state_dict())\n    x = torch.randn(T, cfg.hidden_size)\n    cos, sin = RotaryCache(cfg.head_dim, cfg.rope_theta, 64).lookup(torch.arange(T))\n    mask = torch.full((T, T), float(\"-inf\")).triu(1)[None, None]      # [1, 1, T, T] additive causal mask\n    with torch.no_grad():\n        out_ref, _ = ref(x[None], position_embeddings=(cos[None], sin[None]), attention_mask=mask)\n        out = ours(x, cos, sin)\n    # TODO: torch.testing.assert_close(out, out_ref[0], atol=1e-5, rtol=1e-5)\n"
+          }
+        ],
+        "acceptance": [
+          "Folio's attention matches HF's `Qwen2Attention` (eager) to 1e-5 in float32 on the tiny config.",
+          "The einsum and SDPA paths agree to 1e-5.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_matches_hf_attention",
+            "cases": "Tiny config, T = 7, seed 0, positions 0–6: atol/rtol 1e-5."
+          },
+          {
+            "name": "test_einsum_equals_sdpa",
+            "cases": "Same inputs through both `impl`s: atol 1e-5."
+          },
+          {
+            "name": "test_output_shape",
+            "cases": "x [7, hidden] → [7, hidden]."
+          }
+        ],
+        "hints": [
+          "If HF's module complains about the mask, check its shape: `[batch, 1, T, T]` with 0 where allowed and −inf where masked.",
+          "If your output is off by a constant factor, compare scales: HF uses `head_dim ** -0.5`.",
+          "If only the SDPA path disagrees, check the transpose: SDPA wants heads before tokens."
+        ]
+      },
+      "git": {
+        "branch": "a/w3d1-attention-hf-match",
+        "commits": [
+          "feat(model): add o_proj and SDPA path to attention",
+          "test(model): match HF Qwen2Attention"
+        ],
+        "pr_title": "feat(model): complete attention, matching HF (A-W3-D1)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W3-D1 · feat(model): complete attention, matching HF",
+          "body": "Finish folio/model/attention.py.\n\n- [ ] matches HF Qwen2Attention\n- [ ] einsum == SDPA\n\nMilestone: Week 3 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which attention projection has no bias in Qwen2?",
+          "a": "o_proj. q_proj, k_proj and v_proj all have biases."
+        },
+        {
+          "kind": "why",
+          "q": "Why keep the slower einsum path once SDPA works?",
+          "a": "It's a readable reference that mirrors the math line by line. When the fast path (or a future paged or quantized path) disagrees with HF, comparing against the reference tells you whether the bug is in the math or in the optimization."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if softmax runs in bfloat16 instead of float32?",
+          "a": "Large scores lose precision in exp(), so attention weights differ slightly from HF's. The equivalence test fails in reduced precision, and over 24 layers the errors compound into different logits and occasionally different greedy tokens."
+        },
+        {
+          "kind": "apply",
+          "q": "What shape does SDPA expect for Folio's q of shape [T, 14, 64]?",
+          "a": "[batch, heads, T, d]: transpose to [14, T, 64] (optionally add a leading batch dimension of 1)."
+        }
+      ],
+      "feynman": "In `notes/a/W3D1.md`, explain how your equivalence test pins down attention bugs, and what each of the possible bugs (head order, RoPE layout, scale, mask) would look like in the diff.",
+      "interview": [
+        {
+          "q": "How would you verify a hand-written transformer layer is correct?",
+          "a": "Load identical weights into the reference implementation (e.g. Hugging Face) and yours, feed the same inputs, and compare outputs in float32 with tight tolerances, one module at a time (norm, RoPE, attention, MLP, block), before comparing full-model logits. Keep a slow, readable reference path to test optimized kernels against."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W2-D5",
+            "note": "attention core"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W3-D3",
+            "note": "the decoder block calls this attention"
+          }
+        ]
+      }
     },
     {
       "id": "A-W3-D2",
       "track": "A",
       "week": 3,
       "day": 2,
-      "title": "SwiGLU MLP (gate/up/down, SiLU), test vs `Qwen2MLP`",
+      "title": "SwiGLU MLP",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 36
+      },
+      "why": "The MLP holds 88% of each block's parameters (13.1 M of 14.9 M). It's where each token is processed on its own, after attention has mixed in context. Qwen2's version is a [[swiglu|SwiGLU]]: a gated MLP. Small code, but it must match HF exactly.",
+      "explainer": "**What the MLP does.** Attention moves information *between* tokens. The MLP then transforms each token's vector *independently*: the same function applied to every row of `[T, 896]`. 3Blue1Brown describes MLPs as where much of a model's stored knowledge lives.\n\n**A plain MLP** widens and narrows: `down(act(up(x)))`. Qwen2 uses a **gated** variant with three matrices:\n\n```\ngate = x @ W_gate.T          # [T, 4864]\nup   = x @ W_up.T            # [T, 4864]\nh    = SiLU(gate) * up       # element-wise: the gate decides how much of each up-feature passes\nout  = h @ W_down.T          # [T, 896]\n```\n\n**SiLU** (also called Swish) is `x * sigmoid(x)`: smooth, nearly 0 for very negative inputs, nearly x for large positive ones. A few values: SiLU(−2) ≈ −0.238, SiLU(0) = 0, SiLU(1) ≈ 0.731, SiLU(3) ≈ 2.858.\n\n**Why gating?** Shazeer's GLU-variants paper found that multiplying one projection by an activated copy of another gives better quality for the same compute. The cost is a third matrix, so SwiGLU MLPs use a smaller hidden width to compensate. Qwen2.5-0.5B's 4,864 is about 5.4× the model width.\n\n**Parameter count:** 3 × 896 × 4,864 = **13,074,432** per layer, no biases. That's 314 M across the 24 layers: most of the model's weight bytes, and so most of what every decode step must read from memory.\n\n**In Folio.** `folio/model/mlp.py` holds `Qwen2MLP` with `gate_proj`, `up_proj` and `down_proj` (`bias=False`), named to load straight from `model.layers.N.mlp.*`. Use `torch.nn.functional.silu`. Test against HF's `Qwen2MLP` with copied weights.",
+      "eighty_twenty": {
+        "focus": [
+          "Gate and up projections to 4,864; SiLU(gate) × up; down to 896.",
+          "No biases; 13,074,432 parameters per layer.",
+          "Applied to each token independently."
+        ],
+        "skip": [
+          "The GLU-variants paper's comparison tables.",
+          "Why exactly gating helps (open research).",
+          "Mixture-of-experts MLPs."
+        ]
+      },
+      "resource": {
+        "title": "LLaMA explained: KV-Cache, Rotary Positional Embedding, RMS Norm, Grouped Query Attention, SwiGLU",
+        "author": "Umar Jamil (YouTube)",
+        "type": "video",
+        "url": "https://www.youtube.com/watch?v=Mn_9W1nCFLo",
+        "locator": "01:04:07 to the end (~6 min): chapter \"SwiGLU Activation function\".",
+        "minutes": 7,
+        "focus": [
+          "The Swish/SiLU formula and its shape.",
+          "How the gated formulation uses three weight matrices instead of two.",
+          "Why the hidden dimension is reduced to keep the parameter count comparable."
+        ],
+        "skip": [
+          "Nothing: the chapter is short."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Chapter list from the video's description (fetched from youtube.com); video length 70 min."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/mlp.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_mlp.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class Qwen2MLP(nn.Module):\n    def __init__(self, cfg: ModelConfig) -> None: ...\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        \"\"\"[..., hidden] -> [..., hidden]: down(silu(gate(x)) * up(x)).\"\"\"",
+        "tasks": [
+          {
+            "id": "mlp",
+            "text": "Implement `Qwen2MLP`.",
+            "minutes": 8
+          },
+          {
+            "id": "silu",
+            "text": "Write a test pinning SiLU values: SiLU(−2) ≈ −0.2384, SiLU(1) ≈ 0.7311, SiLU(3) ≈ 2.8577.",
+            "minutes": 5
+          },
+          {
+            "id": "vs-hf",
+            "text": "Test against HF's `Qwen2MLP` with copied weights, in float32 and bfloat16.",
+            "minutes": 12
+          },
+          {
+            "id": "count",
+            "text": "Test the parameter count with the real config dims (no weights needed): 13,074,432.",
+            "minutes": 5
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/mlp.py",
+            "lang": "python",
+            "code": "\"\"\"Qwen2's SwiGLU feed-forward layer.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\nimport torch.nn.functional as F\nfrom torch import nn\n\nfrom folio.model.config import ModelConfig\n\n\nclass Qwen2MLP(nn.Module):\n    def __init__(self, cfg: ModelConfig) -> None:\n        super().__init__()\n        h, i = cfg.hidden_size, cfg.intermediate_size\n        # TODO: gate_proj, up_proj: Linear(h, i, bias=False); down_proj: Linear(i, h, bias=False)\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        # TODO: return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))\n        raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "Matches HF's `Qwen2MLP` exactly in float32 (`torch.equal`) and within tolerance in bfloat16.",
+          "Parameter count with real dims is 13,074,432.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_silu_values",
+            "cases": "F.silu at −2, 0, 1, 3 → −0.2384, 0, 0.7311, 2.8577 (atol 1e-4)."
+          },
+          {
+            "name": "test_matches_hf_mlp",
+            "cases": "Tiny config, input [5, hidden]: equal in float32; atol 1e-2 in bfloat16."
+          },
+          {
+            "name": "test_param_count_real_dims",
+            "cases": "ModelConfig with hidden 896, intermediate 4864 (meta device is fine): 13,074,432 parameters."
+          }
+        ],
+        "hints": [
+          "To count parameters without allocating 50 MB, build the module under `torch.device(\"meta\")`: `with torch.device(\"meta\"): m = Qwen2MLP(cfg)`."
+        ]
+      },
+      "git": {
+        "branch": "a/w3d2-swiglu-mlp",
+        "commits": [
+          "feat(model): add SwiGLU MLP",
+          "test(model): match HF Qwen2MLP"
+        ],
+        "pr_title": "feat(model): SwiGLU MLP (A-W3-D2)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W3-D2 · feat(model): SwiGLU MLP",
+          "body": "Add folio/model/mlp.py with tests.\n\n- [ ] matches HF\n- [ ] 13,074,432 params\n\nMilestone: Week 3 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What are the three projections in Qwen2's MLP and their shapes?",
+          "a": "gate_proj and up_proj: 896 → 4,864; down_proj: 4,864 → 896. No biases."
+        },
+        {
+          "kind": "why",
+          "q": "Why does the MLP matter so much for decode speed?",
+          "a": "It holds 88% of each block's parameters, so it's most of the bytes every decode step must stream from memory. Decode is memory-bandwidth-bound, so MLP weight bytes dominate step time at small batch sizes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if you swap gate_proj and up_proj when loading?",
+          "a": "SiLU is applied to the wrong projection, so the output is a different function. Shapes match, nothing crashes, but outputs no longer match HF."
+        },
+        {
+          "kind": "apply",
+          "q": "How many MLP parameters are in all 24 layers?",
+          "a": "24 × 13,074,432 = 313,786,368 (≈ 63.5% of the 494 M total)."
+        }
+      ],
+      "feynman": "In `notes/a/W3D2.md`, explain what the gate does in SwiGLU using a numeric example with two features.",
+      "interview": [
+        {
+          "q": "What is SwiGLU and why is it used in modern LLMs?",
+          "a": "A gated feed-forward layer: out = W_down(SiLU(W_gate x) ⊙ W_up x). The SiLU-activated gate modulates the up projection element-wise. Shazeer showed GLU variants improve quality over ReLU/GELU MLPs at equal compute; models compensate for the third matrix with a smaller hidden width (Qwen2.5-0.5B: 4,864 for a 896-wide model)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W2-D1",
+            "note": "ModelConfig"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W3-D3",
+            "note": "the decoder block calls this MLP"
+          }
+        ]
+      }
     },
     {
       "id": "A-W3-D3",
       "track": "A",
       "week": 3,
       "day": 3,
-      "title": "Decoder block: pre-norm residual stream; stack 24 layers + final norm + tied LM head",
+      "title": "Decoder block, 24-layer stack and the tied LM head",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "All the parts exist; today they become a model. You assemble the decoder block with its two residual connections, stack 24 of them, add the final norm and the tied output head, and load the real weights with one `load_state_dict` call.",
+      "explainer": "**The block, exactly as Qwen2 does it** (pre-norm):\n\n```\nh = x + self_attn(input_layernorm(x), cos, sin)\ny = h + mlp(post_attention_layernorm(h))\n```\n\nThe [[residual-connection|residual]] adds are the backbone. Each sub-layer reads a normalized copy of the stream and *adds* a correction. Karpathy's segment shows why: with residuals, gradients (in training) and information (in inference) flow straight through the stack. Without them, deep transformers don't train.\n\n**The model:**\n\n```\nx = embed(input_ids)                      # [T, 896]\ncos, sin = rotary.lookup(positions)       # computed once, shared by all layers\nfor layer in layers: x = layer(x, cos, sin)\nx = norm(x)                               # final RMSNorm\nlogits = x @ embed_tokens.weight.T        # tied LM head: [T, 151,936]\n```\n\n**Tied weights, concretely.** There's no `lm_head.weight` in the checkpoint. In PyTorch you can either compute `x @ self.model.embed_tokens.weight.T` directly, or create `lm_head = nn.Linear(896, 151936, bias=False)` and set `lm_head.weight = model.embed_tokens.weight` so both names point at the same tensor. Either way there's one copy in memory: 272 MB in BF16 instead of 544 MB.\n\n**Naming for one-line loading.** Mirror HF's names: `model.embed_tokens`, `model.layers[N].input_layernorm`, `.self_attn`, `.post_attention_layernorm`, `.mlp`, `model.norm`. Then `Qwen2ForCausalLM.from_pretrained(dir)` is: build from `ModelConfig`, `load_state_dict(load_weights(dir), strict=True)`. `strict=True` turns any name mismatch into an immediate error, not a silently random layer.\n\n**Only the last position, later.** For generation you only need the last row of logits. Computing all T rows costs a 896 × 151,936 matmul per token (136 M multiply-adds each). Today return all rows (tomorrow's test needs them); Week 4 adds a `last_only` option.\n\n**Shapes and memory.** In float32 on CPU the model takes about 1.98 GB (494 M × 4 B); in BF16, 0.99 GB. Tests on the tiny config take milliseconds; the `model`-marked test loads the real thing.",
+      "eighty_twenty": {
+        "focus": [
+          "Pre-norm block: x + attn(norm(x)), then + mlp(norm(·)).",
+          "Embed → 24 blocks → final norm → logits via the embedding matrix (tied).",
+          "HF-compatible names + strict loading = no silent mistakes."
+        ],
+        "skip": [
+          "LayerNorm vs RMSNorm differences in Karpathy's segment (we use RMSNorm).",
+          "Dropout (inference doesn't use it).",
+          "Scaling the model up (Karpathy's later chapter)."
+        ]
+      },
+      "resource": {
+        "title": "Let's build GPT: from scratch, in code, spelled out",
+        "author": "Andrej Karpathy (YouTube)",
+        "type": "video",
+        "url": "https://www.youtube.com/watch?v=kCc8FmEb1nY",
+        "locator": "01:24:25–01:37:49: chapters \"feedforward layers of transformer block\" (01:24:25), \"residual connections\" (01:26:48) and \"layernorm (and its relationship to our previous batchnorm)\" (01:32:51). Stop at \"scaling up the model!\" (01:37:49).",
+        "minutes": 14,
+        "focus": [
+          "How the feed-forward layer slots in after attention, per token.",
+          "Residual connections as a \"gradient superhighway\" and why each block adds rather than replaces.",
+          "Pre-norm placement: normalization applied *before* each sub-layer, as in Qwen2."
+        ],
+        "skip": [
+          "The BatchNorm comparison details.",
+          "Dropout."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Chapter list from the video's description (fetched from youtube.com); video length 116 min."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/qwen2.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_qwen2.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class Qwen2DecoderLayer(nn.Module):\n    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor: ...\n\nclass Qwen2Model(nn.Module):   # embed_tokens, layers, norm, rotary\n    def forward(self, input_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:  # [T, hidden]\n\nclass Qwen2ForCausalLM(nn.Module):\n    def __init__(self, cfg: ModelConfig, max_positions: int = 4096) -> None: ...\n    def forward(self, input_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:  # logits [T, vocab]\n    @classmethod\n    def from_pretrained(cls, model_dir: str | Path, dtype: torch.dtype = torch.float32) -> \"Qwen2ForCausalLM\": ...",
+        "tasks": [
+          {
+            "id": "block",
+            "text": "Implement `Qwen2DecoderLayer` with HF's attribute names.",
+            "minutes": 7
+          },
+          {
+            "id": "model",
+            "text": "Implement `Qwen2Model` (embed, RotaryCache, layers, norm) and `Qwen2ForCausalLM` with the tied head.",
+            "minutes": 12
+          },
+          {
+            "id": "load",
+            "text": "Implement `from_pretrained` with `load_state_dict(..., strict=True)` (and handle the absent `lm_head.weight`).",
+            "minutes": 7
+          },
+          {
+            "id": "tests",
+            "text": "Tests: tiny model loads `random_weights` strictly; output shape; layer-0 block matches HF's `Qwen2DecoderLayer`.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/qwen2.py",
+            "lang": "python",
+            "code": "\"\"\"Folio's own Qwen2 forward pass (no KV cache yet).\"\"\"\n\nfrom __future__ import annotations\n\nfrom pathlib import Path\n\nimport torch\nfrom torch import nn\n\nfrom folio.model.attention import Qwen2Attention\nfrom folio.model.config import ModelConfig\nfrom folio.model.layers import RMSNorm\nfrom folio.model.loader import load_weights\nfrom folio.model.mlp import Qwen2MLP\nfrom folio.model.rope import RotaryCache\n\n\nclass Qwen2DecoderLayer(nn.Module):\n    def __init__(self, cfg: ModelConfig) -> None:\n        super().__init__()\n        self.input_layernorm = RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)\n        self.self_attn = Qwen2Attention(cfg)\n        # TODO: post_attention_layernorm, mlp\n\n    def forward(self, x, cos, sin):\n        # TODO: h = x + self_attn(input_layernorm(x), cos, sin); return h + mlp(post_attention_layernorm(h))\n        raise NotImplementedError\n\n\nclass Qwen2Model(nn.Module):\n    def __init__(self, cfg: ModelConfig, max_positions: int) -> None:\n        super().__init__()\n        self.embed_tokens = nn.Embedding(cfg.vocab_size, cfg.hidden_size)\n        self.layers = nn.ModuleList(Qwen2DecoderLayer(cfg) for _ in range(cfg.num_hidden_layers))\n        self.norm = RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)\n        self.rotary = RotaryCache(cfg.head_dim, cfg.rope_theta, max_positions)   # not a module: no weights\n\n    def forward(self, input_ids, positions):\n        # TODO: embed, lookup cos/sin once, run layers, final norm\n        raise NotImplementedError\n\n\nclass Qwen2ForCausalLM(nn.Module):\n    def __init__(self, cfg: ModelConfig, max_positions: int = 4096) -> None:\n        super().__init__()\n        self.cfg = cfg\n        self.model = Qwen2Model(cfg, max_positions)\n\n    def forward(self, input_ids, positions):\n        hidden = self.model(input_ids, positions)\n        # TODO: return hidden @ self.model.embed_tokens.weight.T      (tied LM head)\n        raise NotImplementedError\n\n    @classmethod\n    def from_pretrained(cls, model_dir, dtype=torch.float32):\n        cfg = ModelConfig.from_json(Path(model_dir) / \"config.json\")\n        m = cls(cfg)\n        # TODO: m.load_state_dict(load_weights(model_dir, dtype), strict=True); return m.to(dtype).eval()\n        raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "The tiny model loads `random_weights` with `strict=True` and returns logits of shape [T, vocab].",
+          "Layer 0 matches HF's `Qwen2DecoderLayer` to 1e-5 (float32).",
+          "`from_pretrained` on the real weights succeeds with strict loading (`model` test). CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_tiny_strict_load",
+            "cases": "`load_state_dict(random_weights(tiny_config()), strict=True)` raises nothing."
+          },
+          {
+            "name": "test_logits_shape",
+            "cases": "input_ids of length 5 → logits [5, 256] on the tiny config."
+          },
+          {
+            "name": "test_block_matches_hf",
+            "cases": "HF `Qwen2DecoderLayer(cfg, 0)` with copied weights, same cos/sin and causal mask: atol 1e-5."
+          },
+          {
+            "name": "test_real_from_pretrained (model)",
+            "cases": "Loads without missing/unexpected keys; 494,032,768 parameters (embedding counted once)."
+          }
+        ],
+        "hints": [
+          "`nn.Embedding`'s parameter is named `weight`, so `model.embed_tokens.weight` loads from the checkpoint as-is.",
+          "If `strict=True` complains about `model.rotary...`, make sure RotaryCache isn't an `nn.Module` with registered buffers, or register them with `persistent=False`."
+        ]
+      },
+      "git": {
+        "branch": "a/w3d3-qwen2-model",
+        "commits": [
+          "feat(model): assemble decoder block and full Qwen2 model",
+          "test(model): match HF decoder layer and load weights strictly"
+        ],
+        "pr_title": "feat(model): full Qwen2 model with tied head (A-W3-D3)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W3-D3 · feat(model): full Qwen2 model with tied head",
+          "body": "Add folio/model/qwen2.py.\n\n- [ ] strict loading\n- [ ] block matches HF\n- [ ] logits shape\n\nMilestone: Week 3 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write the two lines of a Qwen2 decoder block.",
+          "a": "h = x + attn(input_layernorm(x)); y = h + mlp(post_attention_layernorm(h))."
+        },
+        {
+          "kind": "why",
+          "q": "Why load with `strict=True`?",
+          "a": "Any mismatch between the checkpoint's names and the model's raises immediately. Without it, a misnamed layer silently keeps its random initialization and the model produces garbage that's hard to trace."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if you create a separate lm_head and copy the embedding into it (instead of sharing)?",
+          "a": "Numerically nothing at load time, but it uses an extra 272 MB (BF16) or 544 MB (float32) of memory, which counts against Folio's memory budget, and the two copies could diverge if one is modified."
+        },
+        {
+          "kind": "apply",
+          "q": "How many multiply-adds does the LM head cost for one token?",
+          "a": "896 × 151,936 = 136,134,656, the same as the embedding table's size."
+        }
+      ],
+      "feynman": "In `notes/a/W3D3.md`, trace one token id from the embedding to its logits, naming every module and the shape at each step.",
+      "interview": [
+        {
+          "q": "What does weight tying mean in a language model?",
+          "a": "The output projection reuses the input embedding matrix (transposed), so logits are dot products between the final hidden state and every token's embedding. It halves the parameters spent on the vocabulary (significant for small models with large vocabularies: 136 M of Qwen2.5-0.5B's 494 M) and often helps quality."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W3-D1",
+            "note": "attention"
+          },
+          {
+            "id": "A-W3-D2",
+            "note": "MLP"
+          },
+          {
+            "id": "A-W2-D2",
+            "note": "RMSNorm"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W3-D4",
+            "note": "full-model logits comparison"
+          }
+        ]
+      }
     },
     {
       "id": "A-W3-D4",
       "track": "A",
       "week": 3,
       "day": 4,
-      "title": "Full-model logits vs HF; layer-by-layer diff debugging with `hidden_states`",
+      "title": "Full-model logits vs Hugging Face, layer by layer",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "The moment of truth: real weights, real prompt, your logits next to Hugging Face's. If they match, Folio's model is correct. If not, you need a method, not luck: compare the hidden state after every layer and find the first one that diverges.",
+      "explainer": "**The test.** Load Qwen2.5-0.5B into both your `Qwen2ForCausalLM` and HF's `AutoModelForCausalLM`, in **float32 on CPU** (to remove precision noise). Run the same prompt through both. Compare logits with `torch.testing.assert_close`.\n\n**Choosing tolerances.** `assert_close` passes when `|actual − expected| ≤ atol + rtol × |expected|` for every element. Its defaults depend on dtype (for float32, rtol 1.3e-6 and atol 1e-5). Across 24 layers, tiny differences in operation order (e.g. SDPA vs eager attention) accumulate, so for full-model logits use something like `atol=1e-3, rtol=1e-3`. That's still far tighter than any real bug, which shows up as differences of 0.1 or more. Also assert the *argmax* (the greedy token) at every position is identical; that's what users would see.\n\n**Bisecting with hidden states.** Call HF with `output_hidden_states=True`: it returns 25 tensors, the embedding output plus the output after each of the 24 layers. (The last one has the final norm applied.) Capture your own per-layer outputs the same way, with a list your forward fills in or a forward hook. Then:\n\n```\nfor i, (ours, ref) in enumerate(zip(our_states, hf_states)):\n    print(i, (ours - ref).abs().max().item())\n```\n\nA correct model shows small numbers that grow slowly (1e-6 … 1e-4). A bug shows a jump at one layer. If layer 0 is already wrong, the problem is in a module you tested only on the tiny config, often something that only the real config exercises (the real rope_theta, 14 heads vs 4).\n\n**Common culprits, in order:** RoPE positions starting at 1 instead of 0; RMSNorm eps; the tied head using a copy that wasn't loaded; attention scale; dtype (comparing BF16 against float32).\n\n**HF's attention implementation.** Ask HF for `attn_implementation=\"eager\"` when debugging, so its attention follows the plain reference path you studied on W3-D1.\n\n**Mark it.** This test needs the real weights (~2 GB of RAM in float32), so it's `@pytest.mark.model`: it runs locally and in the nightly job, not on every PR.",
+      "eighty_twenty": {
+        "focus": [
+          "Compare in float32 on CPU; assert logits close and greedy tokens identical.",
+          "assert_close: |a − e| ≤ atol + rtol·|e|; loosen to ~1e-3 across 24 layers.",
+          "Bisect with output_hidden_states: find the first layer whose diff jumps."
+        ],
+        "skip": [
+          "Comparing in bfloat16 (later, as a separate looser test).",
+          "Performance (Week 4).",
+          "Batch dimensions (Week 5)."
+        ]
+      },
+      "resource": {
+        "title": "torch.testing.assert_close (docstring)",
+        "author": "PyTorch (GitHub source)",
+        "type": "code",
+        "url": "https://github.com/pytorch/pytorch/blob/49749443067ab9d6bc17e00d102e271dc3378e61/torch/testing/_comparison.py#L1415-L1661",
+        "locator": "At commit 4974944: the `assert_close` signature and docstring, lines 1415–1661: the closeness rule, the table of default rtol/atol per dtype, and the examples.",
+        "minutes": 10,
+        "focus": [
+          "The closeness formula and how `rtol` and `atol` combine.",
+          "The default tolerance table for float16, bfloat16 and float32.",
+          "What the error message tells you (greatest absolute and relative difference, and where)."
+        ],
+        "skip": [
+          "Sparse, quantized and complex-tensor details.",
+          "`check_device`, `check_layout` and the other strictness flags."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched torch/testing/_comparison.py at 4974944; `def assert_close(` is at line 1415 and its docstring ends at line 1661. (The rendered docs page is built by JavaScript, so it was verified from source.)"
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/qwen2.py",
+            "action": "edit",
+            "note": "optional per-layer capture"
+          },
+          {
+            "path": "tests/model/test_vs_hf.py",
+            "action": "create"
+          },
+          {
+            "path": "scripts/diff_vs_hf.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def forward(self, input_ids, positions, capture: list[torch.Tensor] | None = None) -> torch.Tensor:\n    \"\"\"If capture is given, append the embedding output and each layer's output (before the final norm).\"\"\"",
+        "tasks": [
+          {
+            "id": "capture",
+            "text": "Add the optional `capture` list to `Qwen2Model.forward`.",
+            "minutes": 5
+          },
+          {
+            "id": "script",
+            "text": "Write `scripts/diff_vs_hf.py`: load both models in float32, run a chat-formatted prompt, print the max abs diff per layer and for the logits.",
+            "minutes": 14
+          },
+          {
+            "id": "debug",
+            "text": "Run it. If any layer jumps, fix the bug (use the hard-part steps). Record the per-layer table in your notes.",
+            "minutes": 10
+          },
+          {
+            "id": "test",
+            "text": "Write the `model` test: logits close (atol/rtol 1e-3) and argmax identical at every position.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "scripts/diff_vs_hf.py",
+            "lang": "python",
+            "code": "\"\"\"Compare Folio's Qwen2 with Hugging Face's, layer by layer (float32, CPU).\"\"\"\n\nimport torch\nfrom transformers import AutoModelForCausalLM, AutoTokenizer\n\nfrom folio.model.qwen2 import Qwen2ForCausalLM\n\nDIR = \"models/Qwen2.5-0.5B-Instruct\"\ntok = AutoTokenizer.from_pretrained(DIR)\ntext = tok.apply_chat_template([{\"role\": \"user\", \"content\": \"What is a KV cache?\"}], tokenize=False, add_generation_prompt=True)\nids = torch.tensor(tok.encode(text))\npos = torch.arange(len(ids))\n\nref = AutoModelForCausalLM.from_pretrained(DIR, torch_dtype=torch.float32, attn_implementation=\"eager\").eval()\nours = Qwen2ForCausalLM.from_pretrained(DIR, torch.float32)\n\nwith torch.no_grad():\n    hf = ref(ids[None], output_hidden_states=True)\n    states: list[torch.Tensor] = []\n    logits = ours(ids, pos, capture=states)\n\n# TODO: for i in range(24): print(i, (states[i] - hf.hidden_states[i][0]).abs().max().item())\n#       (hf.hidden_states[24] has the final norm applied: compare it with norm(states[24]) or skip it)\n# TODO: print the logits max abs diff and whether logits.argmax(-1) == hf.logits[0].argmax(-1) everywhere\n"
+          }
+        ],
+        "acceptance": [
+          "Per-layer diffs grow smoothly with no jump; the table is in `notes/a/W3D4.md`.",
+          "Logits match HF to atol/rtol 1e-3 and greedy tokens are identical at every position.",
+          "The `model` test passes locally. **Week 3 milestone (A): logits match HF.**"
+        ],
+        "tests": [
+          {
+            "name": "test_logits_match_hf (model)",
+            "cases": "Chat-formatted prompt (~30 tokens), float32 CPU: assert_close(atol=1e-3, rtol=1e-3) on [T, 151936]; `torch.equal` on argmax."
+          },
+          {
+            "name": "test_hidden_states_match (model)",
+            "cases": "Layers 0, 12 and 23: max abs diff < 1e-3."
+          }
+        ],
+        "hints": [
+          "`hf.hidden_states` has 25 entries. Index 0 is the embedding output; index i (1–23) is after layer i−1; index 24 is after the last layer *and* the final norm.",
+          "If diffs are ~1e-2 everywhere from layer 0 but greedy tokens match, check you're not in bfloat16 by accident (`next(ours.parameters()).dtype`)."
+        ]
+      },
+      "hard_part": [
+        {
+          "step": "Compare the embedding output only (hidden_states[0]). It should be exact: if not, the weights or ids differ.",
+          "minutes": 5
+        },
+        {
+          "step": "Compare layer 0's output. If wrong, test that layer alone with the real config's dims and random input.",
+          "minutes": 10
+        },
+        {
+          "step": "If layer 0 is right but a later layer jumps, print that layer's attention and MLP outputs separately with hooks.",
+          "minutes": 10
+        },
+        {
+          "step": "Once all layers match, compare final norm + logits, then argmax.",
+          "minutes": 5
+        }
+      ],
+      "git": {
+        "branch": "a/w3d4-logits-vs-hf",
+        "commits": [
+          "feat(model): capture per-layer hidden states",
+          "test(model): full-model logits match Hugging Face",
+          "chore(scripts): add layer-by-layer diff script"
+        ],
+        "pr_title": "test(model): full-model logits match HF (A-W3-D4)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W3-D4 · test(model): full-model logits match HF",
+          "body": "Compare Folio's Qwen2 with HF on real weights.\n\n- [ ] per-layer table in notes\n- [ ] logits within 1e-3, argmax identical\n\nMilestone: Week 3 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How many tensors does HF return in `hidden_states` for Qwen2.5-0.5B, and what is the last one?",
+          "a": "25: the embedding output plus one per layer; the last has the final RMSNorm applied."
+        },
+        {
+          "kind": "why",
+          "q": "Why compare in float32 rather than bfloat16?",
+          "a": "BF16 has only ~3 significant digits, so harmless differences in operation order produce visible noise that hides real bugs. float32 makes correct implementations agree to ~1e-5 per layer, so any bug stands out."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Your logits differ by ~0.3 from layer 0 onwards, but the tiny-config tests all passed. What's a likely cause?",
+          "a": "Something only the real config exercises: rope_theta (1e6 vs a tiny-config value), 14 heads with 2 KV heads (group 7 vs 2), or rms_norm_eps. Re-run the module tests with the real config's dimensions and random weights."
+        },
+        {
+          "kind": "apply",
+          "q": "With atol = 1e-3 and rtol = 1e-3, is a logit of 25.000 vs 25.020 close?",
+          "a": "Allowed difference = 1e-3 + 1e-3 × 25.02 ≈ 0.026. The difference is 0.020, so yes."
+        }
+      ],
+      "feynman": "In `notes/a/W3D4.md`, explain your bisection method so that a teammate could debug a mismatch in your code without you.",
+      "interview": [
+        {
+          "q": "Your reimplementation's outputs don't match the reference. How do you debug it?",
+          "a": "Remove noise first (float32, CPU, eager reference, same inputs), then bisect: compare intermediate activations (embedding output, then each layer's output) and find the first point of divergence; zoom into that layer's sub-modules. Typical culprits are positional encoding layout or offsets, normalization epsilon or dtype order, attention scaling and masking, and weight loading or tying."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W3-D3",
+            "note": "the full model"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W3-D5",
+            "note": "greedy generation on top of correct logits"
+          }
+        ]
+      }
     },
     {
       "id": "A-W3-D5",
       "track": "A",
       "week": 3,
       "day": 5,
-      "title": "Greedy loop (no cache) + chat template; sensible text; first `@pytest.mark.model` test",
+      "title": "Greedy generation without a cache, and a ModelRunner for the engine",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Folio's model talks for the first time: a greedy loop that generates text from a chat prompt and matches Hugging Face token for token. You also wrap it as a `NoCacheRunner` that implements `ModelRunner.execute`, so Track C can put the real model behind the API (C-W3-D5).",
+      "explainer": "**[[greedy-decoding|Greedy]] search.** At each step, take the single most likely next token: `argmax(logits[-1])`. It's deterministic, so it's the right tool for checking correctness. (It also tends to repeat itself on long outputs; Week 4 adds sampling.)\n\n**The loop, without a cache:**\n\n```\nids = prompt_ids\nfor _ in range(max_new_tokens):\n    logits = model(ids, arange(len(ids)))     # the WHOLE sequence, every step\n    nxt = logits[-1].argmax()\n    if nxt in {151645, 151643}: break         # <|im_end|>, <|endoftext|>\n    ids = cat(ids, nxt)\n```\n\nEach step recomputes all previous tokens, which is wasteful, but it's correct and simple, and it's the baseline the KV cache must beat next week. With a 30-token prompt and 64 new tokens, the last step processes 93 tokens to produce 1.\n\n**Matching HF.** `model.generate(ids, max_new_tokens=32, do_sample=False)` is HF's greedy decoding. Remember Qwen2.5-Instruct's `generation_config.json` defaults to sampling (temperature 0.7, top-p 0.8, top-k 20) and a repetition penalty of 1.1; you must pass `do_sample=False` *and* `repetition_penalty=1.0`, or HF won't be doing plain greedy and the comparison is meaningless.\n\n**A ModelRunner for the engine.** Track B's engine calls `runner.execute(sched) -> list[int]`: one new token per sequence. `NoCacheRunner` implements it by running the full forward pass for each sequence in `sched.seqs` (on `seq.all_token_ids`) and taking the argmax. One sequence at a time is fine today; Week 5 replaces it with a batched, cached runner behind the same interface. That's the point of the protocol: B's engine and C's server don't change when A's runner gets faster.\n\n**Text out.** Decode the generated ids with the tokenizer (`skip_special_tokens=True`) and you should get a sensible answer to the chat prompt.",
+      "eighty_twenty": {
+        "focus": [
+          "Greedy = argmax of the last position's logits, repeated until EOS or max_new_tokens.",
+          "HF comparison needs do_sample=False and repetition_penalty=1.0.",
+          "NoCacheRunner implements ModelRunner.execute so the engine can use the real model."
+        ],
+        "skip": [
+          "Beam search.",
+          "Sampling, temperature, top-k/top-p (Week 4).",
+          "Batching several sequences in one forward pass (Week 5)."
+        ]
+      },
+      "resource": {
+        "title": "How to generate text: using different decoding methods for language generation with Transformers",
+        "author": "Patrick von Platen (Hugging Face blog)",
+        "type": "article",
+        "url": "https://huggingface.co/blog/how-to-generate",
+        "locator": "Sections \"Introduction\" and \"Greedy Search\" (stop at \"Beam search\").",
+        "minutes": 7,
+        "focus": [
+          "The auto-regressive factorization of the probability of a sequence.",
+          "The greedy-search tree example: why it can miss a higher-probability sequence.",
+          "The repetition problem shown in the example output."
+        ],
+        "skip": [
+          "Beam search and everything after it (sampling comes in Week 4)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post's source (huggingface/blog how-to-generate.md): Introduction at line 17, Greedy Search at 73, Beam search at 137."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/generate.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/model/runner.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_generate.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "EOS_IDS = frozenset({151645, 151643})\n\ndef greedy_generate(model: Qwen2ForCausalLM, prompt_ids: list[int], max_new_tokens: int, eos_ids=EOS_IDS) -> list[int]: ...\n\nclass NoCacheRunner:\n    \"\"\"ModelRunner without a KV cache: full forward per sequence, greedy.\"\"\"\n    def __init__(self, model: Qwen2ForCausalLM) -> None: ...\n    def execute(self, sched: SchedulerOutput) -> list[int]: ...",
+        "tasks": [
+          {
+            "id": "greedy",
+            "text": "Implement `greedy_generate` under `torch.no_grad()`.",
+            "minutes": 8
+          },
+          {
+            "id": "runner",
+            "text": "Implement `NoCacheRunner.execute`.",
+            "minutes": 6
+          },
+          {
+            "id": "hf-test",
+            "text": "Write the `model` test: first 32 greedy tokens equal HF's `generate(do_sample=False, repetition_penalty=1.0)` for 2 prompts.",
+            "minutes": 12
+          },
+          {
+            "id": "engine-test",
+            "text": "Write a fast test: `LLMEngine(NoCacheRunner(tiny_model))` serves two requests end to end.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR; tell C it's ready for C-W3-D5.",
+            "minutes": 6
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/runner.py",
+            "lang": "python",
+            "code": "\"\"\"Model runners implementing folio.interfaces.ModelRunner.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.interfaces import SchedulerOutput\nfrom folio.model.qwen2 import Qwen2ForCausalLM\n\n\nclass NoCacheRunner:\n    \"\"\"Recomputes the whole sequence every step. Correct but slow: the Week 4 baseline.\"\"\"\n\n    def __init__(self, model: Qwen2ForCausalLM) -> None:\n        self.model = model\n\n    @torch.no_grad()\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        out = []\n        for seq in sched.seqs:\n            ids = torch.tensor(seq.all_token_ids)\n            # TODO: logits = self.model(ids, torch.arange(len(ids))); out.append(int(logits[-1].argmax()))\n        return out\n"
+          }
+        ],
+        "acceptance": [
+          "Greedy output for the test prompts equals HF's first 32 tokens exactly (`model` test).",
+          "The decoded text is a sensible answer (paste it in your notes).",
+          "`NoCacheRunner` passes `isinstance(..., ModelRunner)` and serves requests through B's engine on the tiny model. **Week 3 milestone (A): greedy loop produces sensible text.**"
+        ],
+        "tests": [
+          {
+            "name": "test_greedy_matches_hf (model)",
+            "cases": "Prompts \"What is a KV cache?\" and \"Name three prime numbers.\" (chat-formatted): 32 new tokens identical to HF greedy."
+          },
+          {
+            "name": "test_runner_in_engine",
+            "cases": "Tiny random model: two requests, max_tokens 3 → each finishes with 3 tokens, reason \"length\"."
+          },
+          {
+            "name": "test_stops_at_eos",
+            "cases": "A fake model whose argmax is always 151645 → zero new tokens."
+          }
+        ],
+        "hints": [
+          "If HF's output differs from yours from the first token, check you passed the *same* ids: HF's generate wants a batch dimension, `ids[None]`, and returns prompt + new tokens.",
+          "Pass `attention_mask=torch.ones_like(ids[None])` to HF's generate to silence the padding warning."
+        ]
+      },
+      "git": {
+        "branch": "a/w3d5-greedy-runner",
+        "commits": [
+          "feat(model): add greedy generation without a cache",
+          "feat(model): add NoCacheRunner implementing ModelRunner",
+          "test(model): greedy tokens match HF"
+        ],
+        "pr_title": "feat(model): greedy generation and NoCacheRunner (A-W3-D5)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W3-D5 · feat(model): greedy generation and NoCacheRunner",
+          "body": "Add folio/model/generate.py and runner.py.\n\n- [ ] matches HF greedy\n- [ ] runner works in B's engine\n\nMilestone: Week 3 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which two generate() arguments make HF's Qwen2.5-Instruct decode plain greedy?",
+          "a": "`do_sample=False` and `repetition_penalty=1.0` (the model's generation_config otherwise samples and applies a 1.1 repetition penalty)."
+        },
+        {
+          "kind": "why",
+          "q": "Why build a runner that implements B's ModelRunner protocol now, if it's slow?",
+          "a": "It lets B and C integrate the real model today without waiting for the fast version. When the cached, batched runner arrives (Week 5), it replaces NoCacheRunner behind the same interface with no engine or server changes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if positions restart at 0 for each newly appended token in the no-cache loop?",
+          "a": "Nothing yet: the no-cache loop recomputes the whole sequence with positions 0…n−1 every step. It breaks next week with the KV cache, where the new token must use position n. Getting this right is A-W4-D3's job."
+        },
+        {
+          "kind": "apply",
+          "q": "Prompt 30 tokens, 64 new tokens, no cache: how many token-positions are processed in total?",
+          "a": "Sum of 30 + k for k = 0 … 63 = 64 × 30 + 2,016 = 3,936, versus 30 + 63 = 93 with a KV cache."
+        }
+      ],
+      "feynman": "In `notes/a/W3D5.md`, paste your model's first answer and explain the generation loop and why it gets slower each step.",
+      "interview": [
+        {
+          "q": "What is greedy decoding, and what are its weaknesses?",
+          "a": "At each step pick the argmax token. It's deterministic and cheap, and ideal for correctness checks, but it can miss higher-probability sequences that start with a less likely token, and it tends to produce repetitive, bland text on open-ended prompts. Sampling with temperature, top-k or top-p (or beam search for closed tasks) addresses that."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W3-D4",
+            "note": "logits match HF"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W3-D5",
+            "note": "the real model streams through the API with NoCacheRunner"
+          },
+          {
+            "id": "A-W4-D2",
+            "note": "the KV cache replaces full recomputation"
+          }
+        ]
+      }
     },
     {
       "id": "A-W3-D6",
       "track": "A",
       "week": 3,
       "day": 6,
-      "title": "Integration day (no-cache runner handed to C)",
+      "title": "Integration: logits match HF, static batching, real model streams, tag v0.3",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 3 connects tracks for the first time: Track A's model now runs behind Track B's engine, served by Track C's API. Today you make sure that path works on `main`, see each other's work, and tag v0.3.",
+      "resource": {
+        "title": "Pro Git, 3.6 Git Branching: Rebasing",
+        "author": "Scott Chacon and Ben Straub (git-scm.com)",
+        "type": "docs",
+        "url": "https://git-scm.com/book/en/v2/Git-Branching-Rebasing",
+        "locator": "Sections \"The Basic Rebase\", \"The Perils of Rebasing\" and \"Rebase vs. Merge\". Skip \"More Interesting Rebases\" and \"Rebase When You Rebase\".",
+        "minutes": 10,
+        "focus": [
+          "What `git rebase main` does to your branch's commits.",
+          "The one rule: don't rebase commits others have based work on.",
+          "Why the team uses squash-merge and linear history on main."
+        ],
+        "skip": [
+          "--onto and the other advanced examples."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; it contains the sections The Basic Rebase, More Interesting Rebases, The Perils of Rebasing, Rebase When You Rebase, Rebase vs. Merge."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Rebase your open branches on main if needed, then merge approved Week 3 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, run `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the full `pytest -m model` suite: logits and greedy tests pass on main.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review C's real-model entry point (C-W3-D5): run it yourself.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the per-layer diff table vs HF; the bug you found (or the one you'd expect); greedy output and NoCacheRunner.",
+          "**B (6 min):** batching measurements; static batching's 37.5% example and workload_8 numbers; packed step inputs; the 🚀 detokenization example.",
+          "**C (6 min):** live demo of the real model streaming through the API; the bridge's two threads; a disconnect aborting a request."
+        ],
+        "cross_review": "A reviews C's real-model entry point, B reviews A's logits test, C reviews B's static batching tests.",
+        "milestone": "**Week 3 milestone:** A's logits match HF and greedy text is sensible; B's static batching passes its tests; the real model streams through the API. C tags **v0.3**."
+      },
+      "git": {
+        "branch": "a/w3d6-week3-wrap",
+        "commits": [
+          "docs(notes): add A-W3-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 3 summary (A-W3-D6)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W3-D6 · docs(notes): Week 3 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 3 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three tracks' code runs when a chat request hits the real-model server?",
+          "a": "C (API, bridge), B (engine, scheduler, detokenizer, stop checks) and A (Qwen2 model and NoCacheRunner)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is rebasing a shared branch dangerous, but rebasing your own feature branch fine?",
+          "a": "Rebasing rewrites commits. If others built on the old commits, their history no longer matches and they must untangle it. Your own unpublished (or solo) feature branch has no dependants, so rewriting it before merging is safe."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would make this week's integration fail even though every track's own tests pass?",
+          "a": "Mismatched assumptions at the interfaces: e.g. the runner returning tokens in a different order than sched.seqs, the engine expecting a tokenizer method C's code doesn't pass, or C's code expecting RequestOutput fields B doesn't set. The integration run catches these."
+        },
+        {
+          "kind": "apply",
+          "q": "Why is the real-model server so slow this week, and which day fixes it?",
+          "a": "No KV cache: every token recomputes the whole sequence. A-W4-D2 to D4 add the cache; Week 5 adds batching in the real runner."
+        }
+      ],
+      "feynman": "In `notes/a/W3D6.md`, summarize Week 3 and describe the end-to-end path of a request in your own words.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W3-D5",
+            "note": "NoCacheRunner"
+          },
+          {
+            "id": "B-W3-D5",
+            "note": "static batching"
+          },
+          {
+            "id": "C-W3-D5",
+            "note": "real model via the API"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W4-D1",
+            "note": "Week 4 starts from v0.3"
+          }
+        ]
+      }
     },
     {
       "id": "A-W4-D1",

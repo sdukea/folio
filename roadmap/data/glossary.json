@@ -479,6 +479,12 @@
       "term": "Pydantic",
       "def": "A Python library that validates data against typed classes. FastAPI uses it to parse JSON request bodies and reject invalid ones with a 422 error.",
       "first": "C-W2-D2"
+    },
+    {
+      "slug": "pytest-fixture",
+      "term": "pytest fixture",
+      "def": "A function marked @pytest.fixture that builds something tests need (an engine, a workload). A test receives it by naming it as a parameter; fixtures can be shared across files via conftest.py.",
+      "first": "B-W3-D5"
     }
   ]
 }
