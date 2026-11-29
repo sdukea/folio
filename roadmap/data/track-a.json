@@ -10686,20 +10686,332 @@
       "track": "A",
       "week": 11,
       "day": 1,
-      "title": "Quality axis of the grid runs (perplexity per precision setting)",
+      "title": "Quality axis of the grid: perplexity per precision setting",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "This week the team runs the full experiment grid: precision × users × memory cap. Capacity and latency vary with users and cap; quality doesn't, but it must be measured for exactly the settings the grid uses, on the same commit. Today you produce the grid's quality axis and lock it.",
+      "explainer": "**Why quality is a separate axis.** Perplexity depends on the KV representation, not on how many users share the GPU or the memory cap (requests don't interact numerically: A's conformance tests prove batching is exact). So the grid needs one quality row per **precision setting**, measured once, at the grid's commit.\n\n**The settings** (agree with C on the grid YAML this morning): `fp16`, `int8` (per token per head), and, if Week 12 delivers it, `int4`. Each gets WikiText-2 perplexity (full test split) and teacher-forced agreement against FP16 on 200 ShareGPT prompts (64 reference tokens each).\n\n**How KVQuant reports quality** (today's reading, §4.1). KVQuant's main evaluation reports perplexity on WikiText-2 and C4 for several bit widths alongside the FP16 baseline, with the KV memory each setting needs. Folio's table follows the same idea at a smaller scale: precision, bytes per token, perplexity, Δ vs FP16.\n\n**Locking the grid's commit.** Record the commit hash in `results/quality.json`; C's grid runner refuses to join quality numbers from a different commit unless forced (stale quality numbers after a change to the cache code would be silently wrong). If A-W10-D4's optimizations changed any numerics (they shouldn't: outputs were torch.equal), this is where it would show.\n\n**Bytes per token in the same file.** Add `kv_bytes_per_token` per setting (12,288 / 6,336 / 3,264), so the grid can compute capacity predictions and the quality-vs-memory chart without hard-coding numbers.",
+      "eighty_twenty": {
+        "focus": [
+          "Quality depends on precision only; one row per setting, measured once at the grid's commit.",
+          "Perplexity (full split) + teacher-forced agreement on 200 ShareGPT prompts.",
+          "Record commit and kv_bytes_per_token; the grid refuses stale quality numbers."
+        ],
+        "skip": [
+          "Context-length effects (A-W11-D3).",
+          "Free-running agreement at scale (tomorrow).",
+          "INT4 if Week 12 hasn't happened."
+        ]
+      },
+      "resource": {
+        "title": "KVQuant: Towards 10 Million Context Length LLM Inference with KV Cache Quantization (NeurIPS '24)",
+        "author": "Coleman Hooper et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2401.18079",
+        "locator": "Section 4.1 \"Main Evaluation\" (the perplexity tables and their setup).",
+        "minutes": 10,
+        "focus": [
+          "Which datasets and context lengths the perplexity numbers use.",
+          "How bit width and method are laid out against the FP16 baseline.",
+          "How KV memory per setting is reported."
+        ],
+        "skip": [
+          "4.3 joint weight quantization."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (3.5 Attention Sink-Aware Quantization, 4.1 Main Evaluation, 4.2 Long Context Length Evaluation, 4.4 Performance Analysis and Memory Savings, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/export_quality.py",
+            "action": "edit",
+            "note": "agreement on 200 prompts, bytes, commit"
+          },
+          {
+            "path": "results/quality.json",
+            "action": "edit"
+          },
+          {
+            "path": "folio/bench/quality.schema.json",
+            "action": "edit",
+            "note": "kv_bytes_per_token, commit required"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "agree",
+            "text": "Extend the export with teacher-forced agreement on 200 ShareGPT prompts per setting.",
+            "minutes": 10
+          },
+          {
+            "id": "bytes",
+            "text": "Add kv_bytes_per_token per setting (from the pool classes, not hard-coded) and make commit required.",
+            "minutes": 6
+          },
+          {
+            "id": "run",
+            "text": "Run perplexity + agreement for every grid setting on the T4 at the grid commit.",
+            "minutes": 16
+          },
+          {
+            "id": "ship",
+            "text": "Commit quality.json; tell C the commit hash; push; open the PR.",
+            "minutes": 8
+          }
+        ],
+        "acceptance": [
+          "results/quality.json has perplexity, agreement and kv_bytes_per_token for every grid precision setting at the grid commit.",
+          "The schema requires commit and bytes; the file validates.",
+          "C's grid uses the same commit."
+        ],
+        "tests": [
+          {
+            "name": "test_quality_bytes_match_pools",
+            "cases": "kv_bytes_per_token for fp16/int8 equals 12,288 / 6,336 computed from the pool classes."
+          },
+          {
+            "name": "test_quality_json_valid",
+            "cases": "File validates against the updated schema."
+          }
+        ],
+        "hints": [
+          "Compute bytes per token as pool.bytes_per_block // block_size for each dtype: one source of truth."
+        ]
+      },
+      "git": {
+        "branch": "a/w11d1-grid-quality",
+        "commits": [
+          "bench: quality axis for the experiment grid",
+          "feat(bench): record KV bytes per token and commit in quality.json"
+        ],
+        "pr_title": "bench: grid quality axis (A-W11-D1)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W11-D1 · bench: grid quality axis",
+          "body": "Quality axis for the grid.\n\n- [ ] perplexity + agreement per setting\n- [ ] bytes per token\n- [ ] commit locked\n\nMilestone: Week 11 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Bytes per token for FP16, INT8 and INT4 KV in Qwen2.5-0.5B?",
+          "a": "12,288, 6,336 and 3,264."
+        },
+        {
+          "kind": "why",
+          "q": "Why doesn't the grid need perplexity for every (users, cap) combination?",
+          "a": "Requests don't interact numerically (batching and paging are exact), so quality depends only on the KV precision setting."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What goes wrong if quality.json comes from an older commit than the grid runs?",
+          "a": "A change to the cache code could alter numerics, and the grid would pair new capacity/latency numbers with stale quality numbers, silently."
+        },
+        {
+          "kind": "apply",
+          "q": "INT8 agreement measured on 200 prompts × 64 tokens. How many positions?",
+          "a": "12,800."
+        }
+      ],
+      "feynman": "In `notes/a/W11D1.md`, explain why quality is measured per precision setting only, and how the commit lock protects the grid.",
+      "interview": [
+        {
+          "q": "How did you combine quality and performance measurements?",
+          "a": "Quality (perplexity, agreement) depends only on the KV precision, since batching and paging are numerically exact, so we measured one quality row per precision at the grid's commit and stored it with bytes per token in a schema-validated file; the grid joins it to capacity, latency and energy results by precision, and refuses quality numbers from a different commit."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W10-D5",
+            "note": "quality.json schema"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D2",
+            "note": "grid joins quality"
+          }
+        ]
+      }
     },
     {
       "id": "A-W11-D2",
       "track": "A",
       "week": 11,
       "day": 2,
-      "title": "Greedy agreement vs FP16 on the ShareGPT 1,000-prompt sample",
+      "title": "Greedy agreement vs FP16 on the 1,000-prompt ShareGPT sample",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Perplexity measures text the model reads; users see text the model writes. Today you measure how often INT8 generates the same answer as FP16 on 1,000 real ShareGPT prompts, and how far into the answer they first differ, the most intuitive quality number Folio can quote.",
+      "explainer": "**Greedy decoding** (today's reading). With greedy search the model picks the most likely token at every step: deterministic, so two KV representations can be compared token by token. (Sampling would add randomness that swamps the difference.)\n\n**Three numbers per prompt** (max 128 new tokens, chat template applied):\n- **exact match**: the INT8 output equals the FP16 output entirely;\n- **first divergence**: the index of the first differing token (128 if none);\n- **teacher-forced agreement** (A-W8-D4) on the FP16 output, for comparison.\n\nAggregate over 1,000 prompts: exact-match rate, median and p10 first-divergence, mean agreement, each with a bootstrap 95% CI.\n\n**Why first divergence is informative but harsh.** One near-tie flipped at token 20 changes the rest of the answer, even if both answers are equally good. So report both the divergence distribution *and* a few side-by-side examples of divergent answers (pick 3 at random, not the prettiest) in `docs/experiments/quality.md`, so readers see what a divergence looks like.\n\n**Running it efficiently.** Use Folio's own engine (paged runner, FP16 then INT8) with greedy sampling and continuous batching: 1,000 prompts × 128 tokens is a few minutes on the T4. Use the same prompt sample as C's benchmarks (the fixed 1,000-prompt sample file), so the numbers line up.\n\n**Sanity check first:** FP16 vs FP16 (run twice) must give 100% exact match. If not, something is non-deterministic in the engine (e.g. batch composition changing kernel choices) and that must be understood before comparing INT8.",
+      "eighty_twenty": {
+        "focus": [
+          "Greedy decoding is deterministic: compare FP16 and INT8 outputs token by token.",
+          "Exact-match rate, first-divergence distribution, teacher-forced agreement, with bootstrap CIs.",
+          "Show 3 random divergent examples; FP16-vs-FP16 must match 100% first."
+        ],
+        "skip": [
+          "Judging answer quality with another model.",
+          "Sampling-based comparisons.",
+          "INT4 (Week 12)."
+        ]
+      },
+      "resource": {
+        "title": "Generation strategies",
+        "author": "Hugging Face Transformers documentation",
+        "type": "docs",
+        "url": "https://huggingface.co/docs/transformers/en/generation_strategies",
+        "locator": "Section \"Basic decoding methods\": \"Greedy search\" and \"Sampling\".",
+        "minutes": 6,
+        "focus": [
+          "What greedy search picks at each step.",
+          "Why it's deterministic and how sampling differs.",
+          "Typical failure modes of greedy (repetition)."
+        ],
+        "skip": [
+          "Beam search and custom generation methods."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Basic decoding methods, Greedy search, Sampling, Beam search, Custom generation methods, …"
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/greedy_agreement.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/model/quality.py",
+            "action": "edit",
+            "note": "first_divergence, bootstrap_ci"
+          },
+          {
+            "path": "results/quality/greedy_agreement.json",
+            "action": "create"
+          }
+        ],
+        "signatures": "def first_divergence(a: list[int], b: list[int]) -> int: ...\ndef bootstrap_ci(values: list[float], stat=statistics.mean, n: int = 2000, seed: int = 0) -> tuple[float, float]: ...",
+        "tasks": [
+          {
+            "id": "helpers",
+            "text": "Implement first_divergence and bootstrap_ci.",
+            "minutes": 7
+          },
+          {
+            "id": "script",
+            "text": "Write the script: engine runs (FP16 twice, INT8 once), per-prompt metrics, aggregates with CIs, 3 random examples.",
+            "minutes": 13
+          },
+          {
+            "id": "run",
+            "text": "Run on the T4 with the shared 1,000-prompt sample.",
+            "minutes": 10
+          },
+          {
+            "id": "write",
+            "text": "Add the results and examples to docs/experiments/quality.md; commit, push, open the PR.",
+            "minutes": 10
+          }
+        ],
+        "acceptance": [
+          "FP16 vs FP16 gives 100% exact match on 1,000 prompts (or the non-determinism is explained).",
+          "INT8 vs FP16 exact-match rate, first-divergence median/p10 and agreement are reported with bootstrap CIs.",
+          "Three random divergent examples are shown side by side."
+        ],
+        "tests": [
+          {
+            "name": "test_first_divergence",
+            "cases": "[1,2,3] vs [1,2,4] → 2; identical → len; different lengths [1,2] vs [1,2,3] → 2."
+          },
+          {
+            "name": "test_bootstrap_ci",
+            "cases": "Constant values → CI collapses to the value; seeded → reproducible bounds."
+          }
+        ],
+        "hints": [
+          "Pick the 3 examples with `random.Random(0).sample(divergent_ids, 3)` so the choice is reproducible and not cherry-picked."
+        ]
+      },
+      "git": {
+        "branch": "a/w11d2-greedy-agreement",
+        "commits": [
+          "feat(model): first divergence and bootstrap CIs",
+          "bench: greedy agreement INT8 vs FP16 on 1,000 ShareGPT prompts"
+        ],
+        "pr_title": "bench: greedy agreement on ShareGPT (A-W11-D2)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W11-D2 · bench: greedy agreement on ShareGPT",
+          "body": "Greedy agreement.\n\n- [ ] FP16 self-match 100%\n- [ ] INT8 metrics with CIs\n- [ ] random examples\n\nMilestone: Week 11 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What is first divergence?",
+          "a": "The index of the first token where the two greedy outputs differ (the output length if they never do)."
+        },
+        {
+          "kind": "why",
+          "q": "Why run FP16 against itself before comparing INT8?",
+          "a": "To prove the engine is deterministic; otherwise INT8's divergences could be caused by non-determinism (batch composition, kernel choice) rather than quantization."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Why choose divergent examples at random?",
+          "a": "Hand-picked examples bias the impression (best or worst cases); a seeded random sample is representative and reproducible."
+        },
+        {
+          "kind": "apply",
+          "q": "1,000 prompts, 612 exact matches. Exact-match rate?",
+          "a": "61.2%."
+        }
+      ],
+      "feynman": "In `notes/a/W11D2.md`, explain the difference between exact match, first divergence and teacher-forced agreement, with your numbers.",
+      "interview": [
+        {
+          "q": "How often does your INT8 model produce the same output as FP16?",
+          "a": "On 1,000 real ShareGPT prompts with greedy decoding (128 tokens), we report the exact-match rate, the first-divergence distribution and teacher-forced agreement with bootstrap CIs (quote numbers). Divergences usually start from near-ties and then cascade, so we also show random side-by-side examples; FP16 against itself matched 100%, ruling out engine non-determinism."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W11-D1",
+            "note": "grid commit"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W11-D4",
+            "note": "quality charts"
+          }
+        ]
+      }
     },
     {
       "id": "A-W11-D3",
@@ -10709,17 +11021,332 @@
       "title": "Perplexity vs context length under INT8",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Quantization error accumulates in attention over more cached tokens, so INT8 could hold up at 256 tokens and degrade at 4,096. Today you measure perplexity as a function of context length for FP16 and INT8, up to Qwen's practical limit on the T4.",
+      "explainer": "**Why context length might matter.** Each query attends over all cached keys and values. Quantization error per key is small, but with thousands of keys the attention distribution can shift, especially if a few tokens get most of the weight.\n\n**Attention sinks** (today's reading). Xiao et al. found that LLMs put large attention weight on the **initial tokens** of a sequence (\"attention sinks\"), regardless of their content; removing their KV from a sliding window makes perplexity surge (§3.1). For quantization this means the first few tokens' K/V matter disproportionately. KVQuant (§3.5) keeps the first token in full precision for this reason. Folio quantizes all tokens equally; today's measurement shows whether that hurts at long contexts.\n\n**The experiment.** Evaluate perplexity with **non-overlapping** windows of length L ∈ {256, 512, 1,024, 2,048, 4,096}, scoring only the **last 256 tokens** of each window (so every scored token has at least L − 256 tokens of context and the scored set is comparable across L). Use the same set of window end positions for all L (aligned at the window end), up to a fixed token budget (e.g. 100 windows per L). FP16 and INT8 (fake-quant path).\n\n**Plot** PPL vs L for both (log x), and the relative gap vs L. Typically perplexity *falls* with more context (the model sees more) for both; the question is whether the gap grows.\n\n**Optional, if time:** an \"INT8 with sink\" variant keeping the first 4 tokens' K/V in FP16 (fake-quant only), to see if it closes any gap at 4,096.\n\n**Memory note.** At L = 4,096 a single sequence's KV is 4,096 × 12,288 B ≈ 50 MB in FP16: fine; the activation memory of a 4,096-token forward pass is the larger concern on the T4, so run with batch 1.",
+      "eighty_twenty": {
+        "focus": [
+          "Quantization error could accumulate over more cached keys.",
+          "Attention sinks: initial tokens get large attention weight; KVQuant keeps them in full precision.",
+          "Same scored positions (last 256 tokens), contexts 256…4,096; plot PPL and the gap vs L."
+        ],
+        "skip": [
+          "Context extension beyond the model's trained length.",
+          "StreamingLLM's rolling cache.",
+          "Needle-in-a-haystack tests."
+        ]
+      },
+      "resource": {
+        "title": "Efficient Streaming Language Models with Attention Sinks (ICLR '24)",
+        "author": "Guangxuan Xiao et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2309.17453",
+        "locator": "Section 3.1 \"The Failure of Window Attention and Attention Sinks\" (Identifying the Point of Perplexity Surge; Why do LLMs break when removing initial tokens' KV?; LLMs attend to Initial Tokens as Attention Sinks).",
+        "minutes": 10,
+        "focus": [
+          "What happens to perplexity when initial tokens' KV is evicted.",
+          "The attention-sink explanation.",
+          "Why sinks are about position, not content."
+        ],
+        "skip": [
+          "3.2–3.3 (rolling cache, pre-training with a sink token) and experiments."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version; §3.1 \"The Failure of Window Attention and Attention Sinks\" with the three named paragraphs is present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/perplexity.py",
+            "action": "edit",
+            "note": "fixed-tail windows by context length"
+          },
+          {
+            "path": "scripts/ppl_vs_context.py",
+            "action": "create"
+          },
+          {
+            "path": "results/quality/ppl_vs_context.json",
+            "action": "create"
+          }
+        ],
+        "signatures": "def tail_windows(n_tokens: int, context: int, tail: int = 256, n_windows: int = 100, max_context: int = 4096) -> list[tuple[int, int]]:\n    \"\"\"(begin, end) pairs with ends aligned across contexts; score the last `tail` tokens.\"\"\"",
+        "tasks": [
+          {
+            "id": "windows",
+            "text": "Implement tail_windows (ends shared across context lengths) and scoring of the last 256 tokens.",
+            "minutes": 10
+          },
+          {
+            "id": "script",
+            "text": "Write the script for L in 256…4,096, FP16 and INT8 (optional sink variant).",
+            "minutes": 10
+          },
+          {
+            "id": "run",
+            "text": "Run on the T4 (batch 1) and plot PPL and relative gap vs L.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit results and plot with a paragraph in quality.md; push; open the PR.",
+            "minutes": 8
+          }
+        ],
+        "acceptance": [
+          "Perplexity for FP16 and INT8 at L = 256…4,096 with identical scored positions is committed.",
+          "A plot shows PPL and the relative INT8 gap vs context length.",
+          "quality.md states whether the gap grows with context (and the sink variant's effect, if run)."
+        ],
+        "tests": [
+          {
+            "name": "test_tail_windows_aligned",
+            "cases": "Ends identical for L = 256 and 1,024; each window length equals L; begins ≥ 0."
+          },
+          {
+            "name": "test_scored_count",
+            "cases": "Each window scores exactly 256 tokens."
+          }
+        ],
+        "hints": [
+          "Choose window ends starting at 4,096 so even the longest context fits; then all L share the same ends and scored tokens."
+        ]
+      },
+      "git": {
+        "branch": "a/w11d3-ppl-context",
+        "commits": [
+          "feat(model): fixed-tail perplexity windows by context length",
+          "bench: perplexity vs context length for FP16 and INT8"
+        ],
+        "pr_title": "bench: perplexity vs context length (A-W11-D3)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W11-D3 · bench: perplexity vs context length",
+          "body": "PPL vs context.\n\n- [ ] aligned windows\n- [ ] FP16/INT8 to 4,096\n- [ ] gap plot\n\nMilestone: Week 11 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What is an attention sink?",
+          "a": "Initial tokens that receive large attention weight regardless of their content; evicting their KV makes perplexity surge."
+        },
+        {
+          "kind": "why",
+          "q": "Why score the same last-256-token positions at every context length?",
+          "a": "So differences in perplexity come from the amount of context, not from scoring different text."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would scoring all tokens of each window do to the comparison?",
+          "a": "Short windows include tokens with little context while long windows mostly don't, so the numbers would mix the context effect with which tokens are scored."
+        },
+        {
+          "kind": "apply",
+          "q": "FP16 KV for one 4,096-token sequence?",
+          "a": "4,096 × 12,288 B = 50,331,648 B ≈ 48 MiB."
+        }
+      ],
+      "feynman": "In `notes/a/W11D3.md`, explain how context length could interact with KV quantization, and what you found.",
+      "interview": [
+        {
+          "q": "Does KV-cache quantization get worse at long context?",
+          "a": "It can, since each query aggregates error over more cached keys, and initial 'attention sink' tokens get outsized weight (some methods keep them in full precision). We measured perplexity with identical scored positions at context lengths from 256 to 4,096 for FP16 and INT8 and reported the relative gap vs length (quote it)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D5",
+            "note": "perplexity harness"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W11-D4",
+            "note": "quality charts"
+          }
+        ]
+      }
     },
     {
       "id": "A-W11-D4",
       "track": "A",
       "week": 11,
       "day": 4,
-      "title": "Quality results notebook + charts",
+      "title": "Quality results notebook and charts",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Track A now has five kinds of quality evidence: the quality table, per-layer error, greedy agreement, perplexity vs context, and the profiling results. Today you turn them into a small set of clear charts, with honest uncertainty, generated from results files through C's chart spec.",
+      "explainer": "**Show uncertainty properly** (today's reading). Wilke's chapter on visualizing uncertainty covers error bars and confidence bands for point estimates, and warns that readers misread uncertainty easily: say what the bars mean (95% CI of the mean? standard deviation?) in every caption, and prefer showing the distribution when it's informative.\n\n**Track A's charts** (each one message, each in the spec):\n1. **Quality vs memory**: x = KV bytes per token (log), y = perplexity, one point per precision with its CI, labelled. Message: INT8 halves memory for a tiny quality cost.\n2. **First divergence distribution**: histogram or ECDF of first-divergence position (INT8 vs FP16) on 1,000 prompts, with the exact-match share annotated.\n3. **PPL vs context**: FP16 and INT8 lines, plus the relative gap on a second axis or panel.\n4. **Per-layer sensitivity**: bars by layer (from A-W10-D2).\n5. **Decode-step breakdown**: stacked bars FP16 vs INT8, before and after A-W10-D4.\n\n**The notebook** (`notebooks/quality_results.ipynb`) is for exploration and narrative; the **charts themselves come from `folio.bench.plots`** via the spec, so the workflow regenerates them. The notebook calls the same functions and adds commentary.\n\n**Figure hygiene checklist** (from last week's integration reading): message in the title, caption with what the bars mean and the data source, axes labelled with units, no 3D, no unnecessary colour, consistent colours for FP16/INT8 across all charts (define them once in plots.py).",
+      "eighty_twenty": {
+        "focus": [
+          "Every caption says what the uncertainty marks mean.",
+          "Five charts, one message each: quality vs memory, divergence ECDF, PPL vs context, per-layer, decode breakdown.",
+          "Charts come from plots.py via the spec; the notebook narrates; consistent FP16/INT8 colours."
+        ],
+        "skip": [
+          "Interactive charts.",
+          "Hypothetical outcome plots.",
+          "Styling beyond the checklist."
+        ]
+      },
+      "resource": {
+        "title": "Fundamentals of Data Visualization, Chapter 16 \"Visualizing uncertainty\"",
+        "author": "Claus O. Wilke",
+        "type": "article",
+        "url": "https://clauswilke.com/dataviz/visualizing-uncertainty.html",
+        "locator": "Sections 16.1 \"Framing probabilities as frequencies\" and 16.2 \"Visualizing the uncertainty of point estimates\".",
+        "minutes": 10,
+        "focus": [
+          "Error bars vs confidence bands vs distributions.",
+          "Stating what an error bar represents.",
+          "How readers misinterpret uncertainty displays."
+        ],
+        "skip": [
+          "16.3 curve fits and 16.4 hypothetical outcome plots."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the chapter; headings 16.1 Framing probabilities as frequencies, 16.2 Visualizing the uncertainty of point estimates, 16.3 Visualizing the uncertainty of curve fits, 16.4 Hypothetical outcome plots."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "five quality charts, shared colours"
+          },
+          {
+            "path": "results/charts/spec.json",
+            "action": "edit"
+          },
+          {
+            "path": "notebooks/quality_results.ipynb",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "colours",
+            "text": "Define shared colours per KV dtype in plots.py; use them everywhere.",
+            "minutes": 4
+          },
+          {
+            "id": "charts",
+            "text": "Implement the five chart types and add them to the spec.",
+            "minutes": 20
+          },
+          {
+            "id": "notebook",
+            "text": "Write the notebook narrative around them.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Render via the charts command; commit; push; open the PR (reviewer: C).",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "Five quality charts are generated from results files via the spec with captions stating what uncertainty marks mean.",
+          "FP16/INT8 colours are consistent across all charts.",
+          "The notebook explains each chart in 2–3 sentences."
+        ],
+        "tests": [
+          {
+            "name": "test_quality_charts_render",
+            "cases": "Synthetic inputs for each of the five types → PNG/SVG written."
+          },
+          {
+            "name": "test_spec_validates",
+            "cases": "Spec with the new chart types validates; inputs exist."
+          }
+        ],
+        "hints": [
+          "An ECDF (sorted values vs fraction ≤ value) shows the first-divergence distribution without choosing bin widths."
+        ]
+      },
+      "git": {
+        "branch": "a/w11d4-quality-charts",
+        "commits": [
+          "feat(bench): quality result charts with shared dtype colours",
+          "docs: quality results notebook"
+        ],
+        "pr_title": "feat(bench): quality charts (A-W11-D4)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W11-D4 · feat(bench): quality charts",
+          "body": "Quality charts.\n\n- [ ] five charts in spec\n- [ ] captions state CI meaning\n- [ ] notebook\n\nMilestone: Week 11 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What must every caption with error bars state?",
+          "a": "What the bars represent (e.g. 95% CI of the mean over 3 repeats) and the data source."
+        },
+        {
+          "kind": "why",
+          "q": "Why plot perplexity against bytes per token rather than against the precision name?",
+          "a": "It shows the trade-off quantitatively: how much memory each setting saves for how much quality, which is the research question."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What goes wrong if FP16 is blue in one chart and orange in another?",
+          "a": "Readers carry colour meaning across charts and will misread comparisons; consistent colours prevent it."
+        },
+        {
+          "kind": "apply",
+          "q": "Which chart type shows the first-divergence distribution without binning choices?",
+          "a": "An ECDF (empirical cumulative distribution function)."
+        }
+      ],
+      "feynman": "In `notes/a/W11D4.md`, write the caption of the quality-vs-memory chart and explain each word.",
+      "interview": [
+        {
+          "q": "How did you present the quality cost of quantization?",
+          "a": "A quality-vs-memory chart (perplexity against KV bytes per token, with confidence intervals) plus the distribution of greedy first-divergence positions on 1,000 real prompts, perplexity vs context length and per-layer sensitivity, all generated from results files with captions that state what the uncertainty marks mean."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W11-D2",
+            "note": "agreement"
+          },
+          {
+            "id": "A-W11-D3",
+            "note": "ppl vs context"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D4",
+            "note": "research results include quality charts"
+          }
+        ]
+      }
     },
     {
       "id": "A-W11-D5",
@@ -10729,57 +11356,968 @@
       "title": "A's results section for `docs/design.md`",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "The quality evidence exists; now it needs to be read. Today you write Track A's results section of `docs/design.md`: what INT8 costs in quality, where the error comes from, and what it costs in speed, each claim tied to a chart and a results file.",
+      "explainer": "**A results section answers three questions per finding:** what did we measure, what did we find, and why does it matter (today's reading: \"answer what, why, and how\"). Each paragraph covers one finding, opens with a sentence that states it, and cites the chart and results file.\n\n**Structure for Track A's section** (`docs/design.md` → \"Results: model and quality\"):\n1. one-paragraph summary a recruiter could read alone;\n2. one paragraph per finding (below), each: the claim with numbers and CIs → the evidence (chart, results path) → the explanation (mechanism) → the caveat;\n3. a short \"what we'd do next\" list.\n\n**Track A's findings:** INT8's perplexity cost on WikiText-2; greedy exact-match and first divergence on ShareGPT; whether the gap grows with context; which layers carry the error and whether mixed precision helps; the decode-time cost of dequantization before and after optimization; and the null result that block size doesn't affect quality.\n\n**Rules.** Every number traces to a committed results file. Claims no stronger than the CIs. Negative or null results are reported, not hidden (\"SJF did not raise goodput within our CIs\" is a finding). Under 800 words.",
+      "eighty_twenty": {
+        "focus": [
+          "Per finding: claim with numbers → evidence (chart + file) → mechanism → caveat.",
+          "Opening sentence states the finding; one topic per paragraph.",
+          "Null results reported; every number traceable; under 800 words."
+        ],
+        "skip": [
+          "The final README polish (Week 13).",
+          "New experiments.",
+          "Formatting beyond Markdown."
+        ]
+      },
+      "resource": {
+        "title": "Technical Writing One: Paragraphs",
+        "author": "Google for Developers",
+        "type": "docs",
+        "url": "https://developers.google.com/tech-writing/one/paragraphs",
+        "locator": "Sections \"Write a great opening sentence\", \"Focus each paragraph on a single topic\", \"Don't make paragraphs too long or too short\" and \"Answer what, why, and how\".",
+        "minutes": 8,
+        "focus": [
+          "Opening sentences that state the point.",
+          "One topic per paragraph.",
+          "What, why and how in technical paragraphs."
+        ],
+        "skip": [
+          "The exercises (do one if time allows)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Write a great opening sentence, Focus each paragraph on a single topic, Don't make paragraphs too long or too short, Answer what, why, and how."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "Results: model and quality"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "outline",
+            "text": "Outline the summary and one line per finding with its evidence path.",
+            "minutes": 6
+          },
+          {
+            "id": "write",
+            "text": "Write the section (findings below).",
+            "minutes": 24
+          },
+          {
+            "id": "trace",
+            "text": "Check every number against its results file; mark claims with their CI.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR (both teammates review).",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "docs/design.md has a \"Results: model and quality\" section with a summary and one paragraph per finding.",
+          "Every number links to a committed results file or chart; claims are within CIs; null results are stated.",
+          "A teammate can explain each finding after reading it once."
+        ],
+        "tests": [
+          {
+            "name": "docs link check",
+            "cases": "Every results/… path cited in the section exists."
+          }
+        ],
+        "hints": [
+          "Findings to cover: INT8 perplexity Δ with CI; Greedy exact match and divergence; Gap vs context length; Per-layer sensitivity and mixed precision; Dequant overhead before/after; Block-size invariance (null result)."
+        ]
+      },
+      "git": {
+        "branch": "a/w11d5-results-a",
+        "commits": [
+          "docs(design): Track A results section"
+        ],
+        "pr_title": "docs(design): model and quality results (A-W11-D5)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W11-D5 · docs(design): model and quality results",
+          "body": "Results section.\n\n- [ ] summary\n- [ ] findings with evidence\n- [ ] numbers traced\n\nMilestone: Week 11 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What three questions should each results paragraph answer?",
+          "a": "What was measured, what was found (with numbers), and why it matters (mechanism and implication)."
+        },
+        {
+          "kind": "why",
+          "q": "Why include the block-size null result?",
+          "a": "It's evidence that paging is exact, and null results prevent readers from assuming a hidden effect; omitting them biases the picture."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with 'INT8 has negligible quality loss'?",
+          "a": "'Negligible' isn't a number; state the measured Δ with its CI and let readers judge."
+        },
+        {
+          "kind": "apply",
+          "q": "Write an opening sentence for the perplexity finding.",
+          "a": "\"INT8 KV caching raised WikiText-2 perplexity by X% (95% CI …) relative to FP16.\" (with the measured numbers)"
+        }
+      ],
+      "feynman": "In `notes/a/W11D5.md`, give your 90-second spoken summary of Track A's results.",
+      "interview": [
+        {
+          "q": "Summarize what you found about INT8 KV quality.",
+          "a": "On Qwen2.5-0.5B, INT8 per-token-per-head KV raised WikiText-2 perplexity by about X% (CI), matched FP16's greedy output exactly on Y% of 1,000 ShareGPT prompts with first divergences usually late, didn't degrade noticeably with context up to 4,096 (or: grew by Z%), and concentrated its error in a few layers; dequantization cost W% decode time after optimization."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W11-D4",
+            "note": "quality charts"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W13-D2",
+            "note": "final design.md"
+          }
+        ]
+      }
     },
     {
       "id": "A-W11-D6",
       "track": "A",
       "week": 11,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: all Should items done, research results, tag v0.11",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 11 finishes every Should item: the experiment grid has run, the research question has a numerical answer, and every track has a results section. Today the team audits the results for honesty, agrees on the headline numbers, and tags v0.11.",
+      "resource": {
+        "title": "Systems Benchmarking Crimes",
+        "author": "Gernot Heiser",
+        "type": "article",
+        "url": "https://gernot-heiser.org/benchmarking-crimes.html",
+        "locator": "Section \"Dishonest presentation of results\" and the \"Benchmarking Best Practice\" checklist.",
+        "minutes": 8,
+        "focus": [
+          "Presenting results honestly.",
+          "A checklist to apply to every chart and claim.",
+          "Relative vs absolute numbers."
+        ],
+        "skip": [
+          "Further reading."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Benchmarking Crimes, Dishonest presentation of results, Benchmarking Best Practice (General rules, Test data and results, Statistics, Timing), Further Information."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 11 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Check every quality number in research.md and the README against quality.json.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Results review (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Audit C's research charts against today's checklist.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Results review, 20 min:** C presents the research answer and goodput (6 min); A presents quality (5 min); B presents scheduling and fairness (5 min); 4 minutes to agree on the three headline numbers for the README.",
+          "**A:** quality vs memory, greedy agreement, context-length effect.",
+          "**B:** policy × cap, preemption cost, parameter Pareto front, fairness. **C:** grid, research charts, goodput."
+        ],
+        "cross_review": "A audits C's charts, B audits A's, C audits B's against the benchmarking-crimes checklist: all cells shown, baselines present, variance reported, absolute numbers, claims within CIs.",
+        "milestone": "**Week 11 milestone: all Should items done.** The precision × users × cap grid ran end to end; the research question is answered with capacity, latency, energy, quality and goodput; every track has a results section. C tags **v0.11**. Week 12 is Stretch or catch-up."
+      },
+      "git": {
+        "branch": "a/w11d6-week11-wrap",
+        "commits": [
+          "docs(notes): add A-W11-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 11 summary (A-W11-D6)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W11-D6 · docs(notes): Week 11 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 11 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three headline numbers did the team pick for the README?",
+          "a": "Typically: users served at 2 GiB (FP16 vs INT8), the goodput ratio, and the perplexity change, each with its CI (exact numbers from results)."
+        },
+        {
+          "kind": "why",
+          "q": "Why audit another track's charts rather than your own?",
+          "a": "Fresh eyes catch missing baselines, unexplained error bars and overstated claims that the author no longer notices."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What should happen to Week 12 if any Should item is unfinished?",
+          "a": "Week 12 becomes catch-up: Stretch items are dropped first, per the cut list."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Stretch item is first in the cut list?",
+          "a": "Adaptive precision (Week 12 items go first: adaptive precision, INT4, slack-SLO, chunked prefill, prefix caching, LMSYS, Azure, lm-eval, /metrics)."
+        }
+      ],
+      "feynman": "In `notes/a/W11D6.md`, write your track's one-sentence headline result and the evidence behind it.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W11-D5",
+            "note": "A results"
+          },
+          {
+            "id": "B-W11-D5",
+            "note": "B results"
+          },
+          {
+            "id": "C-W11-D5",
+            "note": "goodput grid"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W12-D1",
+            "note": "Week 12 starts from v0.11"
+          }
+        ]
+      }
     },
     {
       "id": "A-W12-D1",
       "track": "A",
       "week": 12,
       "day": 1,
-      "title": "INT4 nibble packing: pack/unpack two values per byte",
+      "title": "INT4 nibble packing: two values per byte",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "INT4 would halve the KV cache again (3,264 bytes per token instead of 6,336), but PyTorch has no 4-bit integer type. Today you build the foundation: packing two 4-bit codes into each byte and unpacking them exactly, with tests that prove it round-trips.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**4-bit symmetric codes.** With bits = 4, `qmax = 7`, so codes lie in −7…7 (Folio's quantizer already supports `bits=4`). Store each code as an **unsigned nibble** by adding an offset of 8: u = q + 8 ∈ 1…15 (0 unused, which is harmless).\n\n**Packing.** For a tensor whose last dimension is even (head_dim 64 → 32 bytes):\n\n```\nlo = u[..., 0::2]                     # even positions\nhi = u[..., 1::2]                     # odd positions\npacked = (lo | (hi << 4)).to(torch.uint8)     # one byte holds two codes\n```\n\n**Unpacking.**\n\n```\nlo = packed & 0x0F\nhi = (packed >> 4) & 0x0F\nu = torch.stack([lo, hi], dim=-1).flatten(-2)  # interleave back to original order\nq = u.to(torch.int8) - 8\n```\n\nToday's reading is the reference for `torch.bitwise_left_shift` (the `<<` operator on tensors) and its semantics for integer dtypes. Do the shifts on `uint8` (or a wider int) so no sign bits leak: shifting a negative int8 left is where bugs hide.\n\n**Bytes.** Per token: 2 (K, V) × 24 layers × 2 heads × (64 / 2 code bytes + 2 scale bytes) = 96 × 34 = **3,264**. Per 16-token block: 52,224 bytes, so a 2 GiB budget holds 17,060 blocks (266 users of 1,024 tokens, vs 137 for INT8).",
+      "eighty_twenty": {
+        "focus": [
+          "4-bit codes −7…7 stored as unsigned nibbles (q + 8).",
+          "Pack even/odd positions into low/high nibbles; unpack with masks and shifts on uint8.",
+          "3,264 B/token; 52,224 B per block; 17,060 blocks at 2 GiB."
+        ],
+        "skip": [
+          "Non-uniform 4-bit formats (NF4).",
+          "Custom kernels for packed attention.",
+          "Asymmetric INT4."
+        ]
+      },
+      "resource": {
+        "title": "torch.bitwise_left_shift",
+        "author": "PyTorch documentation",
+        "type": "docs",
+        "url": "https://docs.pytorch.org/docs/stable/generated/torch.bitwise_left_shift.html",
+        "locator": "The whole entry: signature, the formula, supported dtypes and the example.",
+        "minutes": 4,
+        "focus": [
+          "What left shift computes for integer tensors.",
+          "Broadcasting of the shift amount.",
+          "Which dtypes are supported."
+        ],
+        "skip": [
+          "Nothing: it's a short page."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page (2.15 docs); signature torch.bitwise_left_shift(input, other, *, out=None) present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/cache/int4.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/cache/test_int4_pack.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def pack_int4(q: torch.Tensor) -> torch.Tensor:\n    \"\"\"int8 codes in [-7, 7], last dim even → uint8 with last dim halved.\"\"\"\n\ndef unpack_int4(packed: torch.Tensor) -> torch.Tensor:\n    \"\"\"Inverse of pack_int4 → int8 codes.\"\"\"",
+        "tasks": [
+          {
+            "id": "pack",
+            "text": "Implement pack_int4 and unpack_int4 (shifts on uint8).",
+            "minutes": 10
+          },
+          {
+            "id": "tests",
+            "text": "Round-trip tests (exhaustive over all code pairs, random tensors, shapes).",
+            "minutes": 12
+          },
+          {
+            "id": "bytes",
+            "text": "Add int4_kv_bytes_per_token and test 3,264.",
+            "minutes": 5
+          },
+          {
+            "id": "quant",
+            "text": "End-to-end: quantize_symmetric(bits=4) → pack → unpack → dequantize equals quantize → dequantize.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/cache/int4.py",
+            "lang": "python",
+            "code": "\"\"\"Pack two signed 4-bit codes per byte.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nOFFSET = 8\n\n\ndef pack_int4(q: torch.Tensor) -> torch.Tensor:\n    assert q.shape[-1] % 2 == 0\n    u = (q.to(torch.int16) + OFFSET).to(torch.uint8)       # 1..15\n    lo, hi = u[..., 0::2], u[..., 1::2]\n    # TODO: return lo | (hi << 4)\n    raise NotImplementedError\n\n\ndef unpack_int4(packed: torch.Tensor) -> torch.Tensor:\n    lo = packed & 0x0F\n    hi = (packed >> 4) & 0x0F\n    # TODO: interleave lo, hi back; convert to int8 and subtract OFFSET\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "pack_int4/unpack_int4 round-trip exactly for every pair of codes in −7…7 and for random tensors of several shapes.",
+          "int4_kv_bytes_per_token == 3,264 for Qwen's config.",
+          "Quantize → pack → unpack → dequantize equals quantize → dequantize. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_exhaustive_pairs",
+            "cases": "All 15 × 15 pairs (a, b) → unpack(pack([a, b])) == [a, b]."
+          },
+          {
+            "name": "test_random_shapes",
+            "cases": "Random codes [5, 2, 64] and [3, 64] round-trip; packed last dim 32."
+          },
+          {
+            "name": "test_known_byte",
+            "cases": "Codes [−7, 7] → u [1, 15] → byte 0xF1 (241)."
+          },
+          {
+            "name": "test_int4_bytes",
+            "cases": "Qwen config → 96 × (32 + 2) = 3,264."
+          }
+        ],
+        "hints": [
+          "`torch.stack([lo, hi], dim=-1).flatten(-2)` interleaves two tensors element by element."
+        ]
+      },
+      "git": {
+        "branch": "a/w12d1-int4-pack",
+        "commits": [
+          "feat(cache): pack and unpack INT4 codes",
+          "test(cache): exhaustive INT4 packing round trip"
+        ],
+        "pr_title": "feat(cache): INT4 nibble packing (A-W12-D1)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W12-D1 · feat(cache): INT4 nibble packing",
+          "body": "INT4 packing.\n\n- [ ] exhaustive round trip\n- [ ] 3,264 B/token\n\nMilestone: Week 12 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How are codes −7…7 stored in a nibble?",
+          "a": "As unsigned values q + 8 (1…15); unpacking subtracts 8."
+        },
+        {
+          "kind": "why",
+          "q": "Why shift uint8 values rather than int8?",
+          "a": "Shifting signed values can propagate sign bits or overflow, corrupting the other nibble; unsigned shifts are well defined."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if unpacking forgets the `& 0x0F` on the high nibble?",
+          "a": "For uint8 it's harmless after a right shift by 4, but if the tensor were a wider or signed type, leftover bits would corrupt codes; the mask makes it type-safe."
+        },
+        {
+          "kind": "apply",
+          "q": "Codes [3, −2] → byte value?",
+          "a": "u = [11, 6]; byte = 11 | (6 << 4) = 11 + 96 = 107 (0x6B)."
+        }
+      ],
+      "feynman": "In `notes/a/W12D1.md`, explain nibble packing with a worked byte.",
+      "interview": [
+        {
+          "q": "How do you store 4-bit values in PyTorch?",
+          "a": "There's no 4-bit dtype, so offset signed codes into unsigned nibbles and pack two per uint8 (low nibble for even positions, high for odd) with shifts and masks; unpack with the inverse and subtract the offset. Exhaustive tests over all code pairs prove exactness. Scales stay in FP16 alongside."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D1",
+            "note": "quantize_symmetric(bits)"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W12-D2",
+            "note": "INT4 pool"
+          }
+        ]
+      }
     },
     {
       "id": "A-W12-D2",
       "track": "A",
       "week": 12,
       "day": 2,
-      "title": "INT4 KV cache with group scales",
+      "title": "An INT4 KV cache with group scales",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "With packing done, an INT4 paged pool is the INT8 pool with half-width code tensors. Today you build it behind the same store interface, so `--kv-dtype int4` works end to end, and measure how much it changes outputs.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**Layout.** Codes `uint8 [layers, blocks, 16, kv_heads, head_dim / 2]` plus FP16 scales `[layers, blocks, 16, kv_heads]` for K and V: 52,224 bytes per block.\n\n**Write:** `q, s = quantize_symmetric(k, bits=4)` → `pack_int4(q)` → scatter by slot mapping (same as INT8). **Read:** gather packed codes and scales → `unpack_int4` → dequantize. Reuse A-W10-D4's batched gather.\n\n**Granularity matters more at 4 bits.** With only 15 levels, one outlier per group costs a lot. Hugging Face's KV-cache quantization post (today's reading) describes using **group size 64** with a **residual window**: the most recent tokens (e.g. 128) stay in full precision and are quantized only once a window fills. Folio's per-token-per-head groups are exactly 64 values; the residual window is optional today (note it as a refinement for A-W12-D3 if quality suffers).\n\n**Tests:** the INT8 tests, re-run with `kv_dtype=\"int4\"`: write round trip (codes and scales exactly as quantize→pack produces), fake-quant at 4 bits equals the INT4 paged path, structural conformance strict, agreement threshold relaxed and documented (expect noticeably lower than INT8's).\n\n**Wire it through:** `--kv-dtype int4` in the factory (block count from 52,224 bytes), `/v1/engine/config` reporting 17,060 blocks at 2 GiB, and `int4` accepted in quality.json's enum.",
+      "eighty_twenty": {
+        "focus": [
+          "Codes uint8 [L, NB, 16, H, D/2] + FP16 scales: 52,224 B per block.",
+          "Write: quantize(bits=4) → pack → scatter; read: gather → unpack → dequantize.",
+          "4 bits is fragile: group size 64 per token-head; residual full-precision window as a refinement."
+        ],
+        "skip": [
+          "Residual window implementation (unless quality demands it).",
+          "Per-channel keys at 4 bits.",
+          "Custom kernels."
+        ]
+      },
+      "resource": {
+        "title": "Unlocking Longer Generation with Key-Value Cache Quantization",
+        "author": "Hugging Face blog (Raushan Turganbay)",
+        "type": "article",
+        "url": "https://huggingface.co/blog/kv-cache-quantization",
+        "locator": "Section \"Implementation Details\" (group size, residual length, per-token quantization) and the start of \"Comparing performance of fp16 and quantized cache\".",
+        "minutes": 8,
+        "focus": [
+          "Why a residual window of recent tokens stays in full precision.",
+          "Group size and its effect on quality.",
+          "INT4 vs FP16 perplexity."
+        ],
+        "skip": [
+          "Usage API details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post; the perplexity paragraph lists nbits=4, group_size=64, residual_length=128, per_token=True."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/cache/quant_paged.py",
+            "action": "edit",
+            "note": "Int4PagedKVPool / store"
+          },
+          {
+            "path": "folio/engine/factory.py",
+            "action": "edit",
+            "note": "kv_dtype int4"
+          },
+          {
+            "path": "tests/cache/test_int4_pool.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "pool",
+            "text": "Implement the INT4 pool and store (write/read via pack/unpack, batched gather).",
+            "minutes": 14
+          },
+          {
+            "id": "factory",
+            "text": "Wire --kv-dtype int4 (block count, config) and the quality enum.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Round trip, fake-quant equivalence at 4 bits, conformance with a documented threshold.",
+            "minutes": 14
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "The INT4 pool has 52,224 B per block; 2 GiB gives 17,060 blocks.",
+          "Fake-quant at 4 bits equals the INT4 paged path; structural conformance passes; the agreement threshold is documented.",
+          "--kv-dtype int4 serves requests end to end."
+        ],
+        "tests": [
+          {
+            "name": "test_int4_block_bytes",
+            "cases": "Real dims on meta: 52,224 per block; 890,982,656 // 52,224 = 17,060."
+          },
+          {
+            "name": "test_int4_fakequant_equals_paged",
+            "cases": "Tiny model: logits atol 1e-4."
+          },
+          {
+            "name": "test_conformance[int4-*]",
+            "cases": "Structural rules strict; agreement ≥ documented threshold."
+          }
+        ],
+        "hints": [
+          "Most of the INT8 pool code is reusable: parametrize the class by bits and code width rather than copying it."
+        ]
+      },
+      "git": {
+        "branch": "a/w12d2-int4-pool",
+        "commits": [
+          "feat(cache): INT4 paged KV pool with packed codes",
+          "feat(engine): serve with --kv-dtype int4"
+        ],
+        "pr_title": "feat(cache): INT4 KV cache (A-W12-D2)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W12-D2 · feat(cache): INT4 KV cache",
+          "body": "INT4 pool.\n\n- [ ] 52,224 B/block\n- [ ] fake-quant equivalence\n- [ ] end to end\n\nMilestone: Week 12 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Bytes per block for the INT4 pool?",
+          "a": "52,224 (16 × 3,264)."
+        },
+        {
+          "kind": "why",
+          "q": "Why does Hugging Face keep a residual window of recent tokens in full precision?",
+          "a": "Recent tokens tend to matter most for the next tokens and can be quantized in fuller groups later; keeping them exact reduces the quality loss of aggressive (e.g. 4-bit) quantization."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if the factory uses INT8 block bytes for an INT4 pool?",
+          "a": "The block manager believes there are 8,788 blocks while the pool could hold 17,060: half of INT4's capacity gain is wasted."
+        },
+        {
+          "kind": "apply",
+          "q": "Max 1,024-token users at 2 GiB with INT4?",
+          "a": "17,060 // 64 = 266."
+        }
+      ],
+      "feynman": "In `notes/a/W12D2.md`, explain the INT4 pool's write and read paths.",
+      "interview": [
+        {
+          "q": "How did you extend your cache to INT4?",
+          "a": "Same paged design as INT8 with 4-bit symmetric codes packed two per byte and an FP16 scale per token per KV head (group size 64): 3,264 bytes per token, about 3.8× smaller than FP16. Writes quantize and pack, reads unpack and dequantize in the batched gather; equivalence with fake quantization and the structural conformance suite verify it."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W12-D1",
+            "note": "packing"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W12-D3",
+            "note": "INT4 numbers"
+          },
+          {
+            "id": "C-W12-D5",
+            "note": "INT4 on the memory chart"
+          }
+        ]
+      }
     },
     {
       "id": "A-W12-D3",
       "track": "A",
       "week": 12,
       "day": 3,
-      "title": "INT4 perplexity + memory numbers",
+      "title": "INT4 perplexity and memory numbers",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Is INT4 usable, or is the quality cost too high? Today you measure INT4's perplexity, agreement and capacity, compare keys and values separately, and decide whether INT4 joins the grid as a real option or stays a documented experiment.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**Keys and values react differently** (today's reading). QAQ (§3.1) derives that quantization errors in keys and values affect attention outputs differently (keys act through the softmax scores, values linearly through the weighted sum) and finds the two caches have distinct sensitivities; §3.3 shows outliers in the KV cache matter, so treating them carelessly hurts. That suggests testing **mixed bit widths**: e.g. K at INT8 and V at INT4, or the reverse.\n\n**Measure** (fake-quant path, full WikiText-2 test split, T4):\n- INT4 K + INT4 V;\n- INT8 K + INT4 V;\n- INT4 K + INT8 V;\n- for reference, INT8/INT8 and FP16 from quality.json.\n\nPlus teacher-forced agreement on 200 ShareGPT prompts for each, and bytes per token (K and V halves computed separately: e.g. INT8 K + INT4 V = 3,168 + 1,632 = 4,800 B/token).\n\n**Capacity.** Predicted users at 2 GiB for each setting, and one measured memory-cap point for INT4/INT4 (paged, 1,024-token requests) to confirm the prediction (266).\n\n**Decide.** Add rows to quality.json (`int4`, and mixed settings with a `kv_dtype` like `k8v4` if they're worthwhile). Write a short verdict in `docs/experiments/quality.md`: is INT4 (or a mix) a sensible point on the quality-vs-memory curve for Qwen2.5-0.5B?",
+      "eighty_twenty": {
+        "focus": [
+          "QAQ: keys and values have different sensitivities; outliers matter.",
+          "Measure INT4/INT4, INT8-K/INT4-V, INT4-K/INT8-V: perplexity, agreement, bytes per token.",
+          "Confirm INT4 capacity with one memory-cap point; record a verdict."
+        ],
+        "skip": [
+          "QAQ's adaptive method itself (tomorrow's hook is simpler).",
+          "Residual windows unless needed.",
+          "Grid reruns (C-W12-D5 adds INT4 points)."
+        ]
+      },
+      "resource": {
+        "title": "QAQ: Quality Adaptive Quantization for LLM KV Cache",
+        "author": "Shichen Dong et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2403.04643",
+        "locator": "Sections 3.1 \"Key Cache and Value Cache Exhibit Distinct Sensitivities to Quantization\" and 3.3 \"Outliers in KV Cache Matter\".",
+        "minutes": 10,
+        "focus": [
+          "Why key and value errors propagate differently.",
+          "What 'distinct sensitivities' implies for bit widths.",
+          "Why outliers need special care at low bit widths."
+        ],
+        "skip": [
+          "The derivation details and §4's method."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (3.1 Key Cache and Value Cache Exhibit Distinct Sensitivities, 3.2 Persistence of Importance has Exceptions, 3.3 Outliers in KV Cache Matter, 4.1 Quantitative Formula Derivation, 4.2 Methods, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/attention.py",
+            "action": "edit",
+            "note": "separate K and V bit widths in fake-quant"
+          },
+          {
+            "path": "scripts/int4_quality.py",
+            "action": "create"
+          },
+          {
+            "path": "results/quality.json",
+            "action": "edit",
+            "note": "int4 rows"
+          },
+          {
+            "path": "docs/experiments/quality.md",
+            "action": "edit",
+            "note": "INT4 verdict"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "kv-bits",
+            "text": "Allow separate K and V bit widths in fake-quant.",
+            "minutes": 6
+          },
+          {
+            "id": "run",
+            "text": "Run perplexity + agreement for the three INT4 settings on the T4.",
+            "minutes": 14
+          },
+          {
+            "id": "capacity",
+            "text": "Predict users for each; measure one INT4 memory-cap point.",
+            "minutes": 10
+          },
+          {
+            "id": "verdict",
+            "text": "Update quality.json and write the verdict; commit, push, open the PR.",
+            "minutes": 10
+          }
+        ],
+        "acceptance": [
+          "Perplexity, agreement and bytes per token for INT4/INT4, INT8-K/INT4-V and INT4-K/INT8-V are committed.",
+          "INT4 capacity is predicted and confirmed with one measured point.",
+          "quality.md states whether INT4 or a mix is worth offering."
+        ],
+        "tests": [
+          {
+            "name": "test_mixed_bytes",
+            "cases": "k8v4 → 4,800 B/token; k4v8 → 4,800; int4 → 3,264."
+          },
+          {
+            "name": "test_kv_bits_independent",
+            "cases": "Tiny model: K at 8 bits and V at 4 bits changes only V's quantization (K identical to INT8 fake-quant)."
+          }
+        ],
+        "hints": [
+          "Half of each per-token total belongs to K and half to V: INT8 half = 3,168 B, INT4 half = 1,632 B."
+        ]
+      },
+      "git": {
+        "branch": "a/w12d3-int4-quality",
+        "commits": [
+          "feat(model): separate K and V bit widths in fake-quant",
+          "bench: INT4 and mixed-precision KV quality and capacity"
+        ],
+        "pr_title": "bench: INT4 quality and memory (A-W12-D3)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W12-D3 · bench: INT4 quality and memory",
+          "body": "INT4 numbers.\n\n- [ ] 3 settings\n- [ ] capacity point\n- [ ] verdict\n\nMilestone: Week 12 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Bytes per token for K at INT8 and V at INT4?",
+          "a": "3,168 + 1,632 = 4,800."
+        },
+        {
+          "kind": "why",
+          "q": "Why might keys and values tolerate different bit widths?",
+          "a": "Key errors act through the softmax (they change which tokens get attention), while value errors pass linearly into the output; their sensitivities differ, as QAQ derives."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would a perplexity jump from INT8 to INT4 of 50% suggest?",
+          "a": "4-bit per-token groups lose too much (outliers dominate scales); try per-channel keys, a residual window, or keep keys at INT8."
+        },
+        {
+          "kind": "apply",
+          "q": "Predicted 2 GiB users (1,024 tokens) at 4,800 B/token?",
+          "a": "Block 76,800 B → 890,982,656 // 76,800 = 11,601 blocks → 181 users."
+        }
+      ],
+      "feynman": "In `notes/a/W12D3.md`, give your verdict on INT4 for Qwen2.5-0.5B with numbers.",
+      "interview": [
+        {
+          "q": "Did you try going below 8 bits?",
+          "a": "Yes: a packed INT4 KV cache (3,264 bytes per token, ~266 users at 2 GiB vs 137 for INT8) and mixed settings with keys and values at different widths, since keys and values have different sensitivities. We measured perplexity and agreement for each and recorded which points are worth offering on the quality-vs-memory curve (quote numbers)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W12-D2",
+            "note": "INT4 pool"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W12-D5",
+            "note": "INT4 points"
+          }
+        ]
+      }
     },
     {
       "id": "A-W12-D4",
       "track": "A",
       "week": 12,
       "day": 4,
-      "title": "Adaptive-precision hook (precision per block)",
+      "title": "An adaptive-precision hook: precision per block",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Why choose one precision for the whole cache? Under memory pressure Folio could store new blocks at lower precision and keep important ones higher. Today you build the model-side hook: a pool that holds blocks at different precisions, chosen per block, with B triggering it tomorrow.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**Adaptive quantization** (today's reading). QAQ observes that token importance usually persists (tokens that mattered keep mattering) but with exceptions (§3.2), and proposes choosing quantization bits per token based on importance and sensitivity (§4.2). Folio's version is simpler and block-based: a **precision per block**, decided when the block is allocated.\n\n**Design.** Keep separate sub-pools for FP16 and INT8 blocks (each with its own block ids). A block table entry becomes `(precision, block_id)`, or two tables per sequence. The write path routes each slot to its block's pool; the read path gathers each block from its pool, dequantizes INT8 blocks, and concatenates in order. All blocks of a sequence must still be read in position order.\n\n**The policy hook** (A provides, B decides): `choose_precision(seq, block_index) -> \"fp16\" | \"int8\"`. Today's default rule for testing: the first block (positions 0–15, the attention sinks from A-W11-D3) stays FP16; later blocks use the precision B's trigger selects (FP16 when memory is plentiful, INT8 under pressure).\n\n**Correctness tests.** A sequence with all-FP16 blocks equals the FP16 runner exactly; all-INT8 equals the INT8 runner exactly; a mixed sequence equals fake-quant with the same per-position precision map. Budget accounting must use each block's actual bytes.\n\n**Scope check.** This is the most complex Stretch item. If the day runs out, ship the sub-pools and the equivalence tests without the policy hook, and document the remaining design.",
+      "eighty_twenty": {
+        "focus": [
+          "QAQ: importance mostly persists (with exceptions); bits chosen per token by importance.",
+          "Folio: precision per block, separate FP16/INT8 sub-pools, block table entries carry precision.",
+          "Equivalence tests for all-FP16, all-INT8 and mixed (vs a per-position fake-quant map)."
+        ],
+        "skip": [
+          "Re-quantizing existing blocks (downgrade on pressure).",
+          "Importance estimation from attention scores.",
+          "INT4 in the mix."
+        ]
+      },
+      "resource": {
+        "title": "QAQ: Quality Adaptive Quantization for LLM KV Cache",
+        "author": "Shichen Dong et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2403.04643",
+        "locator": "Sections 3.2 \"Persistence of Importance has Exceptions\" and 4.2 \"Methods\".",
+        "minutes": 10,
+        "focus": [
+          "What 'importance' means for cached tokens.",
+          "When importance doesn't persist.",
+          "How QAQ chooses bits per token."
+        ],
+        "skip": [
+          "The formula derivation (§4.1) and evaluation."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (3.1 Key Cache and Value Cache Exhibit Distinct Sensitivities, 3.2 Persistence of Importance has Exceptions, 3.3 Outliers in KV Cache Matter, 4.1 Quantitative Formula Derivation, 4.2 Methods, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/cache/mixed_pool.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/cache/test_mixed_pool.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class MixedPrecisionStore:\n    def __init__(self, fp16_pool, int8_pool) -> None: ...\n    def write(self, layer, k, v, slots: list[tuple[str, int]]) -> None: ...\n    def read(self, layer, block_table: list[tuple[str, int]], seq_len: int): ...\n\nPrecisionFn = Callable[[Sequence, int], str]",
+        "tasks": [
+          {
+            "id": "store",
+            "text": "Implement MixedPrecisionStore over the two existing pools (route writes, ordered reads).",
+            "minutes": 14
+          },
+          {
+            "id": "hook",
+            "text": "Add the choose_precision hook (default: first block FP16, rest from a flag).",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Equivalence tests: all-FP16, all-INT8, mixed vs per-position fake-quant.",
+            "minutes": 14
+          },
+          {
+            "id": "ship",
+            "text": "Document the design (and anything left) in design.md; commit, push, open the PR.",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "All-FP16 and all-INT8 sequences through the mixed store equal the respective runners exactly.",
+          "A mixed sequence equals fake-quant with the same per-position precision map.",
+          "The choose_precision hook exists for B (or the remaining design is documented)."
+        ],
+        "tests": [
+          {
+            "name": "test_all_fp16_equal",
+            "cases": "Mixed store with every block FP16 == FP16 runner (torch.equal)."
+          },
+          {
+            "name": "test_mixed_equals_fakequant",
+            "cases": "Blocks [fp16, int8, int8] → logits equal fake-quant with positions 0–15 FP16, rest INT8 (atol 1e-4)."
+          }
+        ],
+        "hints": [
+          "Represent a block table as two parallel lists (precision, id) so the batched gather can split it into two index tensors, one per sub-pool."
+        ]
+      },
+      "git": {
+        "branch": "a/w12d4-mixed-precision",
+        "commits": [
+          "feat(cache): mixed-precision store with per-block precision",
+          "test(cache): mixed-precision equivalence"
+        ],
+        "pr_title": "feat(cache): adaptive-precision hook (A-W12-D4)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W12-D4 · feat(cache): adaptive-precision hook",
+          "body": "Per-block precision.\n\n- [ ] sub-pools\n- [ ] hook\n- [ ] equivalence tests\n\nMilestone: Week 12 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does a block-table entry carry in the mixed store?",
+          "a": "The block's precision and its id within that precision's sub-pool."
+        },
+        {
+          "kind": "why",
+          "q": "Why keep the first block in FP16 by default?",
+          "a": "It holds the initial tokens, which act as attention sinks and receive outsized attention weight, so their precision matters most."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the read path concatenates FP16 blocks first, then INT8 blocks?",
+          "a": "Positions come out of order, so keys and values no longer line up with their positions: attention is wrong."
+        },
+        {
+          "kind": "apply",
+          "q": "A sequence holds 4 blocks: the first FP16, the other three INT8. Total KV bytes for its blocks?",
+          "a": "Block 1 (16 tokens) at 12,288 B/token, blocks 2–4 (48 slots) at 6,336: 196,608 + 3 × 101,376 = 500,736 B."
+        }
+      ],
+      "feynman": "In `notes/a/W12D4.md`, explain how a mixed-precision cache is read correctly.",
+      "interview": [
+        {
+          "q": "Can a KV cache use different precisions for different tokens?",
+          "a": "Yes: we stored each KV block at a chosen precision in separate FP16 and INT8 sub-pools, with block-table entries carrying precision, and gathered blocks in position order with per-block dequantization. Tests showed exact equality with single-precision runners and with a per-position fake-quantization map. A policy hook (e.g. keep attention-sink tokens in FP16, go INT8 under memory pressure) chooses the precision."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D4",
+            "note": "INT8 store"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W12-D1",
+            "note": "trigger under memory pressure"
+          }
+        ]
+      }
     },
     {
       "id": "A-W12-D5",
@@ -10789,17 +12327,286 @@
       "title": "lm-eval accuracy on one small task (FP16 vs INT8)",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Perplexity and agreement are proxies; reviewers often ask for accuracy on a standard benchmark. Today you run one small multiple-choice task from EleutherAI's evaluation harness with FP16 and INT8 KV, through a thin adapter around Folio's model.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**lm-evaluation-harness** (today's reading) runs hundreds of standard tasks against a model. Its basic usage is a command such as `lm_eval --model hf --model_args pretrained=... --tasks ... --device cuda:0 --batch_size 8`. Multiple-choice tasks are scored by **log-likelihood**: for each question, the harness asks the model for the log-probability of each answer continuation and picks the highest.\n\n**Pick one small task** that runs in minutes on a T4 with a 0.5B model: e.g. `arc_easy` (2,376 test questions) or `hellaswag` with a limit. Use `--limit` for laptop runs.\n\n**Two ways to evaluate INT8:**\n1. **Through Folio's server** with the harness's OpenAI-compatible completions model type, if Folio's completions endpoint returns prompt log-probabilities (it likely doesn't: that's beyond Folio's API).\n2. **A custom LM adapter** (recommended): subclass the harness's `LM` class and implement `loglikelihood(requests)` with Folio's model in teacher-forcing mode (one forward pass over context + continuation, sum of log-probs of the continuation tokens), passing `kv_quant=\"int8\"` for the INT8 run. `generate_until` and `loglikelihood_rolling` can raise NotImplementedError for a multiple-choice task.\n\n**Sanity check:** your adapter with FP16 must match `--model hf` on the same task within noise (both use the same weights). Then INT8.\n\n**Report** accuracy (and normalized accuracy if the task reports it) with the harness's standard error, in `docs/experiments/quality.md`.",
+      "eighty_twenty": {
+        "focus": [
+          "The harness scores multiple choice by log-likelihood of each answer continuation.",
+          "One small task (arc_easy) with a custom LM adapter around Folio's model (fake-quant for INT8).",
+          "Adapter FP16 must match --model hf; report accuracy ± stderr."
+        ],
+        "skip": [
+          "Generation tasks.",
+          "Many tasks.",
+          "Leaderboard comparisons."
+        ]
+      },
+      "resource": {
+        "title": "Language Model Evaluation Harness: README",
+        "author": "EleutherAI (lm-evaluation-harness)",
+        "type": "code",
+        "url": "https://github.com/EleutherAI/lm-evaluation-harness",
+        "locator": "README sections \"Overview\", \"Install\" and \"Basic Usage\" (the `lm_eval --model hf` examples and `--limit`).",
+        "minutes": 8,
+        "focus": [
+          "The lm_eval command and its main flags.",
+          "How tasks and batch sizes are specified.",
+          "Where to look for adding a custom model."
+        ],
+        "skip": [
+          "Multi-GPU, API models and advanced usage."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Read README.md from the main branch; headings Overview, Install, Basic Usage, Advanced Usage Tips, Saving & Caching Results, …; the Basic Usage examples use `lm_eval --model hf`."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/eval/lm_eval_adapter.py",
+            "action": "create"
+          },
+          {
+            "path": "scripts/run_lm_eval.py",
+            "action": "create"
+          },
+          {
+            "path": "docs/experiments/quality.md",
+            "action": "edit",
+            "note": "lm-eval result"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "adapter",
+            "text": "Write the LM adapter's loglikelihood with teacher forcing (batch by length).",
+            "minutes": 14
+          },
+          {
+            "id": "sanity",
+            "text": "Run arc_easy with --limit 200 for the adapter (FP16) and --model hf; compare.",
+            "minutes": 10
+          },
+          {
+            "id": "full",
+            "text": "Run the full task on the T4 for FP16 and INT8.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Record results with stderr; commit, push, open the PR.",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "The adapter (FP16) matches --model hf on the same task within the reported standard error.",
+          "FP16 and INT8 accuracy on one task are reported with standard error.",
+          "quality.md states whether INT8 changes accuracy measurably."
+        ],
+        "tests": [
+          {
+            "name": "test_loglikelihood_toy",
+            "cases": "Tiny model: loglikelihood of a continuation equals the sum of log-softmax at the continuation positions computed by hand."
+          },
+          {
+            "name": "sanity (T4)",
+            "cases": "Adapter FP16 vs hf accuracy within stderr."
+          }
+        ],
+        "hints": [
+          "Tokenize context and continuation separately and concatenate ids, so the boundary matches what the harness expects for scoring."
+        ]
+      },
+      "git": {
+        "branch": "a/w12d5-lm-eval",
+        "commits": [
+          "feat(eval): lm-eval adapter for Folio's model",
+          "bench: arc_easy accuracy FP16 vs INT8 KV"
+        ],
+        "pr_title": "bench: lm-eval accuracy (A-W12-D5)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W12-D5 · bench: lm-eval accuracy",
+          "body": "lm-eval on one task.\n\n- [ ] adapter matches hf\n- [ ] FP16 vs INT8 with stderr\n\nMilestone: Week 12 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How does the harness score a multiple-choice question?",
+          "a": "It computes the log-likelihood of each answer continuation given the question and picks the highest."
+        },
+        {
+          "kind": "why",
+          "q": "Why compare your adapter with --model hf in FP16 first?",
+          "a": "Both use the same weights, so a mismatch reveals an adapter bug (tokenization boundary, wrong positions) before INT8 results are trusted."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What goes wrong if context and continuation are tokenized together?",
+          "a": "Tokens can merge across the boundary, so the continuation's tokens differ from what's scored, distorting log-likelihoods."
+        },
+        {
+          "kind": "apply",
+          "q": "Accuracy 0.581 ± 0.010 (FP16) vs 0.577 ± 0.010 (INT8). Conclusion?",
+          "a": "No measurable difference: the gap is well within the standard errors."
+        }
+      ],
+      "feynman": "In `notes/a/W12D5.md`, explain what the lm-eval result adds beyond perplexity.",
+      "interview": [
+        {
+          "q": "Did quantization change task accuracy?",
+          "a": "We ran a standard multiple-choice task from EleutherAI's evaluation harness through a custom adapter around our model (validated against the stock HF path in FP16), with FP16 and INT8 KV. Accuracy differences were within the standard error (quote), consistent with the small perplexity change."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D4",
+            "note": "fake-quant KV"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W13-D2",
+            "note": "final quality summary"
+          }
+        ]
+      }
     },
     {
       "id": "A-W12-D6",
       "track": "A",
       "week": 12,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: Stretch items or catch-up, tag v0.12",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 12 was Stretch or buffer. Today you merge only what is finished, tested and default-off, make sure main's default behaviour is unchanged, decide what reaches the final README, and tag v0.12 before the finishing week.",
+      "resource": {
+        "title": "Small CLs",
+        "author": "Google Engineering Practices",
+        "type": "docs",
+        "url": "https://google.github.io/eng-practices/review/developer/small-cls.html",
+        "locator": "Sections \"Why Write Small CLs?\", \"What is Small?\", \"Splitting CLs\" and \"Separate Out Refactorings\".",
+        "minutes": 8,
+        "focus": [
+          "Why small changes get better reviews and fewer bugs.",
+          "How to split a large feature.",
+          "Keeping refactorings separate from behaviour changes."
+        ],
+        "skip": [
+          "When large CLs are okay."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Why Write Small CLs?, What is Small?, When are Large CLs Okay?, Writing Small CLs Efficiently, Splitting CLs, Separate Out Refactorings, Keep related test code in the same CL, Don't Break the Build, Can't Make it Small Enough."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 12 PRs (squash); unfinished Stretch work stays on its branch, documented.",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (and `pytest -m model`).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Make sure every Stretch PR you merged is behind a flag or default-off, and main's default behaviour is unchanged (conformance suite).",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Stretch demo (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review C's INT4 memory chart caption.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Stretch demo, 20 min:** each developer demos whatever Stretch items landed (or what catch-up finished) in 5 minutes, then 5 minutes deciding what makes the final README and what is documented as 'tried'.",
+          "**A:** INT4 packing and quality, mixed precision, lm-eval.",
+          "**B:** adaptive trigger, slack policy, chunked prefill, prefix caching. **C:** LMSYS and Azure workloads, /metrics, INT4 on the memory chart."
+        ],
+        "cross_review": "A reviews C's INT4 chart, B reviews A's mixed-precision store, C reviews B's prefix caching: is each change small and separable, behind a flag, and fully tested?",
+        "milestone": "**Week 12 milestone:** whatever Stretch items fit are merged behind flags (INT4, adaptive precision, slack policy, chunked prefill, prefix caching, LMSYS/Azure workloads, /metrics, lm-eval), or the week closed remaining gaps. Main's default behaviour is unchanged. C tags **v0.12**."
+      },
+      "git": {
+        "branch": "a/w12d6-week12-wrap",
+        "commits": [
+          "docs(notes): add A-W12-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 12 summary (A-W12-D6)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W12-D6 · docs(notes): Week 12 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 12 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What rule applies to every merged Stretch feature?",
+          "a": "It's behind a flag or default-off, fully tested, and main's default behaviour (conformance suite) is unchanged."
+        },
+        {
+          "kind": "why",
+          "q": "Why keep Stretch features default-off before the final week?",
+          "a": "Week 13 produces final results and the demo from the default configuration; turning new features on by default now would invalidate the measured results."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's the risk of merging an unfinished Stretch branch 'to save it'?",
+          "a": "Half-working code on main can break the build or the final runs; leaving it on a documented branch preserves the work without the risk."
+        },
+        {
+          "kind": "apply",
+          "q": "What happens in Week 13?",
+          "a": "Finishing: final charts, README, design.md, demo script, blog outline and Q&A rehearsal; tag v1.0."
+        }
+      ],
+      "feynman": "In `notes/a/W12D6.md`, list what your track tried in Week 12, what landed and what you'd do with another month.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W12-D5",
+            "note": "last Stretch day"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W13-D1",
+            "note": "Week 13 starts from v0.12"
+          }
+        ]
+      }
     },
     {
       "id": "A-W13-D1",

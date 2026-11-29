@@ -10787,20 +10787,374 @@
       "track": "C",
       "week": 11,
       "day": 1,
-      "title": "Config-driven experiment harness (YAML grid)",
+      "title": "A config-driven experiment harness (YAML grid)",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "This week's experiments have dozens of runs across many axes. Writing a script per experiment would drift and break. Today you build one harness: an experiment is a YAML file listing axes and fixed settings; the harness expands it, restarts the server per configuration and runs each benchmark resumably.",
+      "explainer": "**An experiment file:**\n\n```yaml\nname: grid-precision-users-cap\nfixed:   {runner: paged, policy: fcfs, workload: fixed_burst, prompt_len: 512, output_len: 512, repeats: 3}\naxes:\n  kv_dtype: [fp16, int8]\n  memory:   [1.5GiB, 2GiB, 3GiB]\n  users:    [8, 32, 64, max]\nserver_axes: [kv_dtype, memory, policy]        # changing these needs a server restart\n```\n\n**Loading YAML safely** (today's reading). PyYAML's `yaml.load` with the full loader can construct arbitrary Python objects from tags, so untrusted YAML can run code; use **`yaml.safe_load`**, which only builds plain types (dicts, lists, strings, numbers). Validate the loaded dict with a JSON Schema (like the chart spec) so typos fail early.\n\n**Expansion.** The Cartesian product of the axes (Python's `itertools.product`) gives the configurations: 2 × 3 × 4 = 24 here, × 3 repeats = 72 runs. Special values like `users: max` resolve per configuration (from the memory-cap results for that dtype and cap).\n\n**Ordering to minimize restarts.** Sort configurations so that all runs sharing the same server settings are consecutive: start the server once per (kv_dtype, memory, policy) combination, run every client-side configuration, then restart. Within a server group, interleave repeats across configurations (users 8, 32, 64, max, then repeat) to spread drift.\n\n**Resumable by design.** Each run's output path is a deterministic function of its configuration (a slug plus repeat number). With `--skip-existing`, a rerun after a Colab disconnect continues where it stopped. A manifest (`results/<name>/manifest.json`) lists every planned run and its status.\n\n**Dry run.** `python -m folio.bench.experiment experiments/grid.yaml --dry-run` prints the plan: server groups, runs, and an estimated duration from previous runs' timings. Always dry-run before spending GPU time.",
+      "eighty_twenty": {
+        "focus": [
+          "Experiment = YAML with fixed settings, axes and which axes need a server restart.",
+          "yaml.safe_load + JSON Schema validation; Cartesian product expansion; resolve 'max'.",
+          "Group by server settings, interleave repeats, deterministic paths, manifest, --skip-existing, --dry-run."
+        ],
+        "skip": [
+          "Distributed execution.",
+          "Hydra or other config frameworks.",
+          "Experiment tracking services."
+        ]
+      },
+      "resource": {
+        "title": "PyYAML Documentation",
+        "author": "PyYAML (pyyaml.org)",
+        "type": "docs",
+        "url": "https://pyyaml.org/wiki/PyYAMLDocumentation",
+        "locator": "Sections \"Loading YAML\" (including the warning about yaml.load with untrusted input) and \"YAML syntax\" (Block sequences, Block mappings, Flow collections, Scalars).",
+        "minutes": 8,
+        "focus": [
+          "safe_load vs load and why.",
+          "Block and flow collections.",
+          "How scalars become Python types."
+        ],
+        "skip": [
+          "Dumping, constructors/representers and the Reference section."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Tutorial, Loading YAML, Dumping YAML, …, YAML syntax: Documents, Block sequences, Block mappings, Flow collections, Scalars, Aliases, Tags, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/experiment.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/experiment.schema.json",
+            "action": "create"
+          },
+          {
+            "path": "experiments/example.yaml",
+            "action": "create"
+          },
+          {
+            "path": "tests/bench/test_experiment.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def load_experiment(path: str | Path) -> dict: ...                      # safe_load + schema\ndef expand(exp: dict) -> list[dict]: ...                                # one dict per (config, repeat)\ndef plan(exp: dict) -> list[tuple[dict, list[dict]]]: ...               # [(server_settings, runs)]\ndef run_experiment(path, skip_existing=True, dry_run=False) -> Path: ...",
+        "tasks": [
+          {
+            "id": "load",
+            "text": "Implement load_experiment (safe_load + schema).",
+            "minutes": 6
+          },
+          {
+            "id": "expand",
+            "text": "Implement expand (product of axes, repeats, deterministic slugs) and plan (group by server settings, interleave repeats).",
+            "minutes": 12
+          },
+          {
+            "id": "run",
+            "text": "Implement run_experiment: per group start/stop the server, run each benchmark with --skip-existing, update the manifest; --dry-run prints the plan and estimate.",
+            "minutes": 14
+          },
+          {
+            "id": "ship",
+            "text": "Tests; commit, push, open the PR (A and B write their YAMLs against it).",
+            "minutes": 8
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/experiment.py",
+            "lang": "python",
+            "code": "\"\"\"Run experiments described by YAML files.\"\"\"\n\nfrom __future__ import annotations\n\nimport itertools\nimport json\nfrom pathlib import Path\n\nimport jsonschema\nimport yaml\n\nSCHEMA = json.loads((Path(__file__).parent / \"experiment.schema.json\").read_text())\n\n\ndef load_experiment(path) -> dict:\n    exp = yaml.safe_load(Path(path).read_text())            # never yaml.load on files you didn't write\n    jsonschema.validate(exp, SCHEMA)\n    return exp\n\n\ndef expand(exp: dict) -> list[dict]:\n    names = list(exp[\"axes\"])\n    runs = []\n    for values in itertools.product(*(exp[\"axes\"][n] for n in names)):\n        cfg = {**exp[\"fixed\"], **dict(zip(names, values))}\n        slug = \"-\".join(f\"{n}={v}\" for n, v in zip(names, values))\n        for r in range(exp[\"fixed\"].get(\"repeats\", 1)):\n            runs.append({**cfg, \"slug\": slug, \"repeat\": r})\n    return runs\n\n# TODO: plan(exp): group runs by tuple(cfg[k] for k in exp[\"server_axes\"]); interleave repeats within groups\n# TODO: run_experiment(...)\n"
+          }
+        ],
+        "acceptance": [
+          "An experiment YAML expands into the correct runs, grouped by server settings with interleaved repeats.",
+          "--dry-run prints the plan and an estimate; --skip-existing resumes; a manifest tracks status.",
+          "Malformed YAML fails schema validation with a clear message. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_expand_count",
+            "cases": "Axes 2 × 3 × 4 with 3 repeats → 72 runs with unique (slug, repeat)."
+          },
+          {
+            "name": "test_plan_groups",
+            "cases": "server_axes [kv_dtype, memory] → 6 groups of 12 runs; repeats interleaved within each."
+          },
+          {
+            "name": "test_safe_load",
+            "cases": "A YAML with a !!python/object tag → load_experiment raises (safe_load refuses it)."
+          },
+          {
+            "name": "test_skip_existing",
+            "cases": "An existing results file for one run → it's skipped and marked done in the manifest."
+          }
+        ],
+        "hints": [
+          "Make the slug filesystem-safe (replace '.' in '1.5GiB' if needed) and include the experiment name in the output directory."
+        ]
+      },
+      "git": {
+        "branch": "c/w11d1-experiment-harness",
+        "commits": [
+          "feat(bench): YAML-driven experiment harness",
+          "test(bench): expansion, grouping, safe loading and resume"
+        ],
+        "pr_title": "feat(bench): experiment harness (C-W11-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W11-D1 · feat(bench): experiment harness",
+          "body": "YAML experiment harness.\n\n- [ ] safe_load + schema\n- [ ] grouping + interleaving\n- [ ] dry run + resume\n\nMilestone: Week 11 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why use yaml.safe_load instead of yaml.load?",
+          "a": "The full loader can construct arbitrary Python objects from tags (code execution from untrusted YAML); safe_load only builds plain types."
+        },
+        {
+          "kind": "why",
+          "q": "Why group runs by server settings?",
+          "a": "Server restarts (loading the model, allocating the pool) take time; grouping means one restart per server configuration instead of per run."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What goes wrong if output paths include a timestamp?",
+          "a": "Resume can't recognize finished runs (every rerun gets a new path), so a disconnect means redoing everything."
+        },
+        {
+          "kind": "apply",
+          "q": "Axes kv_dtype [fp16, int8], memory [2GiB, 3GiB], users [8, 32, 64], repeats 2. Runs and server groups?",
+          "a": "2 × 2 × 3 × 2 = 24 runs in 4 server groups (if server axes are kv_dtype and memory)."
+        }
+      ],
+      "feynman": "In `notes/c/W11D1.md`, explain how an experiment YAML becomes a set of results files.",
+      "interview": [
+        {
+          "q": "How did you run large experiment grids reliably?",
+          "a": "Experiments are YAML files (fixed settings, axes, which axes need a server restart), loaded with safe_load and schema-validated, expanded into a deterministic plan grouped by server configuration with interleaved repeats, and executed resumably (deterministic output paths, a manifest, skip-existing) with a dry-run that estimates GPU time first."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W9-D5",
+            "note": "resumable runs"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D2",
+            "note": "grid runner"
+          },
+          {
+            "id": "B-W11-D1",
+            "note": "policy × cap YAML"
+          },
+          {
+            "id": "B-W11-D3",
+            "note": "parameter sweep YAML"
+          }
+        ]
+      }
     },
     {
       "id": "C-W11-D2",
       "track": "C",
       "week": 11,
       "day": 2,
-      "title": "Grid runner: precision × users × memory cap",
+      "title": "The grid runner: precision × users × memory cap",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Folio's research question has three axes: KV precision, number of simultaneous users, and memory cap. Today you write the grid experiment and the code that joins every run's capacity, latency and energy with Track A's quality numbers into one table, ready for tomorrow's GPU time.",
+      "explainer": "**The grid** (`experiments/grid.yaml`):\n- `kv_dtype`: fp16, int8 (+ int4 if Week 12 lands);\n- `memory`: 1.5, 2, 3 GiB;\n- `users`: 8, 32, 64, and `max` (measured max for that dtype and cap);\n- fixed: paged runner, chosen policy (B-W10-D5), fixed-concurrency burst workload with ShareGPT-sampled prompts, output 256 tokens, 3 repeats, energy on.\n\nThat's 2 × 3 × 4 = 24 configurations × 3 repeats = 72 runs, plus each cap's `max` must be known (from C-W8-D5's memory-cap results; rerun bisection only for missing cells). Some cells are infeasible (64 FP16 users of 1,024 tokens don't fit under 1.5 GiB): the harness marks them `infeasible` from the capacity formula instead of running them.\n\n**Benchmarking crimes to avoid** (today's reading). Heiser's list of systems benchmarking crimes includes selective benchmarking (only showing favourable cases), not reporting variance, improper baselines, and relative numbers without absolutes. For the grid: run *every* cell (or mark it infeasible with the reason), report CIs, always show FP16 as the baseline, and give absolute numbers (tokens/s, seconds, joules), not only ratios.\n\n**The join** (`folio/bench/grid.py`): for each run's aggregate, look up quality by `kv_dtype` in `results/quality.json` (refusing a different commit), and produce one row per configuration:\n\n| kv_dtype | memory | users | tokens/s | TTFT p50/p99 | TPOT p99 | tokens/J | PPL | agreement |\n\nwith mean and CI per metric. Output: `results/grid/table.json` and `table.csv`.\n\n**Dry-run today** (estimate GPU time; fix anything the plan reveals), and run 2–3 cells end to end on the T4 to validate the pipeline before tomorrow's full runs.",
+      "eighty_twenty": {
+        "focus": [
+          "Grid: kv_dtype × memory × users (incl. max), fixed workload, 3 repeats, energy on.",
+          "Mark infeasible cells from the capacity formula; avoid benchmarking crimes (every cell, CIs, baseline, absolutes).",
+          "Join runs with quality.json by kv_dtype (same commit) into one table; dry-run and pilot today."
+        ],
+        "skip": [
+          "Analysis and charts (C-W11-D4).",
+          "Latency vs rate per cell (goodput is C-W11-D5).",
+          "LMSYS/Azure workloads (Week 12)."
+        ]
+      },
+      "resource": {
+        "title": "Systems Benchmarking Crimes",
+        "author": "Gernot Heiser",
+        "type": "article",
+        "url": "https://gernot-heiser.org/benchmarking-crimes.html",
+        "locator": "Sections \"Benchmarking Crimes\" and \"Benchmarking Best Practice\" (General rules, Test data and results, Statistics).",
+        "minutes": 10,
+        "focus": [
+          "Selective benchmarking and improper baselines.",
+          "Reporting variance and absolute numbers.",
+          "Which crimes a grid experiment is most likely to commit."
+        ],
+        "skip": [
+          "The timing subsection details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Benchmarking Crimes, Dishonest presentation of results, Benchmarking Best Practice (General rules, Test data and results, Statistics, Timing), Further Information."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "experiments/grid.yaml",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/grid.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/bench/test_grid.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def feasible(kv_dtype: str, memory: str, users: int, tokens_per_request: int) -> bool: ...\ndef join_grid(experiment_dir: str | Path, quality_path: str | Path) -> list[dict]: ...",
+        "tasks": [
+          {
+            "id": "yaml",
+            "text": "Write experiments/grid.yaml with A and B (policy, settings).",
+            "minutes": 6
+          },
+          {
+            "id": "feasible",
+            "text": "Implement feasible() from bytes per token and the cap; harness marks infeasible cells.",
+            "minutes": 8
+          },
+          {
+            "id": "join",
+            "text": "Implement join_grid (aggregates + quality by kv_dtype, commit check) → table.json/csv.",
+            "minutes": 12
+          },
+          {
+            "id": "pilot",
+            "text": "Dry-run the grid; run 2–3 cells on the T4; check the joined table.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "experiments/grid.yaml defines the full grid; infeasible cells are marked with reasons.",
+          "join_grid produces table.json/csv with metrics (mean + CI) and quality per row, refusing mismatched quality commits.",
+          "A dry run and a 2–3 cell pilot on the T4 succeed."
+        ],
+        "tests": [
+          {
+            "name": "test_feasible",
+            "cases": "fp16, 2GiB, 70 users × 1,024 tokens → True; 71 → False (4,531 blocks / 64 per request = 70)."
+          },
+          {
+            "name": "test_join_quality",
+            "cases": "Synthetic aggregates + quality.json → rows carry ppl and agreement by kv_dtype."
+          },
+          {
+            "name": "test_commit_mismatch",
+            "cases": "quality.json from another commit → join raises unless force=True."
+          }
+        ],
+        "hints": [
+          "Compute feasibility with the same budget code the server uses (B-W7-D1), not a re-derived formula, so the two can't disagree."
+        ]
+      },
+      "git": {
+        "branch": "c/w11d2-grid-runner",
+        "commits": [
+          "feat(bench): grid experiment with feasibility checks",
+          "feat(bench): join grid results with quality"
+        ],
+        "pr_title": "feat(bench): grid runner (C-W11-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W11-D2 · feat(bench): grid runner",
+          "body": "Grid runner.\n\n- [ ] grid.yaml\n- [ ] feasibility\n- [ ] join + pilot\n\nMilestone: Week 11 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Name three benchmarking crimes the grid must avoid.",
+          "a": "Any three of: selective benchmarking, not reporting variance, improper or missing baselines, relative numbers without absolutes, unrepresentative workloads."
+        },
+        {
+          "kind": "why",
+          "q": "Why mark infeasible cells instead of just leaving them out?",
+          "a": "Missing cells look like selective reporting; marking them infeasible with the reason (the KV doesn't fit) is itself a result."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if feasibility uses a different formula than the server's budget code?",
+          "a": "The grid might skip runnable cells or try cells the server rejects; one shared function prevents disagreement."
+        },
+        {
+          "kind": "apply",
+          "q": "INT8 at 2 GiB: max users with 1,024-token requests?",
+          "a": "8,788 blocks / 64 per request = 137."
+        }
+      ],
+      "feynman": "In `notes/c/W11D2.md`, explain the grid's three axes and how a row of the final table is assembled.",
+      "interview": [
+        {
+          "q": "How did you design your main experiment?",
+          "a": "A full grid over KV precision, memory cap and number of simultaneous users with a fixed realistic workload and repeats, run by a resumable harness; infeasible cells are marked from the server's own memory-budget code; every run's capacity, latency and energy is joined with precision-level quality numbers from the same commit into one table with confidence intervals, avoiding selective reporting and always showing the FP16 baseline."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W11-D1",
+            "note": "harness"
+          },
+          {
+            "id": "A-W11-D1",
+            "note": "quality axis"
+          },
+          {
+            "id": "C-W10-D5",
+            "note": "energy"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D3",
+            "note": "grid runs"
+          }
+        ]
+      }
     },
     {
       "id": "C-W11-D3",
@@ -10810,17 +11164,335 @@
       "title": "Grid runs on Colab",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "GPU day. The grid's 72 runs (plus B's policy × cap runs) need several hours of T4 time, spread across the team's Colab sessions. Today you schedule, launch and babysit them, keeping thermals and drift in check so the numbers are comparable.",
+      "explainer": "**Split the work.** From yesterday's dry-run estimate, divide server groups between the three developers' Colab sessions (each group is independent). Everyone runs the same commit (`git checkout <grid commit>`), and the manifest records who ran what and on which GPU (the env block captures GPU name and driver).\n\n**Thermals and drift** (today's reading). Zeus's documentation discusses **thermally stable energy profiling**: GPU temperature affects power and clock speed, so measurements taken while the GPU heats up differ from those at a stable temperature. For long runs on a T4: run a short warmup workload before each server group, record GPU temperature and SM clock at window start and end (NVML), and flag runs where the clock dropped noticeably (thermal throttling).\n\n**Babysitting checklist** (every ~20 minutes while doing other work):\n- manifest progress and estimated time remaining;\n- any run flagged (sanity checks on energy, thermal throttling, errors);\n- disk space and Drive sync.\n\n**When something fails:** rerun only that run (skip-existing makes it automatic); if a whole session dies, resume from the manifest in a new session at the same commit.\n\n**After the runs:** merge results directories from the three sessions (the deterministic paths mean no conflicts), run `join_grid`, and commit `results/grid/` with the manifest. Check: every feasible cell has 3 repeats; every infeasible cell has its reason.",
+      "eighty_twenty": {
+        "focus": [
+          "Split server groups across sessions at one commit; the manifest records who ran what on which GPU.",
+          "Thermal stability: warm up, record temperature and SM clock, flag throttled runs.",
+          "Babysit every ~20 min; rerun failures via skip-existing; merge, join, check completeness."
+        ],
+        "skip": [
+          "Analysis (tomorrow).",
+          "Rerunning old experiments.",
+          "Paid GPU tiers."
+        ]
+      },
+      "resource": {
+        "title": "Zeus: Measuring Energy",
+        "author": "Zeus documentation (ML.ENERGY)",
+        "type": "docs",
+        "url": "https://ml.energy/zeus/measure/",
+        "locator": "Section \"Thermally Stable Energy Profiling\" (and \"Synchronizing CPU and GPU computations\" as a refresher).",
+        "minutes": 6,
+        "focus": [
+          "Why GPU temperature changes energy and speed.",
+          "Warming up to a stable state before measuring.",
+          "What to record to detect drift."
+        ],
+        "skip": [
+          "Hardware-specific sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings include Synchronizing CPU and GPU computations, Distributed Power Measurement and Aggregation, Thermally Stable Energy Profiling."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/env.py",
+            "action": "edit",
+            "note": "temperature and SM clock at window bounds"
+          },
+          {
+            "path": "results/grid/",
+            "action": "create"
+          },
+          {
+            "path": "results/grid/manifest.json",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "thermal",
+            "text": "Record GPU temperature and SM clock at window start/end; flag throttled runs.",
+            "minutes": 8
+          },
+          {
+            "id": "launch",
+            "text": "Split server groups with A and B; launch all sessions at the grid commit.",
+            "minutes": 8
+          },
+          {
+            "id": "babysit",
+            "text": "Babysit (checklist above); rerun failures.",
+            "minutes": 14
+          },
+          {
+            "id": "merge",
+            "text": "Merge results, run join_grid, check completeness, commit.",
+            "minutes": 10
+          }
+        ],
+        "acceptance": [
+          "Every feasible grid cell has 3 repeats committed (and B's policy × cap runs); infeasible cells have reasons.",
+          "Each run records GPU temperature and SM clock at window bounds; throttled runs are flagged and rerun or explained.",
+          "results/grid/table.json and the manifest are committed."
+        ],
+        "tests": [
+          {
+            "name": "test_throttle_flag",
+            "cases": "SM clock 1,590 MHz at start, 1,200 MHz at end → flagged."
+          },
+          {
+            "name": "completeness check",
+            "cases": "Script asserts 3 repeats per feasible cell and a reason per infeasible cell."
+          }
+        ],
+        "hints": [
+          "Run the longest server groups first in each session, so a late disconnect loses less."
+        ]
+      },
+      "git": {
+        "branch": "c/w11d3-grid-runs",
+        "commits": [
+          "feat(bench): record GPU temperature and clocks per run",
+          "bench: full precision × users × cap grid on T4"
+        ],
+        "pr_title": "bench: grid runs (C-W11-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W11-D3 · bench: grid runs",
+          "body": "Grid runs.\n\n- [ ] all feasible cells × 3\n- [ ] thermal flags\n- [ ] joined table\n\nMilestone: Week 11 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why record SM clock at the start and end of each window?",
+          "a": "A clock drop reveals thermal throttling, which lowers throughput and changes power, making that run incomparable."
+        },
+        {
+          "kind": "why",
+          "q": "Why must all sessions run the same commit?",
+          "a": "Results from different code can't be combined in one grid; any difference could come from the code rather than the axes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if two sessions write to the same results path?",
+          "a": "One overwrites the other; deterministic per-run paths plus splitting by server group prevent overlaps."
+        },
+        {
+          "kind": "apply",
+          "q": "72 runs at about 4 minutes each, split over 3 sessions. Wall time?",
+          "a": "About 96 minutes per session (72 × 4 / 3), plus restarts and warmups."
+        }
+      ],
+      "feynman": "In `notes/c/W11D3.md`, write the runbook you'd give a new teammate for running the grid.",
+      "interview": [
+        {
+          "q": "How did you keep GPU measurements comparable across many runs?",
+          "a": "One commit for all runs; warmup before each server group; GPU temperature and SM clock recorded at measurement-window bounds to flag thermal throttling; repeats interleaved across configurations; energy sanity checks; and a manifest recording which session and GPU produced each run, with failures rerun automatically by resumable paths."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W11-D2",
+            "note": "grid runner"
+          },
+          {
+            "id": "B-W11-D1",
+            "note": "policy × cap config"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D4",
+            "note": "analysis"
+          }
+        ]
+      }
     },
     {
       "id": "C-W11-D4",
       "track": "C",
       "week": 11,
       "day": 4,
-      "title": "Research results: analysis + charts",
+      "title": "Research results: analysis and charts",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "The grid is done; now it has to answer the question. Today you analyse the table and produce the research charts: users served, latency and energy per precision and cap, with quality alongside, and the paragraph that answers Folio's research question.",
+      "explainer": "**The research question:** *FP16 vs INT8 (vs INT4) KV cache under a fixed memory cap: users served vs latency vs energy vs quality.*\n\n**Charts** (all from `results/grid/table.json` through the spec):\n1. **Capacity**: max users vs memory cap, one line per dtype (with prediction markers). Message: INT8 roughly doubles users at every cap.\n2. **Latency at load**: TTFT p99 and TPOT p99 vs users, faceted by cap (small multiples), one line per dtype. Message: at equal users, INT8's latency is close to FP16's; INT8 continues where FP16 stops.\n3. **Energy**: tokens/J vs users, faceted by cap. Message: more users per GPU → better efficiency; INT8 reaches higher.\n4. **The trade-off summary**: one point per (dtype, cap) at max users: x = users served, y = tokens/J, marker size or label = perplexity Δ. Message: the whole research answer in one picture.\n\n**Avoid the crimes you read about yesterday:** show all cells (infeasible ones as gaps with a note), absolute numbers on axes, CIs on every point, FP16 baseline in every panel.\n\n**The answer paragraph** (`docs/experiments/research.md`): 150–250 words that answer the question with numbers: e.g. \"Under a 2 GiB cap on a T4, INT8 served N users vs M with FP16 (1.9×), at TTFT p99 within X% at equal load, with Y% better tokens/J at capacity and a WikiText-2 perplexity increase of Z%.\" Then caveats: one model, one GPU, synthetic fixed-concurrency workload.\n\n**Small multiples.** Faceting by cap (one panel per cap, shared axes) lets readers compare across caps at a glance; keep axes shared so panels are comparable.",
+      "eighty_twenty": {
+        "focus": [
+          "Four charts: capacity vs cap, latency vs users (faceted), energy vs users (faceted), trade-off summary.",
+          "All cells shown, absolute numbers, CIs, FP16 baseline everywhere; shared axes across facets.",
+          "A 150–250-word answer paragraph with numbers and caveats."
+        ],
+        "skip": [
+          "Goodput (tomorrow).",
+          "New runs.",
+          "The final README (Week 13)."
+        ]
+      },
+      "resource": {
+        "title": "Fundamentals of Data Visualization, Chapter 16 \"Visualizing uncertainty\"",
+        "author": "Claus O. Wilke",
+        "type": "article",
+        "url": "https://clauswilke.com/dataviz/visualizing-uncertainty.html",
+        "locator": "Section 16.2 \"Visualizing the uncertainty of point estimates\" (error bars on grouped and faceted plots).",
+        "minutes": 8,
+        "focus": [
+          "Error bars on many points at once without clutter.",
+          "Which uncertainty display suits comparisons.",
+          "Captions that explain the bars."
+        ],
+        "skip": [
+          "16.3 and 16.4."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the chapter; section 16.2 Visualizing the uncertainty of point estimates is present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "faceted grid charts, trade-off summary"
+          },
+          {
+            "path": "results/charts/spec.json",
+            "action": "edit"
+          },
+          {
+            "path": "docs/experiments/research.md",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "charts",
+            "text": "Implement the four research charts (faceted with shared axes) and add them to the spec.",
+            "minutes": 18
+          },
+          {
+            "id": "answer",
+            "text": "Write the answer paragraph and caveats in docs/experiments/research.md.",
+            "minutes": 12
+          },
+          {
+            "id": "check",
+            "text": "A and B check every number in the paragraph against table.json.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Regenerate charts and the README table; commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "Four research charts are generated from the grid table via the spec, with CIs and all cells shown.",
+          "docs/experiments/research.md answers the research question with numbers and caveats.",
+          "A and B have checked the numbers."
+        ],
+        "tests": [
+          {
+            "name": "test_grid_charts_render",
+            "cases": "Synthetic grid table → four PNG/SVG files; facets share y axes."
+          },
+          {
+            "name": "test_infeasible_gaps",
+            "cases": "Infeasible cells appear as gaps, not zeros."
+          }
+        ],
+        "hints": [
+          "Use `plt.subplots(1, 3, sharey=True)` for facets by cap, and plot infeasible cells as NaN so lines break instead of dropping to zero."
+        ]
+      },
+      "git": {
+        "branch": "c/w11d4-research-results",
+        "commits": [
+          "feat(bench): research charts across the grid",
+          "docs(bench): answer the research question"
+        ],
+        "pr_title": "docs: research results (C-W11-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W11-D4 · docs: research results",
+          "body": "Research results.\n\n- [ ] four charts\n- [ ] answer paragraph\n- [ ] numbers checked\n\nMilestone: Week 11 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "State Folio's research question.",
+          "a": "FP16 vs INT8 (vs INT4) KV cache under a fixed memory cap: users served vs latency vs energy vs quality."
+        },
+        {
+          "kind": "why",
+          "q": "Why facet by cap with shared axes instead of one crowded chart?",
+          "a": "Each panel stays readable, and shared axes make values comparable across panels at a glance."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's misleading about plotting infeasible cells as zero?",
+          "a": "It suggests the configuration ran and produced nothing (or terrible numbers), rather than that it can't fit in memory."
+        },
+        {
+          "kind": "apply",
+          "q": "FP16 70 users, INT8 137 users at 2 GiB. Ratio?",
+          "a": "≈ 1.96×."
+        }
+      ],
+      "feynman": "In `notes/c/W11D4.md`, read your answer paragraph aloud and record a 60-second version.",
+      "interview": [
+        {
+          "q": "What did your project find?",
+          "a": "Under a fixed memory cap on a T4, an INT8 KV cache served about twice as many simultaneous users as FP16 at every cap, with tail latency close to FP16's at equal load, better tokens per joule at capacity, and a small perplexity increase (quote the grid numbers and CIs). Caveats: one 0.5B model, one GPU type, fixed-concurrency workloads."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W11-D3",
+            "note": "grid runs"
+          },
+          {
+            "id": "A-W11-D4",
+            "note": "quality charts"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D1",
+            "note": "final charts"
+          }
+        ]
+      }
     },
     {
       "id": "C-W11-D5",
@@ -10830,57 +11502,989 @@
       "title": "Goodput and SLO attainment across the grid",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Fixed-concurrency runs measure capacity; real users arrive at random. The last Should item measures goodput (the request rate each configuration sustains while meeting SLOs) for every precision and cap, the metric that best summarizes \"how many users can this edge GPU really serve\".",
+      "explainer": "**Goodput, again** (today's reading, DistServe §6.2). DistServe's end-to-end experiments plot **SLO attainment vs request rate** for each system and report the maximum rate at which attainment stays above the goal (90%): that rate is the goodput. Folio's goodput tool (C-W6-D5) does the same for one configuration; today it runs across the grid's precision × cap axes.\n\n**The sweep.** For each (kv_dtype, memory) pair: Poisson arrivals with ShareGPT-sampled lengths, 5 rates bracketing the expected goodput (start from the FP16 2 GiB goodput and scale by the capacity ratio), n = 300, 2 repeats, SLOs TTFT ≤ 2 s and TPOT ≤ 0.1 s. That's 2 dtypes × 3 caps × 5 rates × 2 repeats = 60 runs; use the harness.\n\n**Estimating goodput precisely.** Attainment vs rate is noisy; interpolate linearly between the two rates whose attainments bracket 90%, and report a CI from the repeats (goodput per repeat → mean ± CI). If attainment never drops below 90%, the goodput is \"> the highest rate tested\": extend the sweep.\n\n**The chart:** goodput (req/s) vs memory cap, one line per dtype, with CIs, and the ratio INT8/FP16 annotated at each cap. A second panel: attainment curves at 2 GiB for both dtypes with the 90% line.\n\n**Interpretation.** Goodput gains can be smaller than capacity gains: more users fit, but each step is slower with a bigger batch, so latency SLOs bind earlier. The gap between the capacity ratio (~1.9×) and the goodput ratio is a finding: say which SLO binds (TTFT or TPOT) using the per-SLO attainment.",
+      "eighty_twenty": {
+        "focus": [
+          "Goodput = max request rate with ≥ 90% SLO attainment (DistServe §6.2).",
+          "5 rates × 2 repeats per (dtype, cap); interpolate the 90% crossing; CI from repeats.",
+          "Goodput vs cap per dtype; explain why the goodput ratio is below the capacity ratio (which SLO binds)."
+        ],
+        "skip": [
+          "Other attainment goals beyond a note (99%).",
+          "Policy × goodput (B's runs cover policy).",
+          "Disaggregation."
+        ]
+      },
+      "resource": {
+        "title": "DistServe: Disaggregating Prefill and Decoding for Goodput-optimized LLM Serving (OSDI '24)",
+        "author": "Yinmin Zhong et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2401.09670",
+        "locator": "Section 6.2 \"End-to-end Experiments\" (the SLO attainment vs rate figures and how goodput is read from them).",
+        "minutes": 8,
+        "focus": [
+          "How attainment curves are plotted against rate.",
+          "Reading goodput at the 90% line.",
+          "How SLO scale (tightness) changes the picture."
+        ],
+        "skip": [
+          "System-specific comparisons and placement details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version; §6.2 End-to-end Experiments is present, and §6.1's Metrics paragraph defines SLO attainment and the 90% goal."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "experiments/goodput_grid.yaml",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/slo.py",
+            "action": "edit",
+            "note": "interpolated goodput with CI"
+          },
+          {
+            "path": "results/goodput-grid/",
+            "action": "create"
+          },
+          {
+            "path": "results/charts/spec.json",
+            "action": "edit"
+          }
+        ],
+        "signatures": "def goodput_interp(rates: list[float], attainment: list[float], goal: float = 0.9) -> float | None: ...",
+        "tasks": [
+          {
+            "id": "interp",
+            "text": "Implement goodput_interp (linear interpolation at the goal; None if never crossed) and per-repeat CIs.",
+            "minutes": 8
+          },
+          {
+            "id": "runs",
+            "text": "Write goodput_grid.yaml and run it across the team's sessions.",
+            "minutes": 16
+          },
+          {
+            "id": "chart",
+            "text": "Add the goodput-vs-cap chart (with ratios) and the attainment panel to the spec.",
+            "minutes": 10
+          },
+          {
+            "id": "write",
+            "text": "Add goodput results and the binding-SLO explanation to research.md; commit, push, open the PR.",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "Goodput (mean ± CI) for every (dtype, cap) pair is committed, with attainment per SLO.",
+          "The goodput chart shows both dtypes vs cap with INT8/FP16 ratios.",
+          "research.md explains goodput vs capacity gains. **Week 11 milestone (C): all Should items done.**"
+        ],
+        "tests": [
+          {
+            "name": "test_goodput_interp",
+            "cases": "rates [1,2,3], attainment [0.98, 0.94, 0.86] → 2.5; never below 0.9 → None."
+          },
+          {
+            "name": "test_goodput_ci",
+            "cases": "Per-repeat goodputs [2.4, 2.6] → mean 2.5 with a CI."
+          }
+        ],
+        "hints": [
+          "Bracket rates around the expected goodput: two below, one near, two above; reuse C-W6-D5's FP16 2 GiB result as a starting point."
+        ]
+      },
+      "git": {
+        "branch": "c/w11d5-goodput-grid",
+        "commits": [
+          "feat(bench): interpolated goodput with confidence intervals",
+          "bench: goodput across precision and memory cap"
+        ],
+        "pr_title": "bench: goodput across the grid (C-W11-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W11-D5 · bench: goodput across the grid",
+          "body": "Goodput grid.\n\n- [ ] interpolation + CI\n- [ ] 6 (dtype, cap) pairs\n- [ ] chart + explanation\n\nMilestone: Week 11 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How is goodput read from an attainment curve?",
+          "a": "It's the highest request rate at which SLO attainment stays at or above the goal (90%), interpolated between tested rates."
+        },
+        {
+          "kind": "why",
+          "q": "Why can INT8's goodput gain be smaller than its capacity gain?",
+          "a": "More users fit, but larger batches make each step slower, so latency SLOs (often TPOT) bind before memory does."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What if attainment is still above 90% at the highest rate tested?",
+          "a": "Goodput is only known to exceed that rate; reporting it as the goodput would understate it, so extend the sweep."
+        },
+        {
+          "kind": "apply",
+          "q": "Attainment 0.93 at 2.0 req/s and 0.85 at 2.5 req/s. Interpolated goodput?",
+          "a": "2.0 + 0.5 × (0.93 − 0.90)/(0.93 − 0.85) = 2.0 + 0.1875 ≈ 2.19 req/s."
+        }
+      ],
+      "feynman": "In `notes/c/W11D5.md`, explain goodput to a non-engineer and say what Folio's numbers mean for an edge device.",
+      "interview": [
+        {
+          "q": "Why report goodput rather than throughput?",
+          "a": "Throughput counts tokens regardless of whether users were served well; goodput is the maximum request rate at which a target share (e.g. 90%) of requests meet latency SLOs, so it measures useful capacity. Across memory caps, INT8 raised goodput (quote ratios), though less than raw capacity because larger batches make latency SLOs bind earlier."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W11-D1",
+            "note": "harness"
+          },
+          {
+            "id": "C-W6-D5",
+            "note": "goodput tool"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D6",
+            "note": "Week 11 milestone"
+          }
+        ]
+      }
     },
     {
       "id": "C-W11-D6",
       "track": "C",
       "week": 11,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: all Should items done, research results, tag v0.11",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 11 finishes every Should item: the experiment grid has run, the research question has a numerical answer, and every track has a results section. Today the team audits the results for honesty, agrees on the headline numbers, and tags v0.11.",
+      "resource": {
+        "title": "Systems Benchmarking Crimes",
+        "author": "Gernot Heiser",
+        "type": "article",
+        "url": "https://gernot-heiser.org/benchmarking-crimes.html",
+        "locator": "Section \"Dishonest presentation of results\" and the \"Benchmarking Best Practice\" checklist.",
+        "minutes": 8,
+        "focus": [
+          "Presenting results honestly.",
+          "A checklist to apply to every chart and claim.",
+          "Relative vs absolute numbers."
+        ],
+        "skip": [
+          "Further reading."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Benchmarking Crimes, Dishonest presentation of results, Benchmarking Best Practice (General rules, Test data and results, Statistics, Timing), Further Information."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 11 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the charts workflow from main, refresh the README table with the headline numbers, and tag `v0.11`.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Results review (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Audit B's scheduling charts against today's checklist.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Results review, 20 min:** C presents the research answer and goodput (6 min); A presents quality (5 min); B presents scheduling and fairness (5 min); 4 minutes to agree on the three headline numbers for the README.",
+          "**A:** quality vs memory, greedy agreement, context-length effect.",
+          "**B:** policy × cap, preemption cost, parameter Pareto front, fairness. **C:** grid, research charts, goodput."
+        ],
+        "cross_review": "A audits C's charts, B audits A's, C audits B's against the benchmarking-crimes checklist: all cells shown, baselines present, variance reported, absolute numbers, claims within CIs.",
+        "milestone": "**Week 11 milestone: all Should items done.** The precision × users × cap grid ran end to end; the research question is answered with capacity, latency, energy, quality and goodput; every track has a results section. C tags **v0.11**. Week 12 is Stretch or catch-up."
+      },
+      "git": {
+        "branch": "c/w11d6-week11-wrap",
+        "commits": [
+          "docs(notes): add C-W11-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 11 summary (C-W11-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W11-D6 · docs(notes): Week 11 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 11 · Labels: integration"
+        },
+        "tag": "v0.11"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three headline numbers did the team pick for the README?",
+          "a": "Typically: users served at 2 GiB (FP16 vs INT8), the goodput ratio, and the perplexity change, each with its CI (exact numbers from results)."
+        },
+        {
+          "kind": "why",
+          "q": "Why audit another track's charts rather than your own?",
+          "a": "Fresh eyes catch missing baselines, unexplained error bars and overstated claims that the author no longer notices."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What should happen to Week 12 if any Should item is unfinished?",
+          "a": "Week 12 becomes catch-up: Stretch items are dropped first, per the cut list."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Stretch item is first in the cut list?",
+          "a": "Adaptive precision (Week 12 items go first: adaptive precision, INT4, slack-SLO, chunked prefill, prefix caching, LMSYS, Azure, lm-eval, /metrics)."
+        }
+      ],
+      "feynman": "In `notes/c/W11D6.md`, write your track's one-sentence headline result and the evidence behind it.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W11-D5",
+            "note": "A results"
+          },
+          {
+            "id": "B-W11-D5",
+            "note": "B results"
+          },
+          {
+            "id": "C-W11-D5",
+            "note": "goodput grid"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W12-D1",
+            "note": "Week 12 starts from v0.11"
+          }
+        ]
+      }
     },
     {
       "id": "C-W12-D1",
       "track": "C",
       "week": 12,
       "day": 1,
-      "title": "LMSYS-Chat-1M loader (gated)",
+      "title": "LMSYS-Chat-1M loader (gated dataset)",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "All of Folio's prompt-length results use ShareGPT. A second real dataset checks they aren't ShareGPT-specific. LMSYS-Chat-1M is a million real conversations from a public chat service; today you load it, sample it the same way as ShareGPT, and compare length distributions.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**The dataset** (today's reading). LMSYS-Chat-1M contains one million real conversations with 25 LLMs collected from the Vicuna demo and Chatbot Arena. It's **gated**: each developer must open the dataset page, read and accept its license agreement *themselves*, and log in with `hf auth login` before downloading. Folio's `scripts/download_data.sh` notes this; nobody accepts terms on someone else's behalf.\n\n**Fields** (from `datasets.json`): `conversation_id`, `model`, `conversation` (a list of turns with role and content), `language`, plus moderation info. Folio uses:\n- English conversations only (`language == \"English\"`);\n- the first user turn as the prompt, the first assistant turn's length as the output length;\n- the same filters as ShareGPT (drop empty, drop prompts over the model's context limit after templating).\n\n**Sampling.** Tokenize with Qwen's tokenizer and chat template, then sample 1,000 prompts with a fixed seed into `data/processed/lmsys_sample.jsonl` (same format as the ShareGPT sample: prompt, prompt_tokens, output_tokens).\n\n**Compare distributions.** Prompt and output token lengths for LMSYS vs ShareGPT: mean, median, p90, p99, and an overlaid ECDF. If LMSYS prompts are much shorter (common for chat-arena traffic), capacity and latency results will shift: that's exactly what C-W12-D4 tests.\n\n**Don't commit the data.** `data/` is gitignored; commit only the loader, the sample's summary statistics and the ECDF chart.",
+      "eighty_twenty": {
+        "focus": [
+          "Gated: each developer accepts the license themselves and logs in.",
+          "English, first user turn → prompt, first assistant turn → output length; same filters as ShareGPT.",
+          "Seeded 1,000-prompt sample; compare length distributions; never commit data."
+        ],
+        "skip": [
+          "Multi-turn conversations.",
+          "Moderation analysis.",
+          "Model-specific splits."
+        ]
+      },
+      "resource": {
+        "title": "lmsys/lmsys-chat-1m (dataset card)",
+        "author": "LMSYS (Hugging Face)",
+        "type": "docs",
+        "url": "https://huggingface.co/datasets/lmsys/lmsys-chat-1m",
+        "locator": "The dataset card sections \"LMSYS-Chat-1M: A Large-Scale Real-World LLM Conversation Dataset\", \"Uniqueness and Potential Usage\" and \"LMSYS-Chat-1M Dataset License Agreement\".",
+        "minutes": 8,
+        "focus": [
+          "Where the conversations come from.",
+          "The fields available.",
+          "The license terms you must accept before downloading."
+        ],
+        "skip": [
+          "Models trained on the dataset."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the dataset page; it is gated (agree-to-share prompt) and contains the named sections."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/preprocess_lmsys.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/workloads.py",
+            "action": "edit",
+            "note": "lmsys workload"
+          },
+          {
+            "path": "results/datasets/lmsys_vs_sharegpt.json",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "access",
+            "text": "Each developer accepts the dataset terms on Hugging Face and logs in (manual).",
+            "minutes": 5
+          },
+          {
+            "id": "loader",
+            "text": "Write preprocess_lmsys.py (filter, template, tokenize, seeded 1,000 sample).",
+            "minutes": 14
+          },
+          {
+            "id": "compare",
+            "text": "Compare length distributions with ShareGPT; ECDF chart.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit loader, stats and chart (not data); push; open the PR.",
+            "minutes": 9
+          }
+        ],
+        "acceptance": [
+          "preprocess_lmsys.py produces data/processed/lmsys_sample.jsonl in the ShareGPT sample format with a fixed seed.",
+          "Length statistics and an ECDF comparison with ShareGPT are committed.",
+          "No dataset content is committed."
+        ],
+        "tests": [
+          {
+            "name": "test_first_turns",
+            "cases": "Synthetic conversation [user, assistant, user] → prompt = first user turn, output length from the first assistant turn."
+          },
+          {
+            "name": "test_english_filter",
+            "cases": "Non-English rows are dropped."
+          }
+        ],
+        "hints": [
+          "Stream the dataset (`datasets.load_dataset(..., streaming=True)`) and stop once enough English rows are collected, instead of downloading all of it for a 1,000-prompt sample."
+        ]
+      },
+      "git": {
+        "branch": "c/w12d1-lmsys-loader",
+        "commits": [
+          "feat(data): LMSYS-Chat-1M loader and sample",
+          "bench: compare LMSYS and ShareGPT length distributions"
+        ],
+        "pr_title": "feat(data): LMSYS-Chat-1M workload (C-W12-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W12-D1 · feat(data): LMSYS-Chat-1M workload",
+          "body": "LMSYS loader.\n\n- [ ] seeded sample\n- [ ] length comparison\n- [ ] no data committed\n\nMilestone: Week 12 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What must each developer do before downloading LMSYS-Chat-1M?",
+          "a": "Open the dataset page, read and accept its license agreement themselves, and log in with `hf auth login`."
+        },
+        {
+          "kind": "why",
+          "q": "Why test a second prompt dataset at all?",
+          "a": "To check that Folio's capacity and latency results aren't artefacts of ShareGPT's particular length distribution."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What goes wrong if the LMSYS sample uses a different chat template than ShareGPT's?",
+          "a": "Prompt token counts differ systematically, confounding the dataset comparison with a preprocessing difference."
+        },
+        {
+          "kind": "apply",
+          "q": "Mean prompt: ShareGPT 290 tokens, LMSYS 110. What do you expect for max concurrent users at a cap?",
+          "a": "More users fit with LMSYS (shorter sequences need fewer blocks), so capacity numbers will be higher for the same cap."
+        }
+      ],
+      "feynman": "In `notes/c/W12D1.md`, explain how LMSYS's length distribution differs from ShareGPT's and what that could change.",
+      "interview": [
+        {
+          "q": "How did you check your results generalize across workloads?",
+          "a": "We added a second real conversation dataset (LMSYS-Chat-1M, gated, accepted by each developer), processed it identically to ShareGPT (same template, filters and seeded sampling), compared length distributions, and reran key benchmarks on it to see which conclusions held."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W3-D4",
+            "note": "preprocessing conventions"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W12-D4",
+            "note": "second-workload runs"
+          }
+        ]
+      }
     },
     {
       "id": "C-W12-D2",
       "track": "C",
       "week": 12,
       "day": 2,
-      "title": "Azure trace replay",
+      "title": "Azure LLM inference trace replay",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "BurstGPT is one production trace; Azure's LLM inference trace is another, from a different provider with separate conversation and coding services. Today you add an Azure replay workload so Folio's scheduler and memory results can be checked against a second real arrival pattern.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**The trace** (today's reading). Azure's LLM inference trace 2023 is a sample of production traces from LLM inference services, collected on November 11th 2023 and analysed in the Splitwise paper. Schema: `TIMESTAMP` (invocation time), `ContextTokens`, `GeneratedTokens`. Prompt content isn't included (privacy), so replays send synthetic prompts of the right token count and force the output length, which is exactly how the trace's authors benchmark.\n\n**Two files** (already fetched by `scripts/download_data.sh`): `AzureLLMInferenceTrace_conv.csv` (conversation) and `..._code.csv` (coding). Coding requests typically have long contexts and short outputs; conversation requests are more balanced. Treat them as two workloads.\n\n**Replay.**\n- Arrival times: relative timestamps from the trace; optionally **rate-scaled** (compress or stretch time) to hit a target mean rate while keeping burst shape: Folio's BurstGPT replay already does this; reuse it.\n- Lengths: ContextTokens and GeneratedTokens, **scaled down** if they exceed Folio's limits (cap context at max_model_len − output; record how many were capped).\n- Prompts: synthetic token sequences of the right length (sample from WikiText-2 tokens so the content is natural text), `ignore_eos` with max_tokens = GeneratedTokens.\n\n**Characterize first.** Arrival rate over time, burstiness (coefficient of variation of inter-arrival times), and length distributions for both files, next to BurstGPT's. Commit the summary and a small chart.",
+      "eighty_twenty": {
+        "focus": [
+          "Azure trace: TIMESTAMP, ContextTokens, GeneratedTokens; no prompt text, so use synthetic prompts of the right length.",
+          "Two workloads (conversation, code); rate-scaled replay keeps burst shape.",
+          "Cap over-long contexts (count them); characterize vs BurstGPT before running."
+        ],
+        "skip": [
+          "The 2024 Azure trace.",
+          "Cluster-level analysis.",
+          "Splitwise's phase splitting."
+        ]
+      },
+      "resource": {
+        "title": "Azure LLM inference trace 2023 (dataset description)",
+        "author": "Microsoft Azure (AzurePublicDataset)",
+        "type": "docs",
+        "url": "https://github.com/Azure/AzurePublicDataset/blob/master/AzureLLMInferenceDataset2023.md",
+        "locator": "Sections \"Introduction\", \"Schema\" and \"Prompt content\".",
+        "minutes": 5,
+        "focus": [
+          "What the trace covers and when it was collected.",
+          "The three fields.",
+          "How to replay without prompt content."
+        ],
+        "skip": [
+          "License and attribution boilerplate (note the attribution requirement)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Read AzureLLMInferenceDataset2023.md from the master branch; sections Introduction, Using the data, License, Attribution, Downloading, Schema (TIMESTAMP, ContextTokens, GeneratedTokens), Prompt content, Validation."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/workloads.py",
+            "action": "edit",
+            "note": "azure_conv, azure_code replay"
+          },
+          {
+            "path": "scripts/characterize_traces.py",
+            "action": "create"
+          },
+          {
+            "path": "results/datasets/traces.json",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "load",
+            "text": "Load both Azure files (timestamps → relative seconds); length capping with counts.",
+            "minutes": 9
+          },
+          {
+            "id": "replay",
+            "text": "Reuse the rate-scaled replay; synthetic prompts from WikiText-2 tokens of exact length.",
+            "minutes": 12
+          },
+          {
+            "id": "characterize",
+            "text": "Characterize rate, burstiness (CV) and lengths for Azure conv/code vs BurstGPT; chart.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit code, summary and chart; push; open the PR.",
+            "minutes": 7
+          }
+        ],
+        "acceptance": [
+          "azure_conv and azure_code workloads replay with rate scaling, exact prompt lengths and forced output lengths.",
+          "A characterization of both files vs BurstGPT (rate, CV of inter-arrivals, lengths) is committed.",
+          "Capped requests are counted and reported."
+        ],
+        "tests": [
+          {
+            "name": "test_rate_scaling",
+            "cases": "Trace with mean rate 4 req/s scaled to 2 → mean inter-arrival doubles; relative order preserved."
+          },
+          {
+            "name": "test_exact_prompt_length",
+            "cases": "Synthetic prompt for ContextTokens 300 tokenizes to exactly 300 tokens."
+          },
+          {
+            "name": "test_cv",
+            "cases": "Exponential inter-arrivals → CV ≈ 1 (within 5% on 10,000 samples)."
+          }
+        ],
+        "hints": [
+          "Build synthetic prompts directly as token ids (slices of the tokenized WikiText-2 stream) and send them via the completions endpoint with token-id prompts, so lengths are exact."
+        ]
+      },
+      "git": {
+        "branch": "c/w12d2-azure-replay",
+        "commits": [
+          "feat(bench): Azure LLM inference trace replay",
+          "bench: characterize Azure traces vs BurstGPT"
+        ],
+        "pr_title": "feat(bench): Azure trace replay (C-W12-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W12-D2 · feat(bench): Azure trace replay",
+          "body": "Azure replay.\n\n- [ ] conv + code workloads\n- [ ] characterization\n- [ ] capped counts\n\nMilestone: Week 12 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three fields does the Azure trace provide?",
+          "a": "TIMESTAMP, ContextTokens and GeneratedTokens."
+        },
+        {
+          "kind": "why",
+          "q": "Why is it valid to replay with synthetic prompts?",
+          "a": "Serving performance depends on input and output lengths (and arrivals), not on prompt content, as the trace description itself notes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's lost if you replay at the trace's mean rate with Poisson arrivals instead of its timestamps?",
+          "a": "The real burst structure: production traffic is burstier than Poisson, and bursts are what stress the scheduler and memory cap."
+        },
+        {
+          "kind": "apply",
+          "q": "Inter-arrival times with mean 0.5 s and standard deviation 1.2 s. CV, and is it burstier than Poisson?",
+          "a": "CV = 2.4 > 1: burstier than Poisson."
+        }
+      ],
+      "feynman": "In `notes/c/W12D2.md`, compare BurstGPT and the Azure traces in three sentences.",
+      "interview": [
+        {
+          "q": "What workloads did you benchmark with?",
+          "a": "ShareGPT (and LMSYS) prompts for realistic lengths, plus replays of two production traces, BurstGPT and Azure's 2023 LLM inference trace (conversation and coding), preserving burst structure with rate scaling and using synthetic prompts of exact token lengths where content isn't available."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W5-D2",
+            "note": "trace replay"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W12-D4",
+            "note": "second-workload runs"
+          }
+        ]
+      }
     },
     {
       "id": "C-W12-D3",
       "track": "C",
       "week": 12,
       "day": 3,
-      "title": "`/metrics` endpoint (Prometheus format)",
+      "title": "A `/metrics` endpoint in Prometheus format",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Folio's step log is perfect for experiments, but operators expect live metrics they can scrape and graph. Today you expose the engine's key numbers at `/metrics` in Prometheus's text format, so Folio can be monitored like any production service.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**The Prometheus text format** (today's reading) is line-based: each metric family has `# HELP` and `# TYPE` lines, then samples `name{label=\"value\"} number`. Types: **counter** (only goes up: requests served, tokens generated, preemptions), **gauge** (goes up and down: running requests, waiting requests, free KV blocks), **histogram** (bucketed observations with `_bucket{le=\"…\"}`, `_sum`, `_count`: TTFT, ITL, step duration).\n\n**Folio's metrics** (prefix `folio_`):\n- counters: `requests_total{finish_reason}`, `prompt_tokens_total`, `generation_tokens_total`, `preemptions_total`, `rejected_total{reason}`;\n- gauges: `requests_running`, `requests_waiting`, `kv_blocks_free`, `kv_blocks_total`, `kv_utilization`;\n- histograms: `ttft_seconds`, `itl_seconds`, `step_duration_seconds` with buckets suited to a T4 (e.g. 0.01 … 10 s).\n\n**Implementation.** Use the official `prometheus_client` library (its own registry, `generate_latest()` for the response body with content type `text/plain; version=0.0.4`), or write the format by hand (it's simple). Update metrics in the engine loop (counters/gauges per step) and in the server (TTFT/ITL per streamed token). Keep updates cheap: the overload test's step-time budget still applies.\n\n**Test** by parsing the output with `prometheus_client.parser.text_string_to_metric_families` and checking values after a known workload. Optionally run a local Prometheus + Grafana via Docker for a screenshot in the README (Stretch of a Stretch).",
+      "eighty_twenty": {
+        "focus": [
+          "Text format: # HELP, # TYPE, samples with labels; counter, gauge, histogram.",
+          "Folio's counters, gauges and histograms with a folio_ prefix.",
+          "prometheus_client registry + generate_latest; cheap updates; parse in tests."
+        ],
+        "skip": [
+          "Pushgateway.",
+          "OpenTelemetry.",
+          "Alerting rules."
+        ]
+      },
+      "resource": {
+        "title": "Exposition formats",
+        "author": "Prometheus documentation",
+        "type": "docs",
+        "url": "https://prometheus.io/docs/instrumenting/exposition_formats/",
+        "locator": "Section \"Prometheus Text Format\": \"Basic info\", \"Line format\", \"Comments, help text, and type information\", \"Histograms and summaries\" and \"Example\".",
+        "minutes": 8,
+        "focus": [
+          "The line format for samples and labels.",
+          "HELP and TYPE lines.",
+          "How histograms are exposed (_bucket, _sum, _count)."
+        ],
+        "skip": [
+          "OpenMetrics and protobuf formats."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Prometheus Text Format, Basic info, Details, Line format, Comments, help text, and type information, Grouping and sorting, Histograms and summaries, Example, OpenMetrics Text Format, …"
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/metrics.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/app.py",
+            "action": "edit",
+            "note": "/metrics route"
+          },
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "update counters/gauges"
+          },
+          {
+            "path": "tests/server/test_metrics.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "define",
+            "text": "Define metrics with prometheus_client in a dedicated registry.",
+            "minutes": 8
+          },
+          {
+            "id": "update",
+            "text": "Update counters/gauges in the engine loop and TTFT/ITL histograms in the server.",
+            "minutes": 12
+          },
+          {
+            "id": "route",
+            "text": "Add GET /metrics (generate_latest, correct content type).",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Parse /metrics after a known fake workload and check values; check step overhead.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 5
+          }
+        ],
+        "acceptance": [
+          "GET /metrics returns valid Prometheus text with Folio's counters, gauges and histograms.",
+          "Values match a known workload (requests, tokens, finish reasons).",
+          "Metric updates add negligible step overhead."
+        ],
+        "tests": [
+          {
+            "name": "test_metrics_parse",
+            "cases": "After 5 fake requests (max_tokens 8): requests_total{finish_reason=\"length\"} == 5; generation_tokens_total == 40."
+          },
+          {
+            "name": "test_gauges",
+            "cases": "kv_blocks_free + used == kv_blocks_total at scrape time."
+          },
+          {
+            "name": "test_content_type",
+            "cases": "Content-Type starts with text/plain."
+          }
+        ],
+        "hints": [
+          "Use a dedicated `CollectorRegistry` instead of the global default so tests can create fresh apps without duplicate-metric errors."
+        ]
+      },
+      "git": {
+        "branch": "c/w12d3-metrics-endpoint",
+        "commits": [
+          "feat(server): Prometheus /metrics endpoint",
+          "test(server): metrics values after a known workload"
+        ],
+        "pr_title": "feat(server): /metrics endpoint (C-W12-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W12-D3 · feat(server): /metrics endpoint",
+          "body": "/metrics.\n\n- [ ] counters/gauges/histograms\n- [ ] parsed in tests\n- [ ] overhead checked\n\nMilestone: Week 12 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which Prometheus type fits 'requests currently waiting'?",
+          "a": "A gauge (it goes up and down)."
+        },
+        {
+          "kind": "why",
+          "q": "Why expose TTFT as a histogram rather than a gauge of the latest value?",
+          "a": "A histogram keeps the distribution over time (buckets, sum, count), so percentiles and rates can be computed; a latest-value gauge loses almost everything between scrapes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What goes wrong if counters are reset when the engine restarts a component?",
+          "a": "Nothing for Prometheus (it handles counter resets), but if the code decrements a counter, rate calculations break; counters must only increase."
+        },
+        {
+          "kind": "apply",
+          "q": "Write the sample line for 3 aborted requests.",
+          "a": "folio_requests_total{finish_reason=\"abort\"} 3"
+        }
+      ],
+      "feynman": "In `notes/c/W12D3.md`, explain what an operator could learn from Folio's /metrics during an incident.",
+      "interview": [
+        {
+          "q": "How would you monitor an LLM server in production?",
+          "a": "Expose Prometheus metrics: counters for requests by outcome, tokens and preemptions; gauges for running/waiting requests and KV-cache utilization; histograms for TTFT, inter-token latency and step duration. Updates must be cheap enough not to perturb the engine loop; dashboards and alerts then build on the scraped data."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W8-D4",
+            "note": "engine stats"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W12-D6",
+            "note": "Week 12 integration"
+          }
+        ]
+      }
     },
     {
       "id": "C-W12-D4",
       "track": "C",
       "week": 12,
       "day": 4,
-      "title": "Second-workload runs (LMSYS / Azure)",
+      "title": "Second-workload runs: LMSYS and Azure",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Do Folio's conclusions hold on other workloads? Today you rerun the key experiments (capacity at 2 GiB, latency at load, goodput, FP16 vs INT8) on LMSYS prompts and the Azure traces, and report which findings generalize.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**What the Azure trace looks like** (today's reading). Splitwise characterizes the Azure conversation and coding services (§III-A): coding has much longer prompts and short outputs, conversation is more balanced; §III-B shows batch utilization patterns. Expect coding to stress prefill (TTFT) and memory per request; conversation to look more like ShareGPT.\n\n**The reduced experiment set** (via the harness, one YAML):\n- workloads: lmsys (Poisson), azure_conv (replay), azure_code (replay);\n- kv_dtype: fp16, int8; memory: 2 GiB;\n- capacity: max users from bisection with each workload's typical lengths (or predicted from mean length, then confirmed at one point);\n- goodput: 4 rates × 2 repeats per (workload, dtype).\n\n**The question per finding:** does the direction hold (INT8 serves more users; goodput improves) and how does the magnitude change? Put ShareGPT/BurstGPT results next to each new workload in one table: `docs/experiments/workloads.md`.\n\n**Interpreting differences.** Shorter sequences (LMSYS) → more users fit at both precisions, so the absolute gain changes, but the ratio should stay near 1.9× (it's set by bytes per token). Long-context coding requests → fewer users, prefill-heavy, TTFT SLOs bind first: goodput gains from INT8 may be smaller. Say which and why.",
+      "eighty_twenty": {
+        "focus": [
+          "Splitwise: Azure code = long prompts, short outputs; conversation more balanced.",
+          "Reduced set: capacity + goodput at 2 GiB, FP16 vs INT8, on lmsys, azure_conv, azure_code.",
+          "Which findings generalize (direction) and how magnitudes change (and why)."
+        ],
+        "skip": [
+          "The full grid on new workloads.",
+          "Policy comparisons on new workloads.",
+          "Energy on new workloads (optional)."
+        ]
+      },
+      "resource": {
+        "title": "Splitwise: Efficient Generative LLM Inference Using Phase Splitting (ISCA '24)",
+        "author": "Pratyush Patel et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2311.18677",
+        "locator": "Sections III-A \"Number of prompt and generated tokens\" and III-B \"Batch utilization\".",
+        "minutes": 8,
+        "focus": [
+          "Prompt and output length differences between coding and conversation.",
+          "How batch sizes behave in production.",
+          "What that implies for prefill vs decode load."
+        ],
+        "skip": [
+          "Splitwise's design (§IV) and cluster provisioning."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (III Characterization: III-A Number of prompt and generated tokens, III-B Batch utilization, …, III-E Memory utilization, III-F Power utilization, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "experiments/workloads.yaml",
+            "action": "create"
+          },
+          {
+            "path": "results/workloads/",
+            "action": "create"
+          },
+          {
+            "path": "docs/experiments/workloads.md",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "yaml",
+            "text": "Write workloads.yaml (3 workloads × 2 dtypes at 2 GiB; capacity + goodput).",
+            "minutes": 6
+          },
+          {
+            "id": "runs",
+            "text": "Run on the T4 across sessions.",
+            "minutes": 16
+          },
+          {
+            "id": "table",
+            "text": "Build the cross-workload table next to ShareGPT/BurstGPT results.",
+            "minutes": 10
+          },
+          {
+            "id": "write",
+            "text": "Write workloads.md (what generalizes, what changes, why); commit, push, open the PR.",
+            "minutes": 8
+          }
+        ],
+        "acceptance": [
+          "Capacity and goodput for FP16 and INT8 on lmsys, azure_conv and azure_code at 2 GiB are committed.",
+          "docs/experiments/workloads.md compares them with the ShareGPT/BurstGPT results.",
+          "Each headline finding is marked as generalizing or not, with the reason."
+        ],
+        "tests": [
+          {
+            "name": "manual check",
+            "cases": "INT8/FP16 capacity ratio per workload is within ~10% of the bytes-per-token ratio, or the deviation is explained."
+          },
+          {
+            "name": "results env",
+            "cases": "Each results file records its workload name."
+          }
+        ],
+        "hints": [
+          "Predict capacity from each workload's mean sequence length first; bisect only to confirm one point per workload."
+        ]
+      },
+      "git": {
+        "branch": "c/w12d4-workload-runs",
+        "commits": [
+          "bench: capacity and goodput on LMSYS and Azure workloads",
+          "docs(bench): cross-workload comparison"
+        ],
+        "pr_title": "bench: second-workload runs (C-W12-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W12-D4 · bench: second-workload runs",
+          "body": "Second workloads.\n\n- [ ] 3 workloads × 2 dtypes\n- [ ] cross-workload table\n- [ ] generalization verdicts\n\nMilestone: Week 12 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How do Azure's coding requests differ from conversation requests?",
+          "a": "Much longer prompts and shorter outputs (prefill-heavy)."
+        },
+        {
+          "kind": "why",
+          "q": "Why should INT8's capacity ratio stay near 1.9× across workloads?",
+          "a": "It's set by bytes per token (12,288 vs 6,336), which doesn't depend on the workload; only the absolute number of users changes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Why might INT8's goodput gain be smaller on the coding workload?",
+          "a": "Long prompts make prefill (TTFT) the binding constraint; extra KV capacity helps less when the SLO is limited by compute-heavy prefills."
+        },
+        {
+          "kind": "apply",
+          "q": "Mean sequence 600 tokens. Predicted INT8 users at 2 GiB (paged)?",
+          "a": "⌈600/16⌉ = 38 blocks per request → 8,788 // 38 = 231 users."
+        }
+      ],
+      "feynman": "In `notes/c/W12D4.md`, state which Folio findings generalized to other workloads and which didn't.",
+      "interview": [
+        {
+          "q": "Do your results generalize beyond one dataset?",
+          "a": "We reran capacity and goodput for FP16 vs INT8 on LMSYS-Chat-1M prompts and Azure's conversation and coding traces. The capacity ratio tracked bytes per token on every workload; goodput gains varied, smaller on prefill-heavy coding traffic where TTFT binds first (quote numbers)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W12-D1",
+            "note": "LMSYS"
+          },
+          {
+            "id": "C-W12-D2",
+            "note": "Azure"
+          },
+          {
+            "id": "C-W11-D1",
+            "note": "harness"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D1",
+            "note": "final charts"
+          }
+        ]
+      }
     },
     {
       "id": "C-W12-D5",
@@ -10890,17 +12494,293 @@
       "title": "INT4 points on the memory chart",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "If Track A's INT4 cache works, it belongs on Folio's headline memory chart: a third precision showing how far the users-served curve can be pushed, with its quality cost beside it. Today you run the INT4 memory-cap points and update the chart and research table.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**Memory budgets in production** (today's reading). Splitwise characterizes memory utilization (§III-E) for production LLM inference, showing how KV cache memory limits batch size: the constraint Folio studies at edge scale.\n\n**Predictions** (for 1,024-token requests, paged): INT4 at 3,264 B/token → 52,224 B per block. At 2 GiB, 17,060 blocks → **266 users** (vs 137 INT8, 70 FP16). Compute the same for 1.5 and 3 GiB using the budget code.\n\n**Runs.** Same memory-cap protocol (C-W7-D3 / C-W8-D5) with `--kv-dtype int4` at the three caps, paged mode, bisection around predictions. Also the mixed setting (e.g. k8v4) if A-W12-D3 recommended it.\n\n**Charts and tables:**\n- memory chart: a fourth bar per cap (paged INT4), prediction ticks;\n- research trade-off summary (C-W11-D4): INT4 points with their perplexity Δ;\n- the capacity/quality table in `docs/experiments/memory-cap.md`: INT4 row with users, perplexity, agreement, tokens/s at N = 32.\n\n**Honesty check.** If INT4's quality cost is large (A's verdict), say so in the caption: \"INT4 serves 3.8× FP16's users at a perplexity increase of X%\". The chart shows capacity; the caption carries the trade-off.",
+      "eighty_twenty": {
+        "focus": [
+          "INT4: 52,224 B per block → 17,060 blocks and 266 users at 2 GiB (1,024-token requests).",
+          "Same memory-cap protocol at 3 caps (+ mixed setting if recommended).",
+          "Fourth bar on the memory chart; INT4 in the trade-off summary and table; caption states the quality cost."
+        ],
+        "skip": [
+          "INT4 latency sweeps.",
+          "INT4 energy (optional if time).",
+          "Reserved-mode INT4."
+        ]
+      },
+      "resource": {
+        "title": "Splitwise: Efficient Generative LLM Inference Using Phase Splitting (ISCA '24)",
+        "author": "Pratyush Patel et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2311.18677",
+        "locator": "Section III-E \"Memory utilization\" (and III-F \"Power utilization\" if time).",
+        "minutes": 6,
+        "focus": [
+          "How KV cache memory grows with batch size and context.",
+          "Where memory becomes the binding constraint.",
+          "The link between memory and power usage."
+        ],
+        "skip": [
+          "Other characterization sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (III Characterization: III-A Number of prompt and generated tokens, III-B Batch utilization, …, III-E Memory utilization, III-F Power utilization, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/memcap/",
+            "action": "edit",
+            "note": "INT4 runs"
+          },
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "fourth precision bar"
+          },
+          {
+            "path": "docs/experiments/memory-cap.md",
+            "action": "edit",
+            "note": "INT4 row"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "predict",
+            "text": "Compute INT4 (and mixed) predictions at 3 caps with the budget code.",
+            "minutes": 5
+          },
+          {
+            "id": "runs",
+            "text": "Run INT4 memory-cap bisections at 3 caps on the T4.",
+            "minutes": 16
+          },
+          {
+            "id": "charts",
+            "text": "Add INT4 to the memory chart and trade-off summary; regenerate.",
+            "minutes": 10
+          },
+          {
+            "id": "table",
+            "text": "Add the INT4 row to the capacity/quality table; commit, push, open the PR.",
+            "minutes": 9
+          }
+        ],
+        "acceptance": [
+          "INT4 memory-cap results at 3 caps are committed with predictions.",
+          "The memory chart and trade-off summary include INT4 with a caption stating its quality cost.",
+          "The capacity/quality table has an INT4 row."
+        ],
+        "tests": [
+          {
+            "name": "test_predict_int4",
+            "cases": "predict_max_users(17,060 blocks, 1,024, 'paged') == 266."
+          },
+          {
+            "name": "manual check",
+            "cases": "Measured INT4 users within 10% of predictions or explained."
+          }
+        ],
+        "hints": [
+          "Check /v1/engine/config shows 17,060 blocks at 2 GiB before probing; if not, the factory isn't using INT4 block bytes."
+        ]
+      },
+      "git": {
+        "branch": "c/w12d5-memcap-int4",
+        "commits": [
+          "bench: INT4 memory-cap runs",
+          "feat(bench): INT4 on the memory chart and trade-off summary"
+        ],
+        "pr_title": "bench: INT4 on the memory chart (C-W12-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W12-D5 · bench: INT4 on the memory chart",
+          "body": "INT4 memory points.\n\n- [ ] 3 caps\n- [ ] chart + summary\n- [ ] table row\n\nMilestone: Week 12 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Predicted paged users at 2 GiB for 1,024-token requests: FP16, INT8, INT4?",
+          "a": "70, 137 and 266."
+        },
+        {
+          "kind": "why",
+          "q": "Why must the caption carry INT4's quality cost?",
+          "a": "The chart shows only capacity; without the quality cost readers would see a free 3.8× gain, overstating the result."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Measured INT4 users equal INT8's. Likely cause?",
+          "a": "The block manager is sized with INT8 block bytes (the kv_dtype isn't reaching the factory), so INT4's extra capacity is unused."
+        },
+        {
+          "kind": "apply",
+          "q": "INT4 users relative to FP16 at 2 GiB?",
+          "a": "266 / 70 ≈ 3.8×."
+        }
+      ],
+      "feynman": "In `notes/c/W12D5.md`, write the caption for the four-precision memory chart.",
+      "interview": [
+        {
+          "q": "How far can KV quantization push concurrency on an edge GPU?",
+          "a": "Under a 2 GiB cap on a T4 with 1,024-token requests: about 70 users with FP16 KV, 137 with INT8 and 266 with packed INT4 (predicted from bytes per token and confirmed by measurement), with quality costs that grow at 4 bits (quote perplexity); the chart's caption carries that trade-off."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W12-D3",
+            "note": "INT4 numbers"
+          },
+          {
+            "id": "C-W8-D5",
+            "note": "memory-cap protocol"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D1",
+            "note": "final charts"
+          }
+        ]
+      }
     },
     {
       "id": "C-W12-D6",
       "track": "C",
       "week": 12,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: Stretch items or catch-up, tag v0.12",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 12 was Stretch or buffer. Today you merge only what is finished, tested and default-off, make sure main's default behaviour is unchanged, decide what reaches the final README, and tag v0.12 before the finishing week.",
+      "resource": {
+        "title": "Small CLs",
+        "author": "Google Engineering Practices",
+        "type": "docs",
+        "url": "https://google.github.io/eng-practices/review/developer/small-cls.html",
+        "locator": "Sections \"Why Write Small CLs?\", \"What is Small?\", \"Splitting CLs\" and \"Separate Out Refactorings\".",
+        "minutes": 8,
+        "focus": [
+          "Why small changes get better reviews and fewer bugs.",
+          "How to split a large feature.",
+          "Keeping refactorings separate from behaviour changes."
+        ],
+        "skip": [
+          "When large CLs are okay."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Why Write Small CLs?, What is Small?, When are Large CLs Okay?, Writing Small CLs Efficiently, Splitting CLs, Separate Out Refactorings, Keep related test code in the same CL, Don't Break the Build, Can't Make it Small Enough."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 12 PRs (squash); unfinished Stretch work stays on its branch, documented.",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (and `pytest -m model`).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the charts workflow from main, regenerate the README table, and tag `v0.12`.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Stretch demo (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review B's prefix caching PRs against the small-CL rules.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Stretch demo, 20 min:** each developer demos whatever Stretch items landed (or what catch-up finished) in 5 minutes, then 5 minutes deciding what makes the final README and what is documented as 'tried'.",
+          "**A:** INT4 packing and quality, mixed precision, lm-eval.",
+          "**B:** adaptive trigger, slack policy, chunked prefill, prefix caching. **C:** LMSYS and Azure workloads, /metrics, INT4 on the memory chart."
+        ],
+        "cross_review": "A reviews C's INT4 chart, B reviews A's mixed-precision store, C reviews B's prefix caching: is each change small and separable, behind a flag, and fully tested?",
+        "milestone": "**Week 12 milestone:** whatever Stretch items fit are merged behind flags (INT4, adaptive precision, slack policy, chunked prefill, prefix caching, LMSYS/Azure workloads, /metrics, lm-eval), or the week closed remaining gaps. Main's default behaviour is unchanged. C tags **v0.12**."
+      },
+      "git": {
+        "branch": "c/w12d6-week12-wrap",
+        "commits": [
+          "docs(notes): add C-W12-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 12 summary (C-W12-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W12-D6 · docs(notes): Week 12 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 12 · Labels: integration"
+        },
+        "tag": "v0.12"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What rule applies to every merged Stretch feature?",
+          "a": "It's behind a flag or default-off, fully tested, and main's default behaviour (conformance suite) is unchanged."
+        },
+        {
+          "kind": "why",
+          "q": "Why keep Stretch features default-off before the final week?",
+          "a": "Week 13 produces final results and the demo from the default configuration; turning new features on by default now would invalidate the measured results."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's the risk of merging an unfinished Stretch branch 'to save it'?",
+          "a": "Half-working code on main can break the build or the final runs; leaving it on a documented branch preserves the work without the risk."
+        },
+        {
+          "kind": "apply",
+          "q": "What happens in Week 13?",
+          "a": "Finishing: final charts, README, design.md, demo script, blog outline and Q&A rehearsal; tag v1.0."
+        }
+      ],
+      "feynman": "In `notes/c/W12D6.md`, list what your track tried in Week 12, what landed and what you'd do with another month.",
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W12-D5",
+            "note": "last Stretch day"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D1",
+            "note": "Week 13 starts from v0.12"
+          }
+        ]
+      }
     },
     {
       "id": "C-W13-D1",

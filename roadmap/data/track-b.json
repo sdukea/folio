@@ -10696,7 +10696,166 @@
       "title": "Policy × memory cap runs",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Week 10 compared policies at one cap. But a tighter memory cap means fewer running sequences, longer queues, and more preemption: exactly when admission order matters most. Today you run both policies at three caps to see how the policy effect changes with memory pressure.",
+      "explainer": "**Why the cap changes the policy question.** With plenty of memory, almost every request is admitted immediately; the waiting queue is short and admission order barely matters. Under a tight cap, the queue is long, and the order decides who waits. So the gap between FCFS and SJF should *grow* as the cap shrinks.\n\n**Andes' view of user experience** (today's reading). Andes argues that streaming users experience a response through its **token delivery timeline**: when the first token arrives and whether later tokens keep pace with reading speed. It defines a quality-of-experience metric from that timeline (§3.1) and shows that existing systems serving under load can give poor experience to many users even at good average throughput (§2.2). Folio's TTFT and TPOT SLOs approximate the same idea.\n\n**The runs** (part of the grid, coordinated with C): policies {FCFS, SJF}, caps {1.5, 2, 3} GiB, KV dtype FP16, BurstGPT lengths with Poisson arrivals at one rate per cap, chosen at about 90% of FCFS goodput *at that cap* (so each cap is equally loaded relative to its capacity), n = 300, 3 repeats. Step logs on.\n\n**Analyse:** TTFT attainment, TPOT attainment, preemptions per 1,000 tokens, waiting-queue length (mean, p95) from step logs, and the policy gap (SJF − FCFS attainment) at each cap. Plot the gap vs cap.\n\n**Expectation to test:** the gap is largest at 1.5 GiB. If it isn't, look at queue lengths: maybe the rate choice made all caps equally queued, which is itself a useful finding.",
+      "eighty_twenty": {
+        "focus": [
+          "Tighter caps → longer queues → admission order matters more.",
+          "Andes: user experience is the token delivery timeline (first token, pace).",
+          "Both policies × 3 caps at equal relative load; plot the policy gap vs cap."
+        ],
+        "skip": [
+          "INT8 in this sweep (the grid covers dtype).",
+          "New policies.",
+          "Andes' scheduler itself."
+        ]
+      },
+      "resource": {
+        "title": "Andes: Defining and Enhancing Quality-of-Experience in LLM-Based Text Streaming Services",
+        "author": "Jiachen Liu et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2404.16283",
+        "locator": "Sections 2.1 \"Text Streaming Services and User Experience\", 2.2 \"Existing Systems Provide Poor User Experience\" and 3.1 \"Quality-of-Experience in Text Streaming\".",
+        "minutes": 10,
+        "focus": [
+          "Why average latency doesn't capture streaming experience.",
+          "The token delivery timeline and reading speed.",
+          "How load affects many users' experience."
+        ],
+        "skip": [
+          "The scheduler formulation (§4) and implementation."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (2.1 Text Streaming Services and User Experience, 2.2 Existing Systems Provide Poor User Experience, 3.1 Quality-of-Experience in Text Streaming, 4 QoE-Aware Token-Level Scheduler, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "experiments/policy_cap.yaml",
+            "action": "create",
+            "note": "grid config (C's harness)"
+          },
+          {
+            "path": "results/policy-cap/",
+            "action": "create"
+          },
+          {
+            "path": "scripts/policy_gap.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "config",
+            "text": "Write the policy × cap YAML for C's harness (rates per cap from goodput at that cap).",
+            "minutes": 8
+          },
+          {
+            "id": "runs",
+            "text": "Run on the T4 (interleaving policies), step logs on.",
+            "minutes": 16
+          },
+          {
+            "id": "gap",
+            "text": "Compute attainment, preemptions, queue stats and the policy gap per cap; plot gap vs cap.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Commit config, results and plot; push; open the PR.",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "Both policies at 3 caps (3 repeats each) are committed with policy, cap and rate recorded.",
+          "A plot of the policy gap (SJF − FCFS TTFT attainment, with CI) vs cap exists.",
+          "A paragraph explains the trend using queue lengths from the step logs."
+        ],
+        "tests": [
+          {
+            "name": "test_policy_gap",
+            "cases": "Synthetic aggregates → gap and its CI computed correctly (difference of means, CI from repeats)."
+          },
+          {
+            "name": "manual check",
+            "cases": "Each results file's env records policy, memory cap and rate."
+          }
+        ],
+        "hints": [
+          "Use C's goodput per cap from the memory-cap sweeps to set rates; don't guess them."
+        ]
+      },
+      "git": {
+        "branch": "b/w11d1-policy-cap",
+        "commits": [
+          "bench: scheduling policy × memory cap runs",
+          "bench: policy gap vs memory cap"
+        ],
+        "pr_title": "bench: policy × memory cap (B-W11-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W11-D1 · bench: policy × memory cap",
+          "body": "Policy × cap.\n\n- [ ] 2 policies × 3 caps × 3 repeats\n- [ ] gap vs cap plot\n- [ ] explanation\n\nMilestone: Week 11 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why might the SJF − FCFS gap grow as the cap shrinks?",
+          "a": "Tighter caps admit fewer sequences, so the waiting queue grows and admission order affects more requests."
+        },
+        {
+          "kind": "why",
+          "q": "Why set each cap's rate relative to its own goodput?",
+          "a": "So every cap is equally loaded relative to its capacity; otherwise tighter caps would simply be more overloaded and the comparison would mix load with memory pressure."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Andes argues average throughput can look fine while users suffer. Why?",
+          "a": "Throughput aggregates tokens across users; many users can still wait long for their first token or receive tokens slower than they read, which averages hide."
+        },
+        {
+          "kind": "apply",
+          "q": "FCFS attainment 0.81, SJF 0.88 at 1.5 GiB. Gap?",
+          "a": "+0.07 (7 percentage points)."
+        }
+      ],
+      "feynman": "In `notes/b/W11D1.md`, explain how memory pressure and scheduling policy interact, with your numbers.",
+      "interview": [
+        {
+          "q": "When does scheduling policy matter most in an LLM server?",
+          "a": "Under memory pressure: with a tight KV budget fewer requests run at once, queues grow, and admission order determines who waits. We ran FCFS and shortest-prompt-first at three memory caps with equal relative load and found the attainment gap grew as the cap shrank (quote numbers), explained by waiting-queue lengths from engine step logs."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W10-D5",
+            "note": "policies"
+          },
+          {
+            "id": "C-W11-D1",
+            "note": "YAML harness"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W11-D4",
+            "note": "fairness analysis"
+          }
+        ]
+      }
     },
     {
       "id": "B-W11-D2",
@@ -10706,17 +10865,340 @@
       "title": "Preemption cost: recomputed tokens and the TTFT they cost",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Preemption by recompute keeps Folio under its memory cap, but every preempted sequence's prompt and generated tokens are processed again. Today you measure exactly how much work that wastes and how much latency it adds, so the recompute ADR has numbers behind it.",
+      "explainer": "**What recompute costs.** When a sequence with P prompt tokens and G generated tokens is preempted, its blocks are freed. On re-admission, Folio prefills all P + G tokens again before decoding continues. Costs:\n- **wasted compute**: P + G recomputed tokens per preemption;\n- **added latency for the victim**: its next token is delayed by queueing plus the recompute prefill;\n- **interference**: the recompute prefill is a big prefill step that stalls everyone else's decoding (ITL spikes).\n\n**vLLM's comparison** (today's reading, §7.3). vLLM compares recomputation with swapping KV to CPU memory: swapping's overhead depends on transfer bandwidth and block size (many small transfers are inefficient), while recomputation's cost depends on the tokens recomputed; for small block sizes recomputation is competitive.\n\n**Instrument it.** In the engine: per preemption, record (request id, P, G, time preempted, time re-admitted, recompute step duration). Per request: number of preemptions, total recomputed tokens, and the delay attributable to preemption (time from preemption to the next emitted token). Add totals to the step log and results.\n\n**The experiment.** Use the overload-ish settings that cause preemption: 1.5 GiB cap, BurstGPT at about goodput, both policies, 3 repeats. Report:\n- recomputed tokens as a share of all processed tokens (the waste ratio);\n- preemptions per 1,000 output tokens;\n- for preempted requests: median and p95 extra delay, and their E2E vs non-preempted requests of similar length;\n- ITL p99 in steps containing a recompute prefill vs steps without.\n\n**Then estimate swap** for comparison (no implementation): bytes to move = (P + G) × 12,288; at a measured pinned-memory host-device bandwidth (time a 100 MB copy on the T4), how long would swapping out and in take vs the measured recompute time?",
+      "eighty_twenty": {
+        "focus": [
+          "Recompute cost: P + G tokens re-prefilled; victim delay; interference with others' ITL.",
+          "vLLM §7.3: swap depends on bandwidth and block size; recompute on tokens.",
+          "Instrument preemptions; report waste ratio, victim delay, ITL in recompute steps; estimate swap."
+        ],
+        "skip": [
+          "Implementing swap.",
+          "Choosing different victims.",
+          "Partial recompute."
+        ]
+      },
+      "resource": {
+        "title": "Efficient Memory Management for LLM Serving with PagedAttention (SOSP '23)",
+        "author": "Woosuk Kwon et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2309.06180",
+        "locator": "Section 7.3 \"Comparing Recomputation and Swapping\" (and 4.5 \"Scheduling and Preemption\" as a refresher).",
+        "minutes": 8,
+        "focus": [
+          "What each recovery method costs.",
+          "How block size affects swapping overhead.",
+          "When recomputation wins."
+        ],
+        "skip": [
+          "Other ablations."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (4.5 Scheduling and Preemption, 7.2 Impact of Block Size, 7.3 Comparing Recomputation and Swapping, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "preemption records"
+          },
+          {
+            "path": "folio/engine/steplog.py",
+            "action": "edit",
+            "note": "recompute fields"
+          },
+          {
+            "path": "scripts/preemption_cost.py",
+            "action": "create"
+          },
+          {
+            "path": "results/preemption/",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "instrument",
+            "text": "Record per-preemption and per-request recompute data; add to step log and results.",
+            "minutes": 10
+          },
+          {
+            "id": "runs",
+            "text": "Run 1.5 GiB × 2 policies × 3 repeats on the T4.",
+            "minutes": 12
+          },
+          {
+            "id": "analyse",
+            "text": "Compute waste ratio, preemption rate, victim delay, ITL in recompute steps.",
+            "minutes": 10
+          },
+          {
+            "id": "swap",
+            "text": "Time a 100 MB pinned host↔device copy; estimate swap time per preemption; compare.",
+            "minutes": 8
+          }
+        ],
+        "acceptance": [
+          "Engine records preemptions with recompute tokens and delays; results include totals.",
+          "Waste ratio, preemption rate, victim delay and recompute-step ITL are reported with CIs.",
+          "A swap-vs-recompute estimate from measured bandwidth is in docs/experiments/preemption.md."
+        ],
+        "tests": [
+          {
+            "name": "test_preemption_record",
+            "cases": "Fake runner, forced preemption of a sequence with P=20, G=7 → record shows 27 recomputed tokens."
+          },
+          {
+            "name": "test_waste_ratio",
+            "cases": "Synthetic: 1,000 processed tokens, 120 recomputed → 0.12."
+          }
+        ],
+        "hints": [
+          "Measure the copy with `torch.empty(..., pin_memory=True)` and CUDA events; unpinned memory is several times slower and would bias the estimate against swapping."
+        ]
+      },
+      "git": {
+        "branch": "b/w11d2-preemption-cost",
+        "commits": [
+          "feat(engine): record recompute cost of preemptions",
+          "bench: preemption cost and swap estimate"
+        ],
+        "pr_title": "bench: preemption cost (B-W11-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W11-D2 · bench: preemption cost",
+          "body": "Preemption cost.\n\n- [ ] instrumentation\n- [ ] waste ratio + victim delay\n- [ ] swap estimate\n\nMilestone: Week 11 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How many tokens are recomputed when a sequence with 300 prompt and 45 generated tokens is preempted?",
+          "a": "345."
+        },
+        {
+          "kind": "why",
+          "q": "Why does a recompute hurt requests other than the victim?",
+          "a": "Its re-prefill is a large prefill step, and every decoding sequence waits for that step to finish: an ITL spike for everyone in the batch."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Why use pinned memory when estimating swap?",
+          "a": "Swap would use pinned buffers in practice; pageable memory transfers are much slower, which would unfairly inflate the swap estimate."
+        },
+        {
+          "kind": "apply",
+          "q": "Swap out 345 tokens of FP16 KV at a measured 6 GB/s. How long one way?",
+          "a": "345 × 12,288 B ≈ 4.24 MB → ≈ 0.7 ms."
+        }
+      ],
+      "feynman": "In `notes/b/W11D2.md`, explain what preemption cost Folio in your runs, and whether swap would have been better.",
+      "interview": [
+        {
+          "q": "What does preemption by recompute cost?",
+          "a": "Every preempted sequence's prompt and generated tokens are prefilled again: wasted compute (we measured the recomputed share of all tokens), extra delay for the victim, and an ITL spike for other sequences during the big recompute step. We compared with an estimate for swapping from measured pinned host-device bandwidth (quote both)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W7-D5",
+            "note": "preemption counters"
+          },
+          {
+            "id": "B-W8-D4",
+            "note": "step log"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W11-D5",
+            "note": "results section"
+          }
+        ]
+      }
     },
     {
       "id": "B-W11-D3",
       "track": "B",
       "week": 11,
       "day": 3,
-      "title": "Sweep `max_num_seqs` / `max_num_batched_tokens` under a cap",
+      "title": "Sweep `max_num_seqs` and `max_num_batched_tokens` under a cap",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Two scheduler knobs shape every step: how many sequences may run at once, and how many tokens a step may process. Folio has used defaults since Week 5. Today you sweep both under a memory cap and find which values balance throughput against latency on the T4.",
+      "explainer": "**The knobs.**\n- `max_num_seqs`: the maximum number of running sequences (batch size cap). Higher → more throughput per step, but more KV memory and longer steps.\n- `max_num_batched_tokens`: the token budget per step, which caps how big a prefill step can be. Lower → shorter prefill steps (smaller ITL spikes) but slower admission (higher TTFT under load).\n\n**Sarathi-Serve's analysis** (today's reading). Sarathi-Serve shows that prefill and decode have very different costs (§3.1: prefill is compute-bound, decode memory-bound) and that batching more decodes is cheap until compute saturates; it frames the **throughput–latency trade-off** (§3.2) and picks a per-step **token budget** from the latency SLO (§4.3). Folio's `max_num_batched_tokens` plays the same role for whole prefills (without chunking, which is Week 12's Stretch).\n\n**The sweep** (2 GiB cap, FP16, FCFS, BurstGPT at ~80% of goodput, n = 300, 2 repeats):\n- `max_num_seqs` ∈ {16, 32, 64, 128};\n- `max_num_batched_tokens` ∈ {1,024, 2,048, 4,096, 8,192}.\n16 combinations × 2 repeats. Each run records throughput, TTFT p50/p99, ITL p99, preemptions.\n\n**Present it** as two heatmaps (throughput; ITL p99) over the 4 × 4 grid, plus a Pareto plot: throughput vs TTFT p99 for all 16 points, with the Pareto-optimal points highlighted. Recommend a default from the Pareto set that meets the SLOs.\n\n**This sweep is third in the cut list.** If time is short: fix `max_num_seqs` at the current default and sweep only the token budget (4 runs × 2 repeats).",
+      "eighty_twenty": {
+        "focus": [
+          "max_num_seqs caps the batch; max_num_batched_tokens caps step size (prefill spikes).",
+          "Sarathi-Serve: prefill compute-bound, decode memory-bound; token budget chosen from the latency SLO.",
+          "4 × 4 sweep; heatmaps + Pareto plot; recommend a default meeting the SLOs."
+        ],
+        "skip": [
+          "Chunked prefill (Week 12).",
+          "Auto-tuning.",
+          "Per-policy sweeps."
+        ]
+      },
+      "resource": {
+        "title": "Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve (OSDI '24)",
+        "author": "Amey Agrawal et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2403.02310",
+        "locator": "Sections 3.1 \"Cost Analysis of Prefill and Decode\", 3.2 \"Throughput-Latency Trade-off\" and 4.3 \"Determining Token Budget\".",
+        "minutes": 12,
+        "focus": [
+          "Why decode batches are cheap to grow until compute saturates.",
+          "How prefills in a batch create latency spikes.",
+          "Choosing the token budget from a latency target."
+        ],
+        "skip": [
+          "Pipeline parallelism (§3.3, §5.3) and implementation."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (2.4 Performance Metrics, 2.5 Scheduling Policies for LLM Inference, 3.1 Cost Analysis of Prefill and Decode, 3.2 Throughput-Latency Trade-off, 4.1 Chunked-prefills, 4.2 Stall-free batching, 4.3 Determining Token Budget, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "experiments/sched_params.yaml",
+            "action": "create"
+          },
+          {
+            "path": "results/sched-params/",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "heatmap + Pareto"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "config",
+            "text": "Write the 4 × 4 YAML grid for C's harness.",
+            "minutes": 5
+          },
+          {
+            "id": "runs",
+            "text": "Run 16 configs × 2 repeats on the T4 (or the reduced token-budget-only sweep).",
+            "minutes": 17
+          },
+          {
+            "id": "plots",
+            "text": "Add heatmap and Pareto chart types; render via the spec.",
+            "minutes": 12
+          },
+          {
+            "id": "recommend",
+            "text": "Write the recommendation and update the server defaults (with an ADR line).",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "The 4 × 4 sweep (or the reduced sweep, stated) is committed with configs recorded.",
+          "Heatmaps and a Pareto plot are generated from the spec.",
+          "A recommended default meeting the SLOs is justified and applied."
+        ],
+        "tests": [
+          {
+            "name": "test_pareto_front",
+            "cases": "Points (thr, p99): (10, 2), (12, 3), (9, 1), (11, 4) → front {(9,1), (10,2), (12,3)}."
+          },
+          {
+            "name": "test_heatmap_files",
+            "cases": "Synthetic 4 × 4 aggregates → PNG/SVG written."
+          }
+        ],
+        "hints": [
+          "A point is Pareto-optimal if no other point has both higher throughput and lower TTFT p99."
+        ]
+      },
+      "git": {
+        "branch": "b/w11d3-sched-params",
+        "commits": [
+          "bench: sweep max_num_seqs and token budget under a 2 GiB cap",
+          "feat(bench): heatmap and Pareto charts"
+        ],
+        "pr_title": "bench: scheduler parameter sweep (B-W11-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W11-D3 · bench: scheduler parameter sweep",
+          "body": "Scheduler knobs sweep.\n\n- [ ] 16 configs\n- [ ] heatmaps + Pareto\n- [ ] new defaults\n\nMilestone: Week 11 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which knob limits how large a single prefill step can be?",
+          "a": "max_num_batched_tokens (the per-step token budget)."
+        },
+        {
+          "kind": "why",
+          "q": "Why does a smaller token budget lower ITL p99 but raise TTFT?",
+          "a": "Prefill steps are capped, so decoding sequences are stalled for shorter times; but waiting prompts are admitted more slowly, so their first token comes later."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if max_num_seqs is far above what the memory cap can hold?",
+          "a": "It stops being the binding limit: memory admission control decides, preemptions may rise, and the knob has no effect."
+        },
+        {
+          "kind": "apply",
+          "q": "Which of (thr 10, p99 2.0) and (thr 9, p99 2.5) is Pareto-dominated?",
+          "a": "(9, 2.5): the other has higher throughput and lower p99."
+        }
+      ],
+      "feynman": "In `notes/b/W11D3.md`, explain the throughput-latency trade-off of the token budget with your heatmaps.",
+      "interview": [
+        {
+          "q": "How did you tune your scheduler's batching parameters?",
+          "a": "Swept max running sequences and the per-step token budget under a fixed memory cap on the target GPU with a real-trace workload, plotted throughput and tail latency heatmaps and a throughput-vs-TTFT-p99 Pareto front, and chose the default from the Pareto set that met our SLOs, following Sarathi-Serve's reasoning that the token budget should come from the latency target."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W10-D5",
+            "note": "policy chosen"
+          },
+          {
+            "id": "C-W11-D1",
+            "note": "YAML harness"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W12-D3",
+            "note": "chunked prefill builds on the budget"
+          }
+        ]
+      }
     },
     {
       "id": "B-W11-D4",
@@ -10726,7 +11208,166 @@
       "title": "Fairness and starvation analysis on BurstGPT",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Averages and even p99s can hide a few requests that waited far too long. Today you analyse every request across this week's runs for unfairness: who waited longest, why, and whether any policy setting starved anyone, with the step log as your witness.",
+      "explainer": "**Fairness questions to answer with data:**\n1. **Who waits?** Queueing delay (admission − arrival) by prompt-length decile, per policy and cap. Under FCFS it should be roughly flat; under SJF it rises with prompt length.\n2. **Worst cases.** The 10 requests with the largest queueing delay in each configuration: their lengths, arrival times, and what the engine was doing (queue length, free blocks, preemptions) while they waited, reconstructed from the step log.\n3. **Starvation bound.** Max queueing delay vs SJF's max_wait_s (20 s): never above max_wait_s + one step? If it is, that's a bug.\n4. **Repeated preemption.** Requests preempted more than once: how many, and were they always the newest (by design)? A request preempted 3+ times is a fairness problem even under FCFS.\n5. **A single fairness number:** Jain's fairness index over normalized latency (E2E ÷ output tokens) per request: J = (Σx)² / (n · Σx²), from 1/n (one request gets everything) to 1 (perfectly equal).\n\n**What Sarathi-Serve says about scheduling policies** (today's reading, §2.5) frames the prefill-prioritizing (vLLM) vs decode-prioritizing (FasterTransformer) choice: prioritizing prefills gives new requests fast TTFT but stalls ongoing decodes; prioritizing decodes protects ITL but delays new requests. Folio's separate prefill/decode steps are prefill-prioritizing; mention this trade-off in the write-up.\n\n**Output:** `docs/experiments/fairness.md` with the decile plot, the worst-10 table with explanations, the starvation check, repeated-preemption counts and Jain's index per configuration.",
+      "eighty_twenty": {
+        "focus": [
+          "Queueing delay by prompt-length decile per policy and cap.",
+          "Worst-10 requests explained from the step log; starvation bound check; repeated preemptions.",
+          "Jain's fairness index on normalized latency; prefill- vs decode-prioritizing trade-off."
+        ],
+        "skip": [
+          "Per-client fairness (no client ids).",
+          "New policies.",
+          "Implementing VTC."
+        ]
+      },
+      "resource": {
+        "title": "Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve (OSDI '24)",
+        "author": "Amey Agrawal et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2403.02310",
+        "locator": "Sections 2.4 \"Performance Metrics\" and 2.5 \"Scheduling Policies for LLM Inference\".",
+        "minutes": 8,
+        "focus": [
+          "The metrics Sarathi-Serve uses (TTFT, TBT, capacity under SLOs).",
+          "Prefill-prioritizing vs decode-prioritizing schedulers.",
+          "Where Folio's scheduler sits."
+        ],
+        "skip": [
+          "Sections 3 onward (read yesterday)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (2.4 Performance Metrics, 2.5 Scheduling Policies for LLM Inference, 3.1 Cost Analysis of Prefill and Decode, 3.2 Throughput-Latency Trade-off, 4.1 Chunked-prefills, 4.2 Stall-free batching, 4.3 Determining Token Budget, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/fairness_analysis.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/fairness.py",
+            "action": "create"
+          },
+          {
+            "path": "docs/experiments/fairness.md",
+            "action": "create"
+          }
+        ],
+        "signatures": "def jain_index(xs: list[float]) -> float: ...\ndef worst_waits(results: dict, steplog: str, k: int = 10) -> list[dict]: ...",
+        "tasks": [
+          {
+            "id": "metrics",
+            "text": "Implement jain_index and the decile breakdown.",
+            "minutes": 7
+          },
+          {
+            "id": "worst",
+            "text": "Implement worst_waits with step-log context for each.",
+            "minutes": 11
+          },
+          {
+            "id": "checks",
+            "text": "Starvation bound and repeated-preemption checks across all Week 11 runs.",
+            "minutes": 8
+          },
+          {
+            "id": "write",
+            "text": "Write fairness.md with plots and tables; commit, push, open the PR.",
+            "minutes": 14
+          }
+        ],
+        "acceptance": [
+          "Queueing delay by decile, worst-10 tables with explanations, starvation check, repeated-preemption counts and Jain's index are reported per configuration.",
+          "Any starvation-bound violation is filed as a bug and fixed or explained.",
+          "The prefill-prioritizing trade-off is discussed."
+        ],
+        "tests": [
+          {
+            "name": "test_jain_index",
+            "cases": "[1,1,1,1] → 1.0; [1,0,0,0] → 0.25; [2,2,1,1] → 36/40 = 0.9."
+          },
+          {
+            "name": "test_worst_waits",
+            "cases": "Synthetic results → returns the k largest queueing delays in order."
+          }
+        ],
+        "hints": [
+          "Normalize latency by output tokens before Jain's index, otherwise long answers look 'unfair' just for being long."
+        ]
+      },
+      "git": {
+        "branch": "b/w11d4-fairness",
+        "commits": [
+          "feat(bench): fairness metrics and worst-wait analysis",
+          "docs(engine): fairness and starvation analysis"
+        ],
+        "pr_title": "docs: fairness and starvation analysis (B-W11-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W11-D4 · docs: fairness and starvation analysis",
+          "body": "Fairness analysis.\n\n- [ ] deciles\n- [ ] worst-10 explained\n- [ ] Jain's index\n\nMilestone: Week 11 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write Jain's fairness index.",
+          "a": "J = (Σx)² / (n · Σx²); 1 means perfectly equal, 1/n means one gets everything."
+        },
+        {
+          "kind": "why",
+          "q": "Why explain the worst-10 waits from the step log rather than just reporting them?",
+          "a": "The explanation (a burst filled the queue, memory was full, a preemption storm) shows whether the wait was expected behaviour or a bug, and what would fix it."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What does a queueing delay above max_wait_s + one step under SJF mean?",
+          "a": "A bug in the aging or hard-bound logic (or the clock), since the policy guarantees admission by then."
+        },
+        {
+          "kind": "apply",
+          "q": "Jain's index of [2, 2, 1, 1]?",
+          "a": "(6)² / (4 × 10) = 36/40 = 0.9."
+        }
+      ],
+      "feynman": "In `notes/b/W11D4.md`, tell the story of the single worst wait you found and why it happened.",
+      "interview": [
+        {
+          "q": "How did you check your scheduler was fair?",
+          "a": "Beyond percentiles: queueing delay by prompt-length decile per policy, the worst waits reconstructed from per-step engine logs to explain each, a check that no request exceeded the aging policy's wait bound, counts of repeatedly preempted requests, and Jain's fairness index over per-token latency."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W11-D1",
+            "note": "policy × cap runs"
+          },
+          {
+            "id": "B-W11-D2",
+            "note": "preemption records"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W11-D5",
+            "note": "results section"
+          }
+        ]
+      }
     },
     {
       "id": "B-W11-D5",
@@ -10736,17 +11377,285 @@
       "title": "B's results section for `docs/design.md`",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Track B's experiments now answer several questions: how memory pressure, policy and batching parameters shape latency, what preemption costs, and whether the scheduler is fair. Today you write them up as the engine results section of `docs/design.md`.",
+      "explainer": "**A results section answers three questions per finding:** what did we measure, what did we find, and why does it matter (today's reading: \"answer what, why, and how\"). Each paragraph covers one finding, opens with a sentence that states it, and cites the chart and results file.\n\n**Structure for Track B's section** (`docs/design.md` → \"Results: engine and scheduling\"):\n1. one-paragraph summary a recruiter could read alone;\n2. one paragraph per finding (below), each: the claim with numbers and CIs → the evidence (chart, results path) → the explanation (mechanism) → the caveat;\n3. a short \"what we'd do next\" list.\n\n**Track B's findings:** policy gap vs memory cap; preemption waste ratio and victim delay (with the swap estimate); the scheduler-parameter Pareto front and chosen defaults; fairness (deciles, Jain's index, starvation bound held); and the overload test from Week 8.\n\n**Rules.** Every number traces to a committed results file. Claims no stronger than the CIs. Negative or null results are reported, not hidden (\"SJF did not raise goodput within our CIs\" is a finding). Under 800 words.",
+      "eighty_twenty": {
+        "focus": [
+          "Per finding: claim with numbers → evidence (chart + file) → mechanism → caveat.",
+          "Opening sentence states the finding; one topic per paragraph.",
+          "Null results reported; every number traceable; under 800 words."
+        ],
+        "skip": [
+          "The final README polish (Week 13).",
+          "New experiments.",
+          "Formatting beyond Markdown."
+        ]
+      },
+      "resource": {
+        "title": "Technical Writing One: Paragraphs",
+        "author": "Google for Developers",
+        "type": "docs",
+        "url": "https://developers.google.com/tech-writing/one/paragraphs",
+        "locator": "Sections \"Write a great opening sentence\", \"Focus each paragraph on a single topic\", \"Don't make paragraphs too long or too short\" and \"Answer what, why, and how\".",
+        "minutes": 8,
+        "focus": [
+          "Opening sentences that state the point.",
+          "One topic per paragraph.",
+          "What, why and how in technical paragraphs."
+        ],
+        "skip": [
+          "The exercises (do one if time allows)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Write a great opening sentence, Focus each paragraph on a single topic, Don't make paragraphs too long or too short, Answer what, why, and how."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "Results: engine and scheduling"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "outline",
+            "text": "Outline the summary and one line per finding with its evidence path.",
+            "minutes": 6
+          },
+          {
+            "id": "write",
+            "text": "Write the section (findings below).",
+            "minutes": 24
+          },
+          {
+            "id": "trace",
+            "text": "Check every number against its results file; mark claims with their CI.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR (both teammates review).",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "docs/design.md has a \"Results: engine and scheduling\" section with a summary and one paragraph per finding.",
+          "Every number links to a committed results file or chart; claims are within CIs; null results are stated.",
+          "A teammate can explain each finding after reading it once."
+        ],
+        "tests": [
+          {
+            "name": "docs link check",
+            "cases": "Every results/… path cited in the section exists."
+          }
+        ],
+        "hints": [
+          "Findings to cover: Policy gap vs cap; Preemption cost and swap estimate; Scheduler-parameter Pareto front and defaults; Fairness and starvation; Overload behaviour."
+        ]
+      },
+      "git": {
+        "branch": "b/w11d5-results-b",
+        "commits": [
+          "docs(design): Track B results section"
+        ],
+        "pr_title": "docs(design): engine and scheduling results (B-W11-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W11-D5 · docs(design): engine and scheduling results",
+          "body": "Results section.\n\n- [ ] summary\n- [ ] findings with evidence\n- [ ] numbers traced\n\nMilestone: Week 11 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Name three findings Track B's results section must cover.",
+          "a": "Any three of: policy gap vs memory cap, preemption cost, scheduler-parameter trade-offs, fairness/starvation, overload behaviour."
+        },
+        {
+          "kind": "why",
+          "q": "Why include the swap estimate even though Folio doesn't implement swap?",
+          "a": "It turns the recompute decision into a quantified comparison, answering the obvious reviewer question with evidence."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with presenting only the best scheduler configuration?",
+          "a": "It hides the trade-off; readers need the Pareto front to see what was given up and to judge the choice."
+        },
+        {
+          "kind": "apply",
+          "q": "Opening sentence for the fairness finding?",
+          "a": "\"Across all configurations, no request waited longer than the aging bound, and Jain's index on per-token latency stayed above X.\" (with measured numbers)"
+        }
+      ],
+      "feynman": "In `notes/b/W11D5.md`, give your 90-second spoken summary of Track B's results.",
+      "interview": [
+        {
+          "q": "Summarize your scheduler's results.",
+          "a": "Shortest-prompt-first with aging helped TTFT attainment most under tight memory caps (quote gap), preemption by recompute wasted X% of processed tokens with p95 victim delay Y, a token-budget sweep gave a clear throughput-vs-tail-latency Pareto front from which we picked defaults meeting our SLOs, and fairness checks found no starvation beyond the aging bound."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W11-D4",
+            "note": "fairness analysis"
+          },
+          {
+            "id": "B-W11-D3",
+            "note": "parameter sweep"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W13-D2",
+            "note": "final design.md"
+          }
+        ]
+      }
     },
     {
       "id": "B-W11-D6",
       "track": "B",
       "week": 11,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: all Should items done, research results, tag v0.11",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 11 finishes every Should item: the experiment grid has run, the research question has a numerical answer, and every track has a results section. Today the team audits the results for honesty, agrees on the headline numbers, and tags v0.11.",
+      "resource": {
+        "title": "Systems Benchmarking Crimes",
+        "author": "Gernot Heiser",
+        "type": "article",
+        "url": "https://gernot-heiser.org/benchmarking-crimes.html",
+        "locator": "Section \"Dishonest presentation of results\" and the \"Benchmarking Best Practice\" checklist.",
+        "minutes": 8,
+        "focus": [
+          "Presenting results honestly.",
+          "A checklist to apply to every chart and claim.",
+          "Relative vs absolute numbers."
+        ],
+        "skip": [
+          "Further reading."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Benchmarking Crimes, Dishonest presentation of results, Benchmarking Best Practice (General rules, Test data and results, Statistics, Timing), Further Information."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 11 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Check every scheduling number in design.md against results files.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Results review (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Audit A's quality charts against today's checklist.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Results review, 20 min:** C presents the research answer and goodput (6 min); A presents quality (5 min); B presents scheduling and fairness (5 min); 4 minutes to agree on the three headline numbers for the README.",
+          "**A:** quality vs memory, greedy agreement, context-length effect.",
+          "**B:** policy × cap, preemption cost, parameter Pareto front, fairness. **C:** grid, research charts, goodput."
+        ],
+        "cross_review": "A audits C's charts, B audits A's, C audits B's against the benchmarking-crimes checklist: all cells shown, baselines present, variance reported, absolute numbers, claims within CIs.",
+        "milestone": "**Week 11 milestone: all Should items done.** The precision × users × cap grid ran end to end; the research question is answered with capacity, latency, energy, quality and goodput; every track has a results section. C tags **v0.11**. Week 12 is Stretch or catch-up."
+      },
+      "git": {
+        "branch": "b/w11d6-week11-wrap",
+        "commits": [
+          "docs(notes): add B-W11-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 11 summary (B-W11-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W11-D6 · docs(notes): Week 11 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 11 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three headline numbers did the team pick for the README?",
+          "a": "Typically: users served at 2 GiB (FP16 vs INT8), the goodput ratio, and the perplexity change, each with its CI (exact numbers from results)."
+        },
+        {
+          "kind": "why",
+          "q": "Why audit another track's charts rather than your own?",
+          "a": "Fresh eyes catch missing baselines, unexplained error bars and overstated claims that the author no longer notices."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What should happen to Week 12 if any Should item is unfinished?",
+          "a": "Week 12 becomes catch-up: Stretch items are dropped first, per the cut list."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Stretch item is first in the cut list?",
+          "a": "Adaptive precision (Week 12 items go first: adaptive precision, INT4, slack-SLO, chunked prefill, prefix caching, LMSYS, Azure, lm-eval, /metrics)."
+        }
+      ],
+      "feynman": "In `notes/b/W11D6.md`, write your track's one-sentence headline result and the evidence behind it.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W11-D5",
+            "note": "A results"
+          },
+          {
+            "id": "B-W11-D5",
+            "note": "B results"
+          },
+          {
+            "id": "C-W11-D5",
+            "note": "goodput grid"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W12-D1",
+            "note": "Week 12 starts from v0.11"
+          }
+        ]
+      }
     },
     {
       "id": "B-W12-D1",
@@ -10756,17 +11665,337 @@
       "title": "Adaptive-precision trigger under memory pressure",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "A's mixed-precision store can hold FP16 and INT8 blocks side by side. Today you decide when to use which: FP16 while memory is plentiful, INT8 under pressure, so Folio degrades quality gracefully instead of refusing or preempting users.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**Graceful degradation** (today's reading). Google's SRE chapter on cascading failures describes **load shedding** (dropping some traffic) and **graceful degradation** (doing less work per request, e.g. lower-quality responses) as ways to survive overload, and warns that degraded modes must be tested and must not themselves trigger failures.\n\n**Folio's degraded mode:** under memory pressure, new KV blocks are allocated as INT8 (half the bytes) instead of FP16. More users fit before admission control refuses or preemption kicks in. Quality drops only slightly (A's numbers), only for the affected blocks.\n\n**The trigger** (hysteresis to avoid flapping):\n- switch to INT8 for new blocks when KV utilization > `high` (e.g. 85%);\n- switch back to FP16 when utilization < `low` (e.g. 70%);\n- the first block of every sequence stays FP16 (A's default).\n\n**Budget accounting.** The BlockManager tracks bytes, not block counts: a single byte budget shared by both sub-pools, with each allocation charging its block's bytes. The two sub-pools are sized so that either could, in the extreme, use the whole budget? That doubles reserved memory. Simpler: fix a split (e.g. 60% FP16 bytes / 40% INT8 bytes) and document it; or allocate both sub-pools lazily in chunks. Pick the simplest that keeps the cap.\n\n**Evaluate** on the overload test (B-W8-D5) at 1.5× goodput: compare FCFS fixed-FP16 vs adaptive: refusals (429s), preemptions, TTFT attainment, and the share of tokens stored as INT8. Quality cost ≈ INT8 share × A's INT8 perplexity Δ (report as an estimate).",
+      "eighty_twenty": {
+        "focus": [
+          "Graceful degradation: do less per request instead of refusing (SRE).",
+          "New blocks INT8 above 85% utilization, FP16 below 70% (hysteresis); first block FP16.",
+          "Byte-based budget; evaluate refusals, preemptions, attainment and INT8 share under overload."
+        ],
+        "skip": [
+          "Downgrading existing blocks.",
+          "Per-request precision from the API.",
+          "INT4 as a third level."
+        ]
+      },
+      "resource": {
+        "title": "Site Reliability Engineering, Chapter 22 \"Addressing Cascading Failures\"",
+        "author": "Google (sre.google)",
+        "type": "article",
+        "url": "https://sre.google/sre-book/addressing-cascading-failures/",
+        "locator": "Under \"Preventing Server Overload\": the sections \"Queue Management\" and \"Load Shedding and Graceful Degradation\".",
+        "minutes": 8,
+        "focus": [
+          "Load shedding vs graceful degradation.",
+          "Testing degraded modes.",
+          "Avoiding degraded modes that trigger further failures."
+        ],
+        "skip": [
+          "Retries, deadlines and the rest of the chapter."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the chapter; headings include Preventing Server Overload, Queue Management, Load Shedding and Graceful Degradation, Retries, Latency and Deadlines, …"
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/block_manager.py",
+            "action": "edit",
+            "note": "byte-based budget across sub-pools"
+          },
+          {
+            "path": "folio/engine/precision_policy.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_adaptive_precision.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class PressurePrecision:\n    def __init__(self, high: float = 0.85, low: float = 0.70) -> None: ...\n    def choose(self, seq, block_index: int, utilization: float) -> str: ...",
+        "tasks": [
+          {
+            "id": "budget",
+            "text": "Make the BlockManager budget bytes across the FP16 and INT8 sub-pools.",
+            "minutes": 12
+          },
+          {
+            "id": "trigger",
+            "text": "Implement PressurePrecision with hysteresis and wire it as A's choose_precision.",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Hysteresis tests; state machine with mixed precision; cap never exceeded.",
+            "minutes": 10
+          },
+          {
+            "id": "eval",
+            "text": "Overload test at 1.5× goodput: fixed FP16 vs adaptive; record results.",
+            "minutes": 10
+          }
+        ],
+        "acceptance": [
+          "Utilization above 85% switches new blocks to INT8; below 70% back to FP16; first blocks stay FP16.",
+          "The byte budget is never exceeded (state machine passes with mixed precision).",
+          "Overload comparison shows refusals, preemptions, attainment and INT8 share for both modes."
+        ],
+        "tests": [
+          {
+            "name": "test_hysteresis",
+            "cases": "Utilization 0.80 → fp16; 0.86 → int8; 0.75 (after int8) → int8; 0.69 → fp16."
+          },
+          {
+            "name": "test_first_block_fp16",
+            "cases": "block_index 0 → fp16 regardless of utilization."
+          },
+          {
+            "name": "state machine (mixed)",
+            "cases": "Invariants hold with byte accounting."
+          }
+        ],
+        "hints": [
+          "Track mode as state in the policy object; hysteresis needs memory of the current mode."
+        ]
+      },
+      "git": {
+        "branch": "b/w12d1-adaptive-trigger",
+        "commits": [
+          "feat(engine): byte-based budget across precision sub-pools",
+          "feat(engine): switch new blocks to INT8 under memory pressure"
+        ],
+        "pr_title": "feat(engine): adaptive precision under pressure (B-W12-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W12-D1 · feat(engine): adaptive precision under pressure",
+          "body": "Adaptive precision trigger.\n\n- [ ] hysteresis\n- [ ] byte budget\n- [ ] overload comparison\n\nMilestone: Week 12 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "When does Folio's trigger switch new blocks to INT8, and back?",
+          "a": "Above 85% KV utilization to INT8; below 70% back to FP16."
+        },
+        {
+          "kind": "why",
+          "q": "Why use hysteresis instead of one threshold?",
+          "a": "With one threshold, utilization hovering near it would flip modes every step (flapping); two thresholds give stable behaviour."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the BlockManager still counts blocks instead of bytes?",
+          "a": "An INT8 block and an FP16 block would be charged equally, so the budget would either waste INT8's savings or let FP16 blocks exceed the cap."
+        },
+        {
+          "kind": "apply",
+          "q": "Utilization rises 0.84 → 0.86 → 0.78 → 0.72 → 0.69. Mode after each?",
+          "a": "fp16, int8, int8, int8, fp16."
+        }
+      ],
+      "feynman": "In `notes/b/W12D1.md`, explain adaptive precision as a graceful-degradation strategy.",
+      "interview": [
+        {
+          "q": "How could an LLM server degrade gracefully under memory pressure?",
+          "a": "Instead of refusing or preempting, store new KV blocks at lower precision (INT8 at half the bytes) when cache utilization crosses a high-water mark, switching back below a low-water mark (hysteresis), keeping attention-sink blocks in full precision and accounting memory in bytes. We compared refusals, preemptions and SLO attainment against fixed FP16 in an overload test and estimated the quality cost from the INT8 share."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W12-D4",
+            "note": "mixed-precision store"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W12-D6",
+            "note": "Week 12 integration"
+          }
+        ]
+      }
     },
     {
       "id": "B-W12-D2",
       "track": "B",
       "week": 12,
       "day": 2,
-      "title": "Slack-based SLO policy (goodput)",
+      "title": "A slack-based SLO policy",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "FCFS and SJF ignore deadlines. If each request has a TTFT target, the scheduler can admit the request closest to missing it first, and skip requests that will miss anyway. Today you implement a slack-based policy behind the policy interface and compare goodput.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**[[slack|Slack]].** For a waiting request with TTFT SLO `d` (e.g. 2 s), arrival `a` and estimated prefill time `p` (from prompt length × measured ms per token): `slack = (a + d) − now − p`. Small slack = urgent. Negative slack = it will miss its SLO even if admitted now.\n\n**Policy (least slack first, with triage):**\n1. order waiting requests by slack (least first);\n2. requests with negative slack are **deprioritized** (admitted only when nothing with positive slack is waiting): admitting them first would make others miss too. They still run eventually (no starvation beyond the queue limit and timeouts).\n\n**Andes' priority idea** (today's reading, §4.2) is related: it schedules by the QoE gain of serving each request now (greedy packing by priority), triggers rescheduling selectively, and accounts for preemption overhead (§4.3). Folio's slack policy is a simpler, admission-only cousin.\n\n**Fixed key trick?** Slack = (a + d − p) − now: again, the `now` term is common, so ordering by the fixed key `a + d − p` is equivalent (like aging). The negative-slack test still needs `now`.\n\n**Evaluate** with B-W10-D4's setup: FCFS vs SJF vs slack at 4 rates around goodput, TTFT SLO 2 s. Report goodput (90% attainment) per policy. Slack-based policies tend to help most just above capacity, where triage avoids cascading misses.",
+      "eighty_twenty": {
+        "focus": [
+          "slack = arrival + SLO − now − estimated prefill; negative = will miss anyway.",
+          "Least slack first; deprioritize negative-slack requests (triage).",
+          "Fixed key a + d − p; compare goodput with FCFS and SJF around capacity."
+        ],
+        "skip": [
+          "TPOT-aware slack.",
+          "Preempting running requests for urgent ones.",
+          "Andes' full QoE scheduler."
+        ]
+      },
+      "resource": {
+        "title": "Andes: Defining and Enhancing Quality-of-Experience in LLM-Based Text Streaming Services",
+        "author": "Jiachen Liu et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2404.16283",
+        "locator": "Section 4.2 \"Priority-Based QoE-Aware Scheduling\" (A Motivating Example; Priority-Based Greedy Packing; Selective Triggering) and 4.3 \"Incorporating Preemption Overhead\".",
+        "minutes": 10,
+        "focus": [
+          "Prioritizing by the benefit of serving a request now.",
+          "Why rescheduling is triggered selectively.",
+          "Accounting for preemption overhead in decisions."
+        ],
+        "skip": [
+          "The formal problem formulation (§4.1) and implementation."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version; §4.2 Priority-Based QoE-Aware Scheduling with the named paragraphs and §4.3 Incorporating Preemption Overhead are present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/policy.py",
+            "action": "edit",
+            "note": "SlackPolicy"
+          },
+          {
+            "path": "tests/engine/test_policy_slack.py",
+            "action": "create"
+          },
+          {
+            "path": "results/policy-slack/",
+            "action": "create"
+          }
+        ],
+        "signatures": "class SlackPolicy:\n    name = \"slack\"\n    def __init__(self, ttft_slo_s: float = 2.0, prefill_s_per_token: float = 1e-4) -> None: ...",
+        "tasks": [
+          {
+            "id": "policy",
+            "text": "Implement SlackPolicy (fixed key a + d − p; negative-slack triage at pop).",
+            "minutes": 12
+          },
+          {
+            "id": "tests",
+            "text": "Ordering, triage and state-machine tests.",
+            "minutes": 10
+          },
+          {
+            "id": "runs",
+            "text": "Run FCFS/SJF/slack at 4 rates on the T4 (2 repeats).",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Compute goodput per policy; commit, push, open the PR.",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "SlackPolicy orders by least slack and deprioritizes negative-slack requests.",
+          "Tests (including the state machine) pass.",
+          "Goodput for FCFS, SJF and slack is compared with CIs."
+        ],
+        "tests": [
+          {
+            "name": "test_slack_order",
+            "cases": "now 10, SLO 2: r1 (a=9, p=0.5) slack 0.5; r2 (a=9.5, p=0.2) slack 1.3 → r1 first."
+          },
+          {
+            "name": "test_triage",
+            "cases": "r1 slack −0.4, r2 slack 0.6 → r2 first; with only r1 waiting → r1 admitted."
+          },
+          {
+            "name": "state machine (slack)",
+            "cases": "Invariants hold with SlackPolicy."
+          }
+        ],
+        "hints": [
+          "Calibrate prefill seconds per token from the step log (prefill duration ÷ tokens) on the T4."
+        ]
+      },
+      "git": {
+        "branch": "b/w12d2-slack-policy",
+        "commits": [
+          "feat(engine): least-slack-first policy with triage",
+          "bench: slack vs FCFS vs SJF goodput"
+        ],
+        "pr_title": "feat(engine): slack-based SLO policy (B-W12-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W12-D2 · feat(engine): slack-based SLO policy",
+          "body": "Slack policy.\n\n- [ ] least slack first\n- [ ] triage\n- [ ] goodput comparison\n\nMilestone: Week 12 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write the slack formula.",
+          "a": "slack = arrival + TTFT SLO − now − estimated prefill time."
+        },
+        {
+          "kind": "why",
+          "q": "Why deprioritize requests with negative slack?",
+          "a": "They'll miss their SLO regardless; admitting them first delays others and can make them miss too (cascading misses)."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if the prefill estimate is far too low?",
+          "a": "Slack is overestimated, so urgent requests look less urgent and the policy behaves more like FCFS; misses rise."
+        },
+        {
+          "kind": "apply",
+          "q": "Arrived 4.0, SLO 2 s, prefill 0.3 s, now 5.5. Slack?",
+          "a": "4.0 + 2.0 − 5.5 − 0.3 = 0.2 s."
+        }
+      ],
+      "feynman": "In `notes/b/W12D2.md`, explain slack scheduling with a 3-request example.",
+      "interview": [
+        {
+          "q": "How would you schedule for latency SLOs?",
+          "a": "Least-slack-first: compute each waiting request's slack (deadline minus now minus estimated prefill), admit the most urgent first, and deprioritize requests that will miss anyway so they don't drag others down. The ordering reduces to a fixed key, so a heap works. We compared goodput at 90% attainment against FCFS and shortest-prompt-first around capacity."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W10-D2",
+            "note": "policy interface"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W12-D6",
+            "note": "Week 12 integration"
+          }
+        ]
+      }
     },
     {
       "id": "B-W12-D3",
@@ -10776,7 +12005,177 @@
       "title": "Chunked prefill (Sarathi-Serve)",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Folio's ITL spikes come from big prefill steps that stall every decoding sequence. Sarathi-Serve's fix is to split prefills into chunks and mix them with decodes in every step. Today you implement chunked prefill and measure the ITL improvement.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**The idea** (today's reading). **Chunked prefill** (§4.1) splits a long prompt into chunks processed over several steps; **stall-free batching** (§4.2) builds each step from all ongoing decodes plus a chunk of prefill that fills the remaining **token budget** (§4.3). Decodes never wait for a whole prefill, so ITL stays bounded, while prefills still progress every step.\n\n**What Folio needs:**\n1. **Scheduler:** each step's batch = all running decodes (1 token each) + prefill chunks from admitted sequences until the token budget is used. A sequence tracks `num_computed_tokens`; it's \"prefilling\" until that reaches its prompt length.\n2. **Runner/model:** a sequence in a chunk has query tokens at positions `[c, c + n)` and attends to all cached K/V `[0, c + n)`. Folio's packed batch format already supports per-sequence query lengths and cache lengths (cu_query_lens + seq_lens): a chunk is just a sequence whose query length is n and whose context includes earlier chunks.\n3. **Sampling:** only after a sequence's *final* chunk is its first token sampled.\n\n**Correctness:** chunked and unchunked prefill must give the same first token and the same logits (atol 1e-4) for any chunk size; add to the conformance suite.\n\n**Measure:** same workload as B-W11-D3 with token budget 512 and chunked prefill on vs off: ITL p99, TTFT p50/p99, throughput. Expect ITL p99 to fall sharply with a modest TTFT cost.",
+      "eighty_twenty": {
+        "focus": [
+          "Chunked prefill + stall-free batching: decodes plus a prefill chunk up to the token budget every step.",
+          "Track num_computed_tokens; a chunk is a sequence with query length n and context c + n.",
+          "Chunked == unchunked logits; measure ITL p99, TTFT and throughput on vs off."
+        ],
+        "skip": [
+          "Pipeline parallelism.",
+          "Dynamic token budgets.",
+          "Chunk-size auto-tuning."
+        ]
+      },
+      "resource": {
+        "title": "Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve (OSDI '24)",
+        "author": "Amey Agrawal et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2403.02310",
+        "locator": "Sections 4.1 \"Chunked-prefills\", 4.2 \"Stall-free batching\" and 5.4.1 \"Overhead of chunked-prefills\".",
+        "minutes": 12,
+        "focus": [
+          "How a prefill is split and resumed.",
+          "How each batch combines decodes and a prefill chunk.",
+          "The overhead chunking adds."
+        ],
+        "skip": [
+          "Pipeline-parallel sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (4.1 Chunked-prefills, 4.2 Stall-free batching, 4.3 Determining Token Budget, 5.4.1 Overhead of chunked-prefills, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "edit",
+            "note": "chunked prefill, mixed batches"
+          },
+          {
+            "path": "folio/engine/sequence.py",
+            "action": "edit",
+            "note": "num_computed_tokens"
+          },
+          {
+            "path": "folio/engine/paged_runner.py",
+            "action": "edit",
+            "note": "chunk inputs"
+          },
+          {
+            "path": "tests/engine/test_chunked_prefill.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "seq",
+            "text": "Add num_computed_tokens and a prefilling state to Sequence.",
+            "minutes": 5
+          },
+          {
+            "id": "sched",
+            "text": "Build mixed batches: decodes + prefill chunks up to the budget (--chunked-prefill flag).",
+            "minutes": 13
+          },
+          {
+            "id": "runner",
+            "text": "Pass chunk query lengths/positions; sample only after the final chunk.",
+            "minutes": 10
+          },
+          {
+            "id": "tests",
+            "text": "Chunked == unchunked logits for several chunk sizes; conformance.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Measure on vs off on the T4; commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "With --chunked-prefill, steps combine decodes and prefill chunks within the token budget.",
+          "First tokens and logits match unchunked prefill for chunk sizes 16, 64 and 256.",
+          "ITL p99, TTFT and throughput on vs off are reported."
+        ],
+        "tests": [
+          {
+            "name": "test_chunked_equals_full",
+            "cases": "Tiny model, 100-token prompt, chunks of 16/64 → last-token logits equal unchunked (atol 1e-4)."
+          },
+          {
+            "name": "test_mixed_batch_budget",
+            "cases": "3 decoders + a 300-token prompt, budget 64 → step has 3 decode tokens + 61 prefill tokens."
+          },
+          {
+            "name": "test_sample_after_final_chunk",
+            "cases": "No output token is emitted for a sequence until its last chunk completes."
+          }
+        ],
+        "hints": [
+          "Positions for a chunk are torch.arange(c, c + n); RoPE and the slot mapping both use these absolute positions."
+        ]
+      },
+      "git": {
+        "branch": "b/w12d3-chunked-prefill",
+        "commits": [
+          "feat(engine): chunked prefill with stall-free mixed batches",
+          "test(engine): chunked prefill equals full prefill"
+        ],
+        "pr_title": "feat(engine): chunked prefill (B-W12-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W12-D3 · feat(engine): chunked prefill",
+          "body": "Chunked prefill.\n\n- [ ] mixed batches\n- [ ] equivalence\n- [ ] ITL measured\n\nMilestone: Week 12 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does a stall-free batch contain?",
+          "a": "All ongoing decodes (one token each) plus a chunk of prefill tokens filling the rest of the token budget."
+        },
+        {
+          "kind": "why",
+          "q": "Why does chunked prefill lower ITL p99?",
+          "a": "Decoding sequences no longer wait for a whole long prefill; each step's prefill work is capped by the budget, so steps stay short."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if a chunk's positions start at 0 instead of c?",
+          "a": "RoPE rotates the chunk's queries and keys as if they were at the start, and the slot mapping overwrites earlier K/V: wrong attention and corrupted cache."
+        },
+        {
+          "kind": "apply",
+          "q": "Budget 256, 40 running decodes. Prefill tokens available this step?",
+          "a": "216."
+        }
+      ],
+      "feynman": "In `notes/b/W12D3.md`, explain chunked prefill and what it did to Folio's ITL.",
+      "interview": [
+        {
+          "q": "How do you prevent long prompts from stalling streaming users?",
+          "a": "Chunked prefill with stall-free batching (Sarathi-Serve): split prefills into chunks and build each step from all ongoing decodes plus a prefill chunk that fills a token budget. Decodes never wait for a whole prefill, bounding inter-token latency; we verified chunked prefill gives the same logits and measured ITL p99 falling with a modest TTFT cost."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W11-D3",
+            "note": "token budget"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W12-D6",
+            "note": "Week 12 integration"
+          }
+        ]
+      }
     },
     {
       "id": "B-W12-D4",
@@ -10786,27 +12185,475 @@
       "title": "Prefix caching I: block hashing and reference counts",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Chat requests often start with the same system prompt. Recomputing its K/V for every request wastes prefill time and memory. Today you lay the foundation for prefix caching: identify full blocks by a hash of their tokens and everything before them, and share them safely with reference counts.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**vLLM's design** (today's reading). vLLM's automatic prefix caching identifies each **full** KV block by a hash of its tokens *and* of the prefix before it (so identical text at different positions or after different prefixes gets different hashes). A hash table maps hashes to physical blocks. Blocks have **reference counts**; a block with ref count 0 isn't freed immediately but kept as a cached block that can be reused, and evicted **LRU** when memory is needed.\n\n**Folio's version, part I (today):**\n- `block_hash(prev_hash, tokens) = hash((prev_hash, tuple(tokens)))` for each full 16-token block; partial last blocks are never shared.\n- BlockManager gains `hash_to_block`, `ref_count[block]`, and an LRU list of cached free blocks.\n- `allocate(seq)`: walk the prompt's full blocks; for each hash present in the table, reuse that block (ref += 1); stop at the first miss and allocate the rest normally.\n- `free(seq)`: ref −= 1 for each block; at 0, move to the cached LRU list (keep the hash mapping); evict the LRU cached block only when a fresh block is needed and the free list is empty.\n\n**Safety rules:**\n- a shared block is **read-only**: only the last (partial) block is ever written, and it's never shared;\n- conservation becomes: free + cached + Σ distinct referenced blocks == num_blocks;\n- the state machine gets new rules (requests sharing prefixes) and invariants (ref counts equal the number of tables containing each block).\n\nTomorrow: skip the prefill for cached blocks and measure hits.",
+      "eighty_twenty": {
+        "focus": [
+          "Hash each full block with its prefix hash; partial blocks are never shared.",
+          "Ref counts; ref 0 → cached (LRU), not freed; evict LRU only when needed.",
+          "Shared blocks are read-only; new conservation law and state-machine invariants."
+        ],
+        "skip": [
+          "Skipping prefill compute (tomorrow).",
+          "Radix trees (tomorrow's reading).",
+          "Copy-on-write for beam search."
+        ]
+      },
+      "resource": {
+        "title": "Automatic Prefix Caching (design)",
+        "author": "vLLM documentation",
+        "type": "docs",
+        "url": "https://docs.vllm.ai/en/latest/design/prefix_caching.html",
+        "locator": "Sections \"Data Structure\", \"Operations\" (Block Allocation, Free, Eviction (LRU)) and \"Example\".",
+        "minutes": 10,
+        "focus": [
+          "What goes into a block's hash.",
+          "How allocation reuses cached blocks.",
+          "Reference counts and LRU eviction of free cached blocks."
+        ],
+        "skip": [
+          "Multimodal and LoRA hash extras."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Automatic Prefix Caching, Data Structure, Operations, Block Allocation, Free, Eviction (LRU), Example."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/block_manager.py",
+            "action": "edit",
+            "note": "hashes, ref counts, LRU cache"
+          },
+          {
+            "path": "tests/engine/test_prefix_blocks.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_engine_state_machine.py",
+            "action": "edit",
+            "note": "shared-prefix rules"
+          }
+        ],
+        "signatures": "def block_hash(prev_hash: int | None, tokens: tuple[int, ...]) -> int: ...\nclass BlockManager:\n    def allocate(self, seq) -> int: ...      # returns number of prompt tokens covered by cached blocks",
+        "tasks": [
+          {
+            "id": "hash",
+            "text": "Implement block_hash and per-sequence hash chains for full blocks.",
+            "minutes": 6
+          },
+          {
+            "id": "refs",
+            "text": "Add ref counts, hash table and LRU cached list to the BlockManager.",
+            "minutes": 14
+          },
+          {
+            "id": "tests",
+            "text": "Unit tests (reuse, partial blocks, eviction order) and state-machine rules/invariants.",
+            "minutes": 14
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR (behind --prefix-caching, off by default).",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "Two requests with the same 40-token prefix share 2 full blocks; the partial third block is not shared.",
+          "Freed blocks become cached (LRU) and are evicted only when needed.",
+          "The state machine passes with shared-prefix rules and ref-count invariants."
+        ],
+        "tests": [
+          {
+            "name": "test_share_full_blocks",
+            "cases": "Prompts A+x and A+y with |A| = 40 → first 2 blocks shared (ref 2), third distinct."
+          },
+          {
+            "name": "test_prefix_dependence",
+            "cases": "Same 16 tokens after different prefixes → different hashes."
+          },
+          {
+            "name": "test_lru_eviction",
+            "cases": "Free r1 then r2 (both cached); need one block → r1's least-recently-used block evicted first."
+          },
+          {
+            "name": "state machine (prefix)",
+            "cases": "ref_count[b] == number of tables containing b; conservation with cached blocks."
+          }
+        ],
+        "hints": [
+          "Use Python's built-in hash on tuples for the prototype; note in the ADR that a stable hash (e.g. hashlib) is needed if caches ever outlive the process."
+        ]
+      },
+      "git": {
+        "branch": "b/w12d4-prefix-blocks",
+        "commits": [
+          "feat(engine): hash full KV blocks and share them with ref counts",
+          "test(engine): prefix sharing invariants"
+        ],
+        "pr_title": "feat(engine): prefix caching I (B-W12-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W12-D4 · feat(engine): prefix caching I",
+          "body": "Prefix block sharing.\n\n- [ ] hashes\n- [ ] ref counts + LRU\n- [ ] invariants\n\nMilestone: Week 12 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What goes into a block's hash?",
+          "a": "Its tokens and the hash of everything before it (the previous block's hash)."
+        },
+        {
+          "kind": "why",
+          "q": "Why are only full blocks shared?",
+          "a": "The last partial block is still being written as the sequence grows; sharing it would let one sequence's new tokens overwrite another's cache."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if a block is freed (not cached) when its ref count hits 0?",
+          "a": "Nothing incorrect, but reuse is lost: the next request with the same prefix must recompute it. Caching with LRU eviction keeps it available until memory is needed."
+        },
+        {
+          "kind": "apply",
+          "q": "Shared system prompt of 100 tokens. How many blocks can be shared?",
+          "a": "6 full blocks (96 tokens); the remaining 4 tokens are in a partial block that isn't shared."
+        }
+      ],
+      "feynman": "In `notes/b/W12D4.md`, explain why a block's hash must include its prefix.",
+      "interview": [
+        {
+          "q": "How does prefix caching work in a paged KV cache?",
+          "a": "Each full block is identified by a hash of its tokens chained with the previous block's hash; a table maps hashes to physical blocks with reference counts. New requests reuse blocks whose hashes match their prompt's prefix; blocks whose count drops to zero stay cached and are evicted LRU only when memory is needed. Shared blocks are read-only and partial blocks are never shared."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W9-D3",
+            "note": "state machine"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W12-D5",
+            "note": "reuse and hit measurement"
+          }
+        ]
+      }
     },
     {
       "id": "B-W12-D5",
       "track": "B",
       "week": 12,
       "day": 5,
-      "title": "Prefix caching II: reuse on shared system prompts; measure hits",
+      "title": "Prefix caching II: reuse shared system prompts and measure hits",
       "tier": "Stretch",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Yesterday's blocks can be shared; today the engine actually skips their computation. Requests starting with a cached prefix prefill only the new tokens, and you measure the hit rate and the TTFT saved on a workload with a shared system prompt.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**Skipping cached prefill.** `allocate(seq)` returns how many prompt tokens are already in cached blocks (a multiple of 16). The sequence starts with `num_computed_tokens = cached_tokens` (the same field chunked prefill uses), so the runner prefills only the remaining tokens, at positions from `cached_tokens` onward, attending to all cached K/V. If the *entire* prompt is cached, keep at least the last token uncached so there's a query to produce the first output.\n\n**SGLang's RadixAttention** (today's reading, §3) generalizes this: it keeps a **radix tree** over token sequences so any shared prefix (not just block-aligned hash chains) is found, with LRU eviction and a cache-aware scheduler that prefers requests with longer cached prefixes. Folio's hash chain is the block-granular version; mention the difference in the ADR.\n\n**Workload.** ShareGPT prompts prefixed with one fixed 400-token system prompt (25 full blocks shareable), Poisson arrivals at a rate near goodput. Compare prefix caching off vs on: hit rate (cached prompt tokens ÷ prompt tokens), TTFT p50/p99, throughput, goodput if time allows.\n\n**Correctness first:** a request served with cached blocks must produce exactly the same tokens as without (greedy, FP16): add to the conformance suite. And with INT8: cached blocks are already quantized, so results must equal the INT8 runner without caching.\n\n**Expected result:** large TTFT reduction for prompts dominated by the system prompt; hit rate close to 400 / (400 + mean user prompt).",
+      "eighty_twenty": {
+        "focus": [
+          "Cached tokens set num_computed_tokens; prefill only the rest (keep ≥ 1 token uncached).",
+          "RadixAttention: radix tree over tokens, LRU, cache-aware scheduling.",
+          "Workload with a fixed 400-token system prompt; hit rate, TTFT, throughput; exact outputs."
+        ],
+        "skip": [
+          "Radix-tree implementation.",
+          "Cache-aware scheduling.",
+          "Multi-turn conversation reuse."
+        ]
+      },
+      "resource": {
+        "title": "SGLang: Efficient Execution of Structured Language Model Programs (NeurIPS '24)",
+        "author": "Lianmin Zheng et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2312.07104",
+        "locator": "Section 3 \"Efficient KV Cache Reuse with RadixAttention\".",
+        "minutes": 10,
+        "focus": [
+          "The radix tree over token sequences.",
+          "LRU eviction of tree nodes.",
+          "Cache-aware scheduling and why it raises hit rates."
+        ],
+        "skip": [
+          "Constrained decoding and API speculative execution (§4–5)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (2 Programming Model, 3 Efficient KV Cache Reuse with RadixAttention, 4 …, A.2 Pseudocode for Cache-Aware Scheduling, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "edit",
+            "note": "start from cached tokens"
+          },
+          {
+            "path": "folio/engine/paged_runner.py",
+            "action": "edit",
+            "note": "prefill only uncached tokens"
+          },
+          {
+            "path": "folio/bench/workloads.py",
+            "action": "edit",
+            "note": "shared system prompt"
+          },
+          {
+            "path": "tests/engine/test_prefix_reuse.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "skip",
+            "text": "Start sequences at num_computed_tokens = cached tokens (keep ≥ 1 uncached).",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Exactness tests (FP16 and INT8) with and without caching; conformance.",
+            "minutes": 10
+          },
+          {
+            "id": "workload",
+            "text": "Add the shared-system-prompt workload and hit-rate metric.",
+            "minutes": 8
+          },
+          {
+            "id": "measure",
+            "text": "Measure off vs on on the T4; write results and an ADR line.",
+            "minutes": 14
+          }
+        ],
+        "acceptance": [
+          "Requests reuse cached prefix blocks and prefill only new tokens; outputs are identical with and without caching (FP16 and INT8).",
+          "Hit rate, TTFT p50/p99 and throughput for caching off vs on are reported.",
+          "The ADR records block-hash vs radix-tree trade-offs."
+        ],
+        "tests": [
+          {
+            "name": "test_prefix_exact",
+            "cases": "Two requests sharing a 48-token prefix: second request's greedy tokens equal a no-cache run."
+          },
+          {
+            "name": "test_full_prompt_cached",
+            "cases": "Identical prompt twice → second prefills exactly 1 token and still produces the same first token."
+          },
+          {
+            "name": "test_hit_rate",
+            "cases": "410-token shared prefix (25 full blocks = 400 tokens cacheable) + 100-token user prompts after warmup → hit rate ≈ 400/510."
+          }
+        ],
+        "hints": [
+          "After templating, the shared prefix rarely ends on a block boundary (e.g. 410 tokens → only 400 shareable); pad the system prompt so the templated prefix is a multiple of 16 tokens to make all of it shareable."
+        ]
+      },
+      "git": {
+        "branch": "b/w12d5-prefix-reuse",
+        "commits": [
+          "feat(engine): skip prefill for cached prefix blocks",
+          "bench: prefix caching hit rate and TTFT"
+        ],
+        "pr_title": "feat(engine): prefix caching II (B-W12-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W12-D5 · feat(engine): prefix caching II",
+          "body": "Prefix reuse.\n\n- [ ] skip cached prefill\n- [ ] exactness\n- [ ] hit rate + TTFT\n\nMilestone: Week 12 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does a prefix hit change about a request's prefill?",
+          "a": "It starts at num_computed_tokens = cached tokens, so only the uncached remainder is prefilled."
+        },
+        {
+          "kind": "why",
+          "q": "Why keep at least one prompt token uncached?",
+          "a": "The model needs a query position to produce logits for the first output token; with everything cached there'd be nothing to run."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would make cached and uncached outputs differ?",
+          "a": "Wrong positions for the uncached tokens, a hash collision or prefix mismatch, or a shared block that was overwritten."
+        },
+        {
+          "kind": "apply",
+          "q": "System prompt 400 tokens padded to 400 (25 blocks), user prompt 100. Hit rate after warmup?",
+          "a": "400 / 500 = 80%."
+        }
+      ],
+      "feynman": "In `notes/b/W12D5.md`, explain prefix caching's effect on TTFT with your numbers.",
+      "interview": [
+        {
+          "q": "How much does prefix caching help?",
+          "a": "With a shared system prompt, requests reuse cached full blocks and prefill only their own tokens: we measured the hit rate (cached prompt tokens over prompt tokens) and the TTFT reduction on a T4, with outputs identical to uncached runs in FP16 and INT8. Radix-tree designs like SGLang's find more sharing (any prefix, cache-aware scheduling)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W12-D4",
+            "note": "block sharing"
+          },
+          {
+            "id": "B-W12-D3",
+            "note": "num_computed_tokens"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W12-D6",
+            "note": "Week 12 integration"
+          }
+        ]
+      }
     },
     {
       "id": "B-W12-D6",
       "track": "B",
       "week": 12,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: Stretch items or catch-up, tag v0.12",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 12 was Stretch or buffer. Today you merge only what is finished, tested and default-off, make sure main's default behaviour is unchanged, decide what reaches the final README, and tag v0.12 before the finishing week.",
+      "resource": {
+        "title": "Small CLs",
+        "author": "Google Engineering Practices",
+        "type": "docs",
+        "url": "https://google.github.io/eng-practices/review/developer/small-cls.html",
+        "locator": "Sections \"Why Write Small CLs?\", \"What is Small?\", \"Splitting CLs\" and \"Separate Out Refactorings\".",
+        "minutes": 8,
+        "focus": [
+          "Why small changes get better reviews and fewer bugs.",
+          "How to split a large feature.",
+          "Keeping refactorings separate from behaviour changes."
+        ],
+        "skip": [
+          "When large CLs are okay."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Why Write Small CLs?, What is Small?, When are Large CLs Okay?, Writing Small CLs Efficiently, Splitting CLs, Separate Out Refactorings, Keep related test code in the same CL, Don't Break the Build, Can't Make it Small Enough."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 12 PRs (squash); unfinished Stretch work stays on its branch, documented.",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (and `pytest -m model`).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the state machine with every new option (prefix caching, chunked prefill, slack, adaptive) on main.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Stretch demo (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review A's mixed-precision store against the small-CL rules.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Stretch demo, 20 min:** each developer demos whatever Stretch items landed (or what catch-up finished) in 5 minutes, then 5 minutes deciding what makes the final README and what is documented as 'tried'.",
+          "**A:** INT4 packing and quality, mixed precision, lm-eval.",
+          "**B:** adaptive trigger, slack policy, chunked prefill, prefix caching. **C:** LMSYS and Azure workloads, /metrics, INT4 on the memory chart."
+        ],
+        "cross_review": "A reviews C's INT4 chart, B reviews A's mixed-precision store, C reviews B's prefix caching: is each change small and separable, behind a flag, and fully tested?",
+        "milestone": "**Week 12 milestone:** whatever Stretch items fit are merged behind flags (INT4, adaptive precision, slack policy, chunked prefill, prefix caching, LMSYS/Azure workloads, /metrics, lm-eval), or the week closed remaining gaps. Main's default behaviour is unchanged. C tags **v0.12**."
+      },
+      "git": {
+        "branch": "b/w12d6-week12-wrap",
+        "commits": [
+          "docs(notes): add B-W12-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 12 summary (B-W12-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W12-D6 · docs(notes): Week 12 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 12 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What rule applies to every merged Stretch feature?",
+          "a": "It's behind a flag or default-off, fully tested, and main's default behaviour (conformance suite) is unchanged."
+        },
+        {
+          "kind": "why",
+          "q": "Why keep Stretch features default-off before the final week?",
+          "a": "Week 13 produces final results and the demo from the default configuration; turning new features on by default now would invalidate the measured results."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's the risk of merging an unfinished Stretch branch 'to save it'?",
+          "a": "Half-working code on main can break the build or the final runs; leaving it on a documented branch preserves the work without the risk."
+        },
+        {
+          "kind": "apply",
+          "q": "What happens in Week 13?",
+          "a": "Finishing: final charts, README, design.md, demo script, blog outline and Q&A rehearsal; tag v1.0."
+        }
+      ],
+      "feynman": "In `notes/b/W12D6.md`, list what your track tried in Week 12, what landed and what you'd do with another month.",
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W12-D5",
+            "note": "last Stretch day"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W13-D1",
+            "note": "Week 13 starts from v0.12"
+          }
+        ]
+      }
     },
     {
       "id": "B-W13-D1",
