@@ -4466,60 +4466,1067 @@
       "track": "C",
       "week": 5,
       "day": 1,
-      "title": "BurstGPT replay with time scaling",
+      "title": "BurstGPT replay: real arrival patterns with time scaling",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Poisson arrivals are a useful idealization; real traffic is burstier. BurstGPT is a trace of real ChatGPT and GPT-4 requests (timestamps and token counts). Today you replay a window of it against Folio, scaled to a rate your hardware can serve, which is what Track B's memory cap must survive in Week 7.",
+      "explainer": "**What BurstGPT contains.** Each row is one real request to a production service: `Timestamp` (seconds), `Model`, `Request tokens`, `Response tokens`, `Total tokens`, `Log Type`. Folio uses the v1.1 file without failed requests; `scripts/preprocess_data.py` writes `data/processed/burstgpt.parquet` with `t` (seconds since the first request) and the token counts.\n\n**Why replay a trace.** Real arrivals have bursts and lulls that Poisson doesn't capture. The BurstGPT paper's point is exactly that LLM traffic is bursty. Track C's preprocessing already showed the Azure code trace has an inter-arrival coefficient of variation near 13 (Poisson is 1).\n\n**Picking a window.** The trace spans weeks; Folio needs minutes. Choose a window (e.g. the first N requests after an offset, or the densest 10 minutes), and shift times so the window starts at 0.\n\n**Time scaling.** The original rate is far above what a laptop serves. Multiply all times by a factor s so the replay's mean rate hits your target: `s = original_rate / target_rate`. Scaling stretches the gaps uniformly, so the *shape* of bursts (relative timing) is preserved while the average load fits your hardware.\n\n**Turning rows into requests.** Folio doesn't have the original prompts, only their lengths. Two options:\n1. **synthetic prompts of the right length**: repeat a word whose spacing makes one token each. In Qwen's tokenizer `\" hello\"` is a single token (id 23811), so `\"hello\" + \" hello\" × (n − 1)` is exactly n tokens. Response tokens → `max_tokens` (capped, e.g. 256).\n2. ShareGPT prompts matched by length (more realistic text, approximate lengths).\n\nUse option 1 by default: exact lengths matter more than prompt content for memory and latency experiments.\n\n**Output.** `folio/bench/traces.py` returns `(payloads, arrival_times)`, which plug straight into `run_with_arrivals` from Week 4.",
+      "eighty_twenty": {
+        "focus": [
+          "BurstGPT rows: timestamp + request/response token counts from real traffic.",
+          "Window + time scaling (s = original rate / target rate) keeps burst shape, fits your hardware.",
+          "Synthetic prompts of exact length: \"hello\" + \" hello\" × (n − 1) is n Qwen tokens."
+        ],
+        "skip": [
+          "The BurstGPT paper's statistical models of burstiness.",
+          "Per-model splits (ChatGPT vs GPT-4).",
+          "Azure trace replay (Week 12)."
+        ]
+      },
+      "resource": {
+        "title": "BurstGPT: README",
+        "author": "HPMLL (GitHub)",
+        "type": "docs",
+        "url": "https://github.com/HPMLL/BurstGPT#readme",
+        "locator": "Sections \"Main characteristics\", \"Data\", \"Schema\" and \"Usage\".",
+        "minutes": 8,
+        "focus": [
+          "The difference between BurstGPT_1/2 and the without-fails files.",
+          "Each schema column and its unit.",
+          "The burstiness characteristics the authors highlight."
+        ],
+        "skip": [
+          "The paper citation and the two-month data overview plots."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched README.md from GitHub (~700 words); sections Main characteristics, Data, Schema, Usage, Paper, Data Overview."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/traces.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/run.py",
+            "action": "edit",
+            "note": "--trace burstgpt --target-rate --window"
+          },
+          {
+            "path": "tests/bench/test_traces.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def synthetic_prompt(n_tokens: int) -> str: ...\ndef load_burstgpt(path=\"data/processed/burstgpt.parquet\", start: int = 0, n: int = 200) -> list[tuple[float, int, int]]: ...\ndef scale_times(times: list[float], target_rate: float) -> list[float]: ...\ndef burstgpt_workload(n: int, target_rate: float, start: int = 0, max_tokens_cap: int = 256, prompt_cap: int = 1024) -> tuple[list[dict], list[float]]: ...",
+        "tasks": [
+          {
+            "id": "prompt",
+            "text": "Implement `synthetic_prompt` and test it with the Qwen tokenizer (n tokens exactly).",
+            "minutes": 6
+          },
+          {
+            "id": "load",
+            "text": "Implement `load_burstgpt` (window: rows start…start+n, times shifted to 0) and `scale_times`.",
+            "minutes": 10
+          },
+          {
+            "id": "workload",
+            "text": "Implement `burstgpt_workload` (payloads with capped lengths + scaled times) and add `--trace burstgpt` to bench.run.",
+            "minutes": 12
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below (use a tiny parquet fixture in tests/data).",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/traces.py",
+            "lang": "python",
+            "code": "\"\"\"Replay real arrival traces (BurstGPT now; Azure in Week 12).\"\"\"\n\nfrom __future__ import annotations\n\nimport pyarrow.parquet as pq\n\n\ndef synthetic_prompt(n_tokens: int) -> str:\n    assert n_tokens >= 1\n    return \"hello\" + \" hello\" * (n_tokens - 1)        # one Qwen token per word\n\n\ndef load_burstgpt(path=\"data/processed/burstgpt.parquet\", start=0, n=200):\n    t = pq.read_table(path).slice(start, n)\n    times = t.column(\"t\").to_pylist()\n    # TODO: shift so the first time is 0; return list of (time, request_tokens, response_tokens)\n    raise NotImplementedError\n\n\ndef scale_times(times: list[float], target_rate: float) -> list[float]:\n    span = times[-1] - times[0]\n    original_rate = (len(times) - 1) / span if span > 0 else float(\"inf\")\n    # TODO: s = original_rate / target_rate; return [x * s for x in times]\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "`synthetic_prompt(n)` tokenizes to exactly n Qwen tokens for n in {1, 7, 300}.",
+          "Scaled times have the target mean rate (within 1%) and preserve the order and relative gaps.",
+          "`python -m folio.bench.run --trace burstgpt --n 100 --target-rate 0.5` runs against the server. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_synthetic_prompt_length (tokenizer)",
+            "cases": "n = 1, 7, 300 → exactly n tokens (mark `model` if it needs the tokenizer download)."
+          },
+          {
+            "name": "test_scale_times",
+            "cases": "times [0, 1, 3, 6] (rate 0.5 req/s), target 0.25 → [0, 2, 6, 12]."
+          },
+          {
+            "name": "test_window_shift",
+            "cases": "Fixture rows with t [100, 101, 105] → [0, 1, 5]."
+          },
+          {
+            "name": "test_caps",
+            "cases": "A row with 5,000 request tokens → prompt capped at prompt_cap; response capped at max_tokens_cap."
+          }
+        ],
+        "hints": [
+          "Mean rate of n arrivals spanning time T is (n − 1) / T: n arrivals have n − 1 gaps."
+        ]
+      },
+      "git": {
+        "branch": "c/w5d1-burstgpt-replay",
+        "commits": [
+          "feat(bench): replay BurstGPT windows with time scaling",
+          "test(bench): cover trace scaling and synthetic prompts"
+        ],
+        "pr_title": "feat(bench): BurstGPT replay (C-W5-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W5-D1 · feat(bench): BurstGPT replay",
+          "body": "Add folio/bench/traces.py and --trace burstgpt.\n\n- [ ] exact-length prompts\n- [ ] time scaling\n- [ ] bench.run integration\n\nMilestone: Week 5 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which BurstGPT columns does Folio use?",
+          "a": "Timestamp (for arrival times), Request tokens (prompt length) and Response tokens (max_tokens)."
+        },
+        {
+          "kind": "why",
+          "q": "Why scale time uniformly instead of resampling arrivals at a lower rate?",
+          "a": "Uniform scaling keeps the trace's burst structure (relative gaps, clusters) while lowering the mean rate. Resampling at random would destroy exactly the burstiness the trace is meant to test."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if prompts are generated as 'hello ' * n (trailing space each)?",
+          "a": "The token count no longer equals n (the space may tokenize differently), so prompt lengths, memory use and the replay's realism are off."
+        },
+        {
+          "kind": "apply",
+          "q": "A window has 201 requests over 50 s. Scale factor for a target of 0.4 req/s?",
+          "a": "Original rate = 200 / 50 = 4 req/s; s = 4 / 0.4 = 10, so the replay spans 500 s."
+        }
+      ],
+      "feynman": "In `notes/c/W5D1.md`, explain why a trace replay tests something a Poisson benchmark can't.",
+      "interview": [
+        {
+          "q": "How would you benchmark an LLM server under realistic traffic?",
+          "a": "Replay production-like traces (e.g. BurstGPT or Azure LLM traces) that include bursty arrival times and real prompt/response length distributions, time-scaled to the target average rate so burst shapes are preserved; generate prompts with matching token lengths; run open-loop and report tail latencies, since bursts drive p99 and memory pressure."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W4-D3",
+            "note": "open-loop runner"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W7-D4",
+            "note": "the memory cap must survive a BurstGPT burst"
+          }
+        ]
+      }
     },
     {
       "id": "C-W5-D2",
       "track": "C",
       "week": 5,
       "day": 2,
-      "title": "Request-rate sweep harness",
+      "title": "Request-rate sweeps: finding where latency breaks",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "One benchmark at one rate says little: every system looks fine at low load. The interesting part is how latency grows as load rises, and where it explodes. Today you build a sweep that runs the same workload at several rates and records every point, the input for Folio's latency chart.",
+      "explainer": "**Why sweep.** Throughput rises with request rate until the server saturates; after that, throughput flattens and queues grow without bound, so TTFT shoots up. The knee of that curve is a system's real capacity. Comparing systems at one rate can mislead: below both knees they look the same, above one knee the difference looks infinite.\n\n**The sweep.** For rates r₁ < r₂ < … (e.g. 0.25, 0.5, 1, 2, 4 req/s), run the same workload (same seed, same requests, same cap) with Poisson arrivals at each rate and write one results file per rate:\n\n```\nresults/sweep-<tag>/rate-0.25.json, rate-0.5.json, …\nresults/sweep-<tag>/index.json   # {tag, rates: [...], files: [...], server config}\n```\n\n**Stopping early.** Past the knee, runs get slow and uninformative. Stop the sweep when p99 TTFT exceeds a limit (e.g. 30 s), or the failure rate exceeds 5%, and record why in the index.\n\n**Warm-up and cool-down.** Warm the server up once before the sweep. Between rates, wait until the server is idle (poll `/v1/engine/stats` until running == waiting == 0), so one rate's backlog doesn't leak into the next.\n\n**What the Anyscale post shows** (today's reading): throughput vs latency curves for several engines on the same workload, the standard way to compare serving systems. You'll produce the same kind of curve for Folio's own variants: naive, KV cache, static, continuous.\n\n**Hardware realism.** On a laptop CPU with the real model, the knee may be well below 1 req/s. That's fine: the *shape* is what matters, and the same sweep runs unchanged on Colab's T4 in Week 6.",
+      "eighty_twenty": {
+        "focus": [
+          "Sweep rates on a fixed workload; find the knee where queues explode.",
+          "One results file per rate plus an index; stop early past a TTFT or failure limit.",
+          "Warm up once; wait for idle between rates."
+        ],
+        "skip": [
+          "Closed-loop concurrency sweeps.",
+          "Multi-dimensional grids (Week 11).",
+          "Plotting (C-W5-D4)."
+        ]
+      },
+      "resource": {
+        "title": "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency",
+        "author": "Cade Daniel et al. (Anyscale blog)",
+        "type": "article",
+        "url": "https://www.anyscale.com/blog/continuous-batching-llm-inference",
+        "locator": "Section \"Benchmarking results: Throughput\".",
+        "minutes": 7,
+        "focus": [
+          "How throughput is compared across engines on one workload.",
+          "Where each engine's throughput saturates.",
+          "How results are presented (axes, units)."
+        ],
+        "skip": [
+          "The other sections (already read in Weeks 3–4)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post; the section \"Benchmarking results: Throughput\" is present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/sweep.py",
+            "action": "create",
+            "note": "python -m folio.bench.sweep"
+          },
+          {
+            "path": "tests/bench/test_sweep.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "async def wait_idle(base_url: str, timeout_s: float = 600) -> None: ...\ndef main(argv=None) -> Path:\n    \"\"\"--base-url --tag --rates 0.25,0.5,1 --n --seed --max-tokens-cap --ttft-p99-limit 30 --max-fail-rate 0.05; writes results/sweep-<tag>/.\"\"\"",
+        "tasks": [
+          {
+            "id": "sweep",
+            "text": "Implement the sweep loop on top of bench.run (one results file per rate).",
+            "minutes": 12
+          },
+          {
+            "id": "idle",
+            "text": "Implement `wait_idle` with the stats endpoint (fallback: sleep 5 s if the endpoint is missing).",
+            "minutes": 6
+          },
+          {
+            "id": "stop",
+            "text": "Implement early stopping and the index file.",
+            "minutes": 7
+          },
+          {
+            "id": "test",
+            "text": "Test the sweep against the in-process fake app (3 rates, stops when a fake limit is hit).",
+            "minutes": 8
+          },
+          {
+            "id": "run",
+            "text": "Run a short sweep on your laptop (cached runner, 3 rates, n 20) and commit the index.",
+            "minutes": 7
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/sweep.py",
+            "lang": "python",
+            "code": "\"\"\"Run the same workload at increasing request rates.\n\n    python -m folio.bench.sweep --base-url http://localhost:8000 --tag kv-cache --rates 0.1,0.2,0.4\n\"\"\"\n\nfrom __future__ import annotations\n\nimport argparse\nimport json\nfrom pathlib import Path\n\nfrom folio.bench import run as bench_run\nfrom folio.bench.results import read_results\n\n\ndef main(argv=None) -> Path:\n    ap = argparse.ArgumentParser()\n    # TODO: --base-url --tag --rates --n --seed --max-tokens-cap --ttft-p99-limit --max-fail-rate --synthetic\n    args = ap.parse_args(argv)\n    out = Path(\"results\") / f\"sweep-{args.tag}\"\n    index = {\"tag\": args.tag, \"rates\": [], \"files\": [], \"stopped\": None}\n    for rate in [float(r) for r in args.rates.split(\",\")]:\n        # TODO: wait_idle; call bench_run.main([...]) writing into `out` as rate-<rate>.json\n        # TODO: read the summary; append to index; stop if p99 TTFT > limit or fail rate > max\n        ...\n    (out / \"index.json\").write_text(json.dumps(index, indent=2))\n    return out\n"
+          }
+        ],
+        "acceptance": [
+          "A sweep writes one results file per rate plus `index.json` with the rates and stop reason.",
+          "It stops early when the p99 TTFT or failure limit is exceeded.",
+          "A short laptop sweep is committed (index + summaries). CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_sweep_writes_index",
+            "cases": "In-process fake app, rates 1,2,4 (n 5): 3 files and an index listing them."
+          },
+          {
+            "name": "test_sweep_stops_early",
+            "cases": "ttft-p99-limit tiny → stops after the first rate with reason 'ttft_p99'."
+          },
+          {
+            "name": "test_wait_idle",
+            "cases": "Fake stats returning running 2 then 0 → returns after the second poll."
+          }
+        ],
+        "hints": [
+          "Have bench.run accept an `--out-dir` so the sweep controls where files go, instead of moving files afterwards."
+        ]
+      },
+      "git": {
+        "branch": "c/w5d2-rate-sweep",
+        "commits": [
+          "feat(bench): add request-rate sweep with early stopping",
+          "bench: record a first laptop sweep"
+        ],
+        "pr_title": "feat(bench): request-rate sweeps (C-W5-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W5-D2 · feat(bench): request-rate sweeps",
+          "body": "Add folio/bench/sweep.py.\n\n- [ ] per-rate files + index\n- [ ] early stop\n- [ ] laptop sweep committed\n\nMilestone: Week 5 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What happens to TTFT once the request rate exceeds the server's capacity?",
+          "a": "Queues grow without bound, so TTFT rises sharply (in theory without limit) while throughput stops increasing."
+        },
+        {
+          "kind": "why",
+          "q": "Why wait for the server to be idle between rates?",
+          "a": "Leftover queued or running requests from the previous rate would add load to the next run, inflating its latencies and mixing two rates' effects."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if each rate uses a different random sample of ShareGPT?",
+          "a": "Differences between rates would mix load effects with workload differences (longer or shorter prompts), so the curve no longer isolates the effect of rate."
+        },
+        {
+          "kind": "apply",
+          "q": "Throughput is 0.48 req/s at rate 0.5 and 0.52 req/s at rate 1.0, with TTFT p99 jumping from 3 s to 40 s. Where's the knee?",
+          "a": "Around 0.5 req/s: beyond it throughput barely rises while latency explodes, so the server's capacity is roughly 0.5 req/s for this workload."
+        }
+      ],
+      "feynman": "In `notes/c/W5D2.md`, explain what a latency-vs-rate curve shows and why one-rate benchmarks mislead.",
+      "interview": [
+        {
+          "q": "How do you determine the capacity of a serving system?",
+          "a": "Sweep the offered load (request rate) with a fixed workload, measure throughput and tail latency at each point, and find the knee where throughput saturates and latency explodes; capacity is the highest rate that still meets latency SLOs (goodput). Report the whole curve, not one point."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W4-D5",
+            "note": "bench.run"
+          },
+          {
+            "id": "B-W5-D4",
+            "note": "stats endpoint for wait_idle"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W5-D3",
+            "note": "static vs continuous sweeps"
+          },
+          {
+            "id": "C-W8-D1",
+            "note": "latency chart"
+          }
+        ]
+      }
     },
     {
       "id": "C-W5-D3",
       "track": "C",
       "week": 5,
       "day": 3,
-      "title": "Static vs continuous benchmark",
+      "title": "Static vs continuous batching on the real model",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Track B proved continuous batching wins on step counts with a fake model. Today you measure it on the real model, through the real server, with the batched runner: the third and fourth points of the progression chart, and the first chart-worthy evidence that Folio's scheduler matters.",
+      "explainer": "**The experiment.** Same workload, same arrival process, same hardware; only the scheduler changes:\n- `--scheduler static --max-num-seqs 8`\n- `--scheduler continuous --max-num-seqs 8`\n\nBoth with `--runner batched` (A-W5-D5), so a step really is one forward pass for the whole batch. Run a short rate sweep for each (yesterday's tool) on the same rates.\n\n**What to expect, and why.** At very low rates, requests rarely overlap, so both behave like one-at-a-time serving. As the rate rises:\n- **static** batches wait for their longest member, so short requests finish late and newcomers wait for the whole batch. TTFT rises early; throughput is capped by idle slots.\n- **continuous** refills slots every step, so throughput keeps rising until the batch is full, and TTFT stays low for longer.\n\nThe Databricks post's section on batch size and the latency-throughput trade-off (today's reading) shows the same tension: bigger batches raise throughput but each step gets slower. Continuous batching gets the throughput without making requests wait for others to finish.\n\n**Report.** For each scheduler and rate: output tokens/s, TTFT p50/p99, TPOT p50. In `results/README.md`, add a table and one paragraph: at which rate does static's TTFT p99 exceed, say, 10 s, and where does continuous's? That rate ratio is a concrete, defensible number for the README and resume.\n\n**Keep it reproducible.** Record the server command line in each results file's config (`--scheduler`, `--runner`, `--max-num-seqs`, model path, dtype). Without it, a results file can't be interpreted later.",
+      "eighty_twenty": {
+        "focus": [
+          "Change only the scheduler; batched runner for both.",
+          "Static loses at higher rates: waiting for the longest member caps throughput and inflates TTFT.",
+          "Report tokens/s, TTFT p50/p99 and TPOT p50 per rate; record the server command in the config."
+        ],
+        "skip": [
+          "Paged memory effects (Week 7).",
+          "Admission-policy variants (B-W5-D2's script covers them).",
+          "Statistical repeats (Week 6)."
+        ]
+      },
+      "resource": {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "author": "Databricks (Megha Agarwal et al.)",
+        "type": "article",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "locator": "Section \"How does batch size affect the trade-off between latency and throughput?\".",
+        "minutes": 7,
+        "focus": [
+          "The throughput-vs-latency curve as batch size grows.",
+          "Why larger batches increase per-request latency.",
+          "How to pick an operating point given a latency target."
+        ],
+        "skip": [
+          "Other sections (read earlier)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post; the section heading is present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/__main__.py",
+            "action": "edit",
+            "note": "--scheduler, --max-num-seqs, record command line"
+          },
+          {
+            "path": "results/README.md",
+            "action": "edit",
+            "note": "static vs continuous table"
+          },
+          {
+            "path": "tests/server/test_cli.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def server_config(args) -> dict:\n    \"\"\"The server's effective configuration (model, dtype, runner, scheduler, limits), exposed at GET /v1/engine/config.\"\"\"",
+        "tasks": [
+          {
+            "id": "flags",
+            "text": "Add `--scheduler` and `--max-num-seqs` to the server; expose the effective config at `GET /v1/engine/config`.",
+            "minutes": 8
+          },
+          {
+            "id": "record",
+            "text": "Make bench.run fetch `/v1/engine/config` and store it in each results file's config.",
+            "minutes": 6
+          },
+          {
+            "id": "runs",
+            "text": "Run sweeps for static and continuous (batched runner) at the same 3–4 rates.",
+            "minutes": 16
+          },
+          {
+            "id": "report",
+            "text": "Write the table and paragraph in `results/README.md`; commit the result files.",
+            "minutes": 6
+          },
+          {
+            "id": "test",
+            "text": "Test the CLI flags and the config endpoint in-process.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/__main__.py (flags)",
+            "lang": "python",
+            "code": "    ap.add_argument(\"--scheduler\", choices=[\"fifo\", \"static\", \"continuous\"], default=\"continuous\")\n    ap.add_argument(\"--max-num-seqs\", type=int, default=8)\n    ap.add_argument(\"--max-num-batched-tokens\", type=int, default=4096)\n    # TODO: build the scheduler from these flags; store server_config(args) on app.state\n    # TODO: GET /v1/engine/config returns app.state.server_config\n"
+          }
+        ],
+        "acceptance": [
+          "Results for static and continuous at the same rates are committed, each with the server config embedded.",
+          "`results/README.md` states the rate at which each scheduler's TTFT p99 crosses your threshold.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_config_endpoint",
+            "cases": "In-process app built with scheduler 'static' and max_num_seqs 4 → GET /v1/engine/config shows them."
+          },
+          {
+            "name": "test_results_embed_server_config",
+            "cases": "bench.run against the in-process app writes config.server with the scheduler name."
+          },
+          {
+            "name": "manual check",
+            "cases": "At the highest common rate, continuous has higher tokens/s and lower TTFT p99 than static."
+          }
+        ],
+        "hints": [
+          "If both schedulers look identical, your rate is too low for requests to overlap. Increase it (or max_tokens) until the batch actually fills."
+        ]
+      },
+      "git": {
+        "branch": "c/w5d3-static-vs-continuous",
+        "commits": [
+          "feat(server): select scheduler and expose engine config",
+          "bench: compare static and continuous batching on the real model"
+        ],
+        "pr_title": "bench: static vs continuous batching (C-W5-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W5-D3 · bench: static vs continuous batching",
+          "body": "Scheduler flags + comparison runs.\n\n- [ ] config embedded in results\n- [ ] table in results/README.md\n\nMilestone: Week 5 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which single server flag differs between the two runs?",
+          "a": "--scheduler (static vs continuous); runner, max-num-seqs, model and workload are identical."
+        },
+        {
+          "kind": "why",
+          "q": "Why must both runs use the batched runner?",
+          "a": "With a per-sequence runner, steps cost N forward passes regardless of scheduler, hiding batching's benefit. With the batched runner, a step costs about one pass for the whole batch, so scheduling quality shows up in throughput and latency."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if results files don't record the server's command line?",
+          "a": "Weeks later nobody can tell which scheduler, runner or limits produced a number, so charts can be built from mismatched runs and results can't be reproduced."
+        },
+        {
+          "kind": "apply",
+          "q": "Static TTFT p99 crosses 10 s at 0.3 req/s, continuous at 0.75 req/s. What do you claim?",
+          "a": "Under that latency target, continuous batching sustains about 2.5× the request rate of static batching on this workload and hardware."
+        }
+      ],
+      "feynman": "In `notes/c/W5D3.md`, explain your static vs continuous results to someone who has never heard of batching.",
+      "interview": [
+        {
+          "q": "How did you show your scheduler improvement was real?",
+          "a": "Same model, hardware, workload sample and Poisson arrivals, varying only the scheduler, with the server configuration embedded in every results file. We swept request rates and compared throughput and tail TTFT, quoting the rate at which each crossed a latency threshold, and backed it with step-level simulations of the same policies."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W5-D5",
+            "note": "BatchedRunner"
+          },
+          {
+            "id": "B-W4-D2",
+            "note": "continuous scheduler"
+          },
+          {
+            "id": "C-W5-D2",
+            "note": "sweeps"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W5-D4",
+            "note": "progression chart points"
+          }
+        ]
+      }
     },
     {
       "id": "C-W5-D4",
       "track": "C",
       "week": 5,
       "day": 4,
-      "title": "matplotlib progression chart",
+      "title": "Charts with matplotlib: the progression chart",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Numbers in JSON convince no one at a glance. The progression chart (naive → KV cache → static → continuous, and paged next week) is the single picture that tells Folio's story. Today you build the plotting module that turns results files into charts, reproducibly.",
+      "explainer": "**matplotlib's model.** A **Figure** is the whole image; it contains one or more **Axes** (a plot area with x and y axes); you draw into an Axes with methods like `ax.bar`, `ax.plot`, `ax.set_xlabel`. Use the *explicit* interface (`fig, ax = plt.subplots()`, then `ax.…`), not `plt.plot` on a hidden current figure: explicit code is clearer when a module makes several charts, which is what matplotlib's quick-start guide recommends for anything beyond quick experiments.\n\n**The progression chart.** One bar per system variant, measured on the same workload at the same rate:\n\n```\nx: naive | kv-cache | static (batched) | continuous (batched) | (paged, Week 7)\ny: output tokens/s        (second panel: TTFT p99, log scale)\n```\n\nTwo panels side by side (`fig, (ax1, ax2) = plt.subplots(1, 2)`), because throughput (higher is better) and tail latency (lower is better) tell different halves of the story. Label every bar with its value; state the hardware, model, rate and n in the title or a footnote.\n\n**Read from files, never hand-typed numbers.** `plots.py` takes a list of results paths (or a small YAML/JSON chart spec) and reads summaries with `read_results`. If a number changes, rerunning the script updates the chart; nothing is copied by hand.\n\n**The latency-vs-rate chart** (also today, from a sweep): x = request rate, y = TTFT p99 (log scale), one line per system. The knee from C-W5-D2 becomes visible.\n\n**Output.** PNG (for the README) and SVG (crisp in docs), written to `results/charts/`. Use matplotlib's non-interactive `Agg` backend so the script runs on CI and Colab without a display.",
+      "eighty_twenty": {
+        "focus": [
+          "Figure → Axes; use the explicit interface (fig, ax = plt.subplots()).",
+          "Progression chart: tokens/s and TTFT p99 panels, one bar per variant, values labelled.",
+          "Charts are generated from results files only; Agg backend; PNG + SVG."
+        ],
+        "skip": [
+          "Styling and colormaps beyond basics.",
+          "Interactive plots.",
+          "seaborn and other libraries."
+        ]
+      },
+      "resource": {
+        "title": "Quick start guide",
+        "author": "Matplotlib documentation",
+        "type": "docs",
+        "url": "https://matplotlib.org/stable/users/explain/quick_start.html",
+        "locator": "Sections \"A simple example\", \"Parts of a Figure\", \"Coding styles\" (The explicit and the implicit interfaces) and \"Labelling plots\".",
+        "minutes": 12,
+        "focus": [
+          "Figure vs Axes vs Axis.",
+          "Why the explicit (object-oriented) interface is preferred in modules.",
+          "Axis labels, titles and text annotations."
+        ],
+        "skip": [
+          "Styling artists and colormaps.",
+          "Working with multiple figures beyond subplots."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (A simple example, Parts of a Figure, Types of inputs, Coding styles, Styling Artists, Labelling plots, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/plots.py",
+            "action": "create",
+            "note": "python -m folio.bench.plots"
+          },
+          {
+            "path": "results/charts/README.md",
+            "action": "create"
+          },
+          {
+            "path": "tests/bench/test_plots.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def progression_chart(entries: list[tuple[str, str]], out: str | Path) -> Path:\n    \"\"\"entries: (label, results path). Two panels: output tokens/s and TTFT p99.\"\"\"\n\ndef latency_vs_rate_chart(sweeps: list[tuple[str, str]], out: str | Path) -> Path:\n    \"\"\"sweeps: (label, sweep directory with index.json).\"\"\"",
+        "tasks": [
+          {
+            "id": "progression",
+            "text": "Implement `progression_chart` (two panels, labelled bars, footnote with hardware/model/rate).",
+            "minutes": 13
+          },
+          {
+            "id": "latency",
+            "text": "Implement `latency_vs_rate_chart` from sweep index files.",
+            "minutes": 10
+          },
+          {
+            "id": "cli",
+            "text": "Add a CLI reading a small JSON chart spec (`results/charts/spec.json`) so one command rebuilds every chart.",
+            "minutes": 6
+          },
+          {
+            "id": "test",
+            "text": "Test both charts on synthetic results files in tmp_path (files are created, non-empty).",
+            "minutes": 7
+          },
+          {
+            "id": "ship",
+            "text": "Generate the chart from your real results; commit PNG + SVG and the spec.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/plots.py",
+            "lang": "python",
+            "code": "\"\"\"Charts built only from folio.results/v1 files.\"\"\"\n\nfrom __future__ import annotations\n\nfrom pathlib import Path\n\nimport matplotlib\n\nmatplotlib.use(\"Agg\")                      # no display needed (CI, Colab)\nimport matplotlib.pyplot as plt  # noqa: E402\n\nfrom folio.bench.results import read_results  # noqa: E402\n\n\ndef progression_chart(entries, out) -> Path:\n    labels, tps, ttft99 = [], [], []\n    for label, path in entries:\n        s = read_results(path)[\"summary\"]\n        labels.append(label); tps.append(s[\"output_tokens_per_s\"]); ttft99.append(s[\"ttft_s\"][\"p99\"])\n    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4))\n    bars = ax1.bar(labels, tps)\n    ax1.set_ylabel(\"output tokens / s\"); ax1.set_title(\"Throughput (higher is better)\")\n    ax1.bar_label(bars, fmt=\"%.1f\")\n    # TODO: ax2: TTFT p99 bars, log scale, title \"Tail TTFT (lower is better)\", labels\n    # TODO: footnote with hardware/model/rate from the first file's environment and config\n    out = Path(out); out.parent.mkdir(parents=True, exist_ok=True)\n    fig.tight_layout(); fig.savefig(out.with_suffix(\".png\"), dpi=150); fig.savefig(out.with_suffix(\".svg\"))\n    plt.close(fig)\n    return out\n"
+          }
+        ],
+        "acceptance": [
+          "`python -m folio.bench.plots results/charts/spec.json` regenerates the progression and latency charts from results files.",
+          "The progression chart shows naive, kv-cache, static and continuous with labelled values and a hardware footnote.",
+          "Tests pass on CI (Agg backend). **Week 5 milestone (C): progression chart up to continuous batching.**"
+        ],
+        "tests": [
+          {
+            "name": "test_progression_chart_files",
+            "cases": "Two synthetic results files → PNG and SVG exist and are > 1 KB."
+          },
+          {
+            "name": "test_latency_chart_from_index",
+            "cases": "A synthetic sweep directory with 3 rates → chart files exist."
+          },
+          {
+            "name": "test_missing_file_errors",
+            "cases": "A path that doesn't exist → clear FileNotFoundError naming it."
+          }
+        ],
+        "hints": [
+          "Always `plt.close(fig)` after saving: long-running scripts otherwise accumulate figures and memory."
+        ]
+      },
+      "git": {
+        "branch": "c/w5d4-charts",
+        "commits": [
+          "feat(bench): generate progression and latency charts from results files",
+          "bench: add the first progression chart"
+        ],
+        "pr_title": "feat(bench): progression and latency charts (C-W5-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W5-D4 · feat(bench): progression and latency charts",
+          "body": "Add folio/bench/plots.py and the chart spec.\n\n- [ ] progression chart\n- [ ] latency-vs-rate chart\n- [ ] one command rebuilds both\n\nMilestone: Week 5 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What's the difference between a Figure and an Axes in matplotlib?",
+          "a": "The Figure is the whole image; an Axes is one plotting area inside it, with its own x/y axes, where data is drawn."
+        },
+        {
+          "kind": "why",
+          "q": "Why plot TTFT p99 on a log scale?",
+          "a": "Tail latencies across variants and rates span orders of magnitude (hundreds of ms to tens of seconds). A linear scale squashes the small values into the baseline; a log scale shows relative differences everywhere."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if chart values are typed into the script by hand?",
+          "a": "Charts silently go stale or disagree with the results files after a rerun, and nobody can trace a bar back to the run that produced it."
+        },
+        {
+          "kind": "apply",
+          "q": "Why two panels instead of one bar chart?",
+          "a": "Throughput (higher is better) and tail latency (lower is better) have different units and directions; one combined axis can't show both honestly."
+        }
+      ],
+      "feynman": "In `notes/c/W5D4.md`, describe the progression chart you produced and the story it tells in three sentences.",
+      "interview": [
+        {
+          "q": "How do you make benchmark charts trustworthy?",
+          "a": "Generate them by script from raw results files that embed the full configuration and environment; never type numbers. Show complementary metrics (throughput and tail latency) on appropriate scales, label values, and state hardware, model, workload and rate on the chart. One command should rebuild every chart."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W5-D3",
+            "note": "static and continuous results"
+          },
+          {
+            "id": "C-W4-D5",
+            "note": "naive and kv-cache results"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W7-D5",
+            "note": "paged point on the progression chart"
+          }
+        ]
+      }
     },
     {
       "id": "C-W5-D5",
       "track": "C",
       "week": 5,
       "day": 5,
-      "title": "`bench-smoke.yml` CI job uploading results JSON",
+      "title": "A bench-smoke CI job that uploads results",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Performance code breaks in ways unit tests miss: a deadlock under concurrency, a crash at the 9th request. A tiny benchmark on every engine or bench PR catches that, and uploading its results JSON as a CI artifact gives a record of every run. Today you add `bench-smoke.yml`.",
+      "explainer": "**What the smoke benchmark is, and isn't.** It runs Folio's full serving path (server, bridge, engine, a runner) with 8 synthetic requests sent all at once, on a CI machine. It answers one question: *does the whole stack still work under concurrency?* It does **not** measure performance: CI runners are shared, noisy and CPU-only, so their timings mean little.\n\n**Fast enough for every PR.** The real model is too big for this. Use the tiny random-weight model (A's `tiny_config`) behind the batched runner, or the fake model runner, plus a tiny tokenizer. Add a server flag `--tiny` that builds exactly that. The run takes seconds.\n\n**Only when relevant.** GitHub Actions can filter by changed paths:\n\n```yaml\non:\n  pull_request:\n    paths: [\"folio/engine/**\", \"folio/bench/**\", \"folio/server/**\", \"folio/model/runner.py\"]\n```\n\nSo docs-only PRs don't pay for it.\n\n**Artifacts.** `actions/upload-artifact@v4` saves files from a workflow run (here the results JSON and the server log) for download from the run's page. If a PR starts failing, the logs and results are attached to that run.\n\n**The job:**\n1. checkout, setup Python with pip cache, install with CPU torch;\n2. start `python -m folio.server --tiny --port 8000 &` and wait until `/health` answers;\n3. `python -m folio.bench.run --base-url http://localhost:8000 --synthetic --n 8 --rate inf --max-tokens-cap 16 --name smoke`;\n4. assert the summary has `completed == 8` and `failed == 0` (a small script, so the job fails loudly);\n5. upload `results/smoke.json`, `results/raw/smoke.json` and the server log as an artifact (`if: always()` so they're kept on failure too).",
+      "eighty_twenty": {
+        "focus": [
+          "Smoke = the whole stack under concurrency on CI, not a performance measurement.",
+          "Tiny model + path filters keep it fast and relevant.",
+          "upload-artifact@v4 with if: always() keeps results and logs for every run."
+        ],
+        "skip": [
+          "Self-hosted GPU runners.",
+          "Performance regression tracking across runs.",
+          "Matrix builds."
+        ]
+      },
+      "resource": {
+        "title": "Store and share data with workflow artifacts",
+        "author": "GitHub Docs",
+        "type": "docs",
+        "url": "https://docs.github.com/en/actions/tutorials/store-and-share-data",
+        "locator": "Sections \"Uploading build and test artifacts\" (with its \"Example\") and \"Configuring a custom artifact retention period\".",
+        "minutes": 8,
+        "focus": [
+          "The upload-artifact step's `name` and `path` inputs.",
+          "Where artifacts appear in the Actions UI.",
+          "Retention: how long artifacts are kept and how to change it."
+        ],
+        "skip": [
+          "Downloading artifacts in later jobs and passing data between jobs.",
+          "Artifact attestations/validation."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; sections Prerequisites, Uploading build and test artifacts, Example, Configuring a custom artifact retention period, Downloading artifacts…, Passing data between jobs…, Validating artifacts."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": ".github/workflows/bench-smoke.yml",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/__main__.py",
+            "action": "edit",
+            "note": "--tiny"
+          },
+          {
+            "path": "scripts/check_smoke.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def main(path: str = \"results/smoke.json\") -> int:\n    \"\"\"Exit 1 unless the summary has completed == n and failed == 0.\"\"\"",
+        "tasks": [
+          {
+            "id": "tiny",
+            "text": "Add `--tiny` to the server (tiny random model + batched runner + char tokenizer).",
+            "minutes": 8
+          },
+          {
+            "id": "check",
+            "text": "Write `scripts/check_smoke.py`.",
+            "minutes": 5
+          },
+          {
+            "id": "workflow",
+            "text": "Write `.github/workflows/bench-smoke.yml` from the starter.",
+            "minutes": 10
+          },
+          {
+            "id": "green",
+            "text": "Open the PR (it touches folio/server, so the job runs); get it green; download the artifact once.",
+            "minutes": 13
+          },
+          {
+            "id": "ship",
+            "text": "Request review.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": ".github/workflows/bench-smoke.yml",
+            "lang": "yaml",
+            "code": "name: bench-smoke\n\non:\n  pull_request:\n    paths:\n      - \"folio/engine/**\"\n      - \"folio/bench/**\"\n      - \"folio/server/**\"\n      - \"folio/model/runner.py\"\n\njobs:\n  smoke:\n    name: bench smoke (tiny model, 8 requests)\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.12\"\n          cache: pip\n          cache-dependency-path: pyproject.toml\n      - run: pip install -e \".[dev]\" --extra-index-url https://download.pytorch.org/whl/cpu\n      - name: Start the server\n        run: |\n          python -m folio.server --tiny --port 8000 > server.log 2>&1 &\n          for i in $(seq 1 60); do curl -sf localhost:8000/health && break; sleep 1; done\n      - name: Run the smoke benchmark\n        run: python -m folio.bench.run --base-url http://localhost:8000 --synthetic --n 8 --rate inf --max-tokens-cap 16 --name smoke\n      - run: python scripts/check_smoke.py results/smoke.json\n      - uses: actions/upload-artifact@v4\n        if: always()\n        with:\n          name: bench-smoke-results\n          path: |\n            results/smoke.json\n            results/raw/smoke.json\n            server.log\n          retention-days: 14\n"
+          }
+        ],
+        "acceptance": [
+          "`bench-smoke` runs on PRs touching engine/bench/server code and passes in a few minutes.",
+          "The artifact (results + server log) is downloadable from the run, including on failure.",
+          "`check_smoke.py` fails the job if any request fails. CI green."
+        ],
+        "tests": [
+          {
+            "name": "CI run",
+            "cases": "The PR shows `bench-smoke / bench smoke (tiny model, 8 requests)` green; the artifact contains three files."
+          },
+          {
+            "name": "test_check_smoke",
+            "cases": "Synthetic summary with failed 1 → exit code 1; completed 8, failed 0 → 0."
+          }
+        ],
+        "hints": [
+          "Run the server in the background with `&` and poll `/health`; a fixed `sleep` is either too short (flaky) or too long (slow).",
+          "If the job hangs, the bench client's 600 s timeout is the culprit: pass a shorter timeout for smoke runs."
+        ]
+      },
+      "git": {
+        "branch": "c/w5d5-bench-smoke-ci",
+        "commits": [
+          "feat(server): add --tiny mode for smoke tests",
+          "chore(ci): add bench-smoke workflow uploading results"
+        ],
+        "pr_title": "chore(ci): bench-smoke workflow (C-W5-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W5-D5 · chore(ci): bench-smoke workflow",
+          "body": "Add .github/workflows/bench-smoke.yml.\n\n- [ ] runs on engine/bench/server PRs\n- [ ] artifact uploaded\n- [ ] fails on any failed request\n\nMilestone: Week 5 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which paths trigger bench-smoke?",
+          "a": "folio/engine, folio/bench, folio/server and folio/model/runner.py."
+        },
+        {
+          "kind": "why",
+          "q": "Why doesn't bench-smoke measure performance?",
+          "a": "CI runners are shared, CPU-only and noisy, so timings vary run to run for reasons unrelated to the code. The job only checks that the full stack completes requests correctly under concurrency; performance is measured on fixed hardware with the benchmark protocol."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the upload step lacks `if: always()`?",
+          "a": "When the benchmark step fails, later steps are skipped, so the results and server log (exactly what you need to debug the failure) are never uploaded."
+        },
+        {
+          "kind": "apply",
+          "q": "A PR changes only README.md. Does bench-smoke run?",
+          "a": "No: none of the filtered paths changed."
+        }
+      ],
+      "feynman": "In `notes/c/W5D5.md`, explain what the smoke benchmark protects against that unit tests don't.",
+      "interview": [
+        {
+          "q": "How do you guard a serving system's concurrency behaviour in CI?",
+          "a": "Run a small end-to-end smoke benchmark on relevant PRs: start the real server with a tiny model, send a burst of concurrent streaming requests, assert all complete without errors, and upload results and logs as artifacts. Keep it fast with path filters and tiny models; measure performance separately on fixed hardware."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W4-D5",
+            "note": "bench.run"
+          },
+          {
+            "id": "A-W5-D5",
+            "note": "batched runner for --tiny"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W8-D3",
+            "note": "charts and results tooling in CI"
+          }
+        ]
+      }
     },
     {
       "id": "C-W5-D6",
       "track": "C",
       "week": 5,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: real continuous batching end to end, progression chart, tag v0.5",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 5 delivers what the first half of the project was building towards: the real model, batched in one forward pass per step, scheduled continuously, served over HTTP, and measured. Today you confirm it all works together on main and publish the first progression chart.",
+      "resource": {
+        "title": "git-bisect: use binary search to find the commit that introduced a bug",
+        "author": "Git documentation",
+        "type": "docs",
+        "url": "https://git-scm.com/docs/git-bisect",
+        "locator": "Sections \"DESCRIPTION\" with \"Basic bisect commands: start, bad, good\", \"Bisect reset\" and \"Bisect run\".",
+        "minutes": 10,
+        "focus": [
+          "How bisect halves the range of commits each step.",
+          "`git bisect run <script>`: automating it with a test command.",
+          "`git bisect reset` to return to where you started."
+        ],
+        "skip": [
+          "Alternate terms, visualize, replay and skip."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; anchors _description, _basic_bisect_commands_start_bad_good, _bisect_reset, _bisect_run."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 5 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (and `pytest -m model` if you have the weights).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Regenerate all charts from main; tag `v0.5` with the progression chart in the release note.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review B's e2e equality test (B-W5-D5).",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** packed batches and cu_query_lens; the block-diagonal mask and the order-invariance test; BatchedRunner: one forward pass per step.",
+          "**B (6 min):** decode stalls and the token budget; prefill-first vs decode-first table; the runner contract suite; batched == sequential and batch invariance.",
+          "**C (6 min):** BurstGPT replay; rate sweeps and the knee; static vs continuous on the real model; the progression chart; bench-smoke in CI."
+        ],
+        "cross_review": "A reviews C's charts, B reviews A's BatchedRunner, C reviews B's e2e test. If something broke this week and nobody knows which commit did it, use today's reading: `git bisect run pytest -q tests/e2e`.",
+        "milestone": "**Week 5 milestone:** real continuous batching end to end (A's batched runner + B's continuous scheduler + C's server), batched outputs equal sequential ones, and the progression chart shows naive → KV cache → static → continuous. C tags **v0.5** with the chart in the release note."
+      },
+      "git": {
+        "branch": "c/w5d6-week5-wrap",
+        "commits": [
+          "docs(notes): add C-W5-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 5 summary (C-W5-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W5-D6 · docs(notes): Week 5 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 5 · Labels: integration"
+        },
+        "tag": "v0.5"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which four variants appear on the progression chart so far?",
+          "a": "naive (no cache), KV cache, static batching (batched runner), continuous batching (batched runner)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is git bisect especially useful in a three-track project?",
+          "a": "Many small PRs from three people land each week; when an integration test breaks, bisect finds the exact commit automatically (with `bisect run` and the failing test), without anyone needing to guess whose change caused it."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Which test would fail first if a change made BatchedRunner return tokens in the wrong order?",
+          "a": "The conformance suite (tokens per sequence) and the e2e batched == sequential test (outputs mixed between requests)."
+        },
+        {
+          "kind": "apply",
+          "q": "What does Week 6 add to the system, and which chart does it eventually change?",
+          "a": "Paged KV memory (A's tensor side, B's block allocator) and a reproducible benchmark protocol (C); it feeds the memory chart (paged vs contiguous) and the paged point on the progression chart in Week 7."
+        }
+      ],
+      "feynman": "In `notes/c/W5D6.md`, explain the progression chart and your track's contribution to each bar.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W5-D5",
+            "note": "BatchedRunner"
+          },
+          {
+            "id": "B-W5-D5",
+            "note": "e2e equality"
+          },
+          {
+            "id": "C-W5-D4",
+            "note": "progression chart"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W6-D1",
+            "note": "Week 6 starts from v0.5"
+          }
+        ]
+      }
     },
     {
       "id": "C-W6-D1",

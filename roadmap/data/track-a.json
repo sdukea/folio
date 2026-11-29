@@ -4420,60 +4420,1061 @@
       "track": "A",
       "week": 5,
       "day": 1,
-      "title": "Packed variable-length batching: concat tokens, `cu_seqlens`, per-seq positions; `AttnMetadata`",
+      "title": "Packed batches: one row of tokens, many sequences",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "So far Folio's runners do one forward pass per sequence, so batching in the scheduler doesn't share any weight reads yet. This week the model learns to process many sequences in **one** forward pass, packed into a single row with no padding. Today you build the metadata that describes such a batch.",
+      "explainer": "**Two ways to batch sequences of different lengths.**\n- **Padding:** stack sequences into a `[B, max_len]` tensor, fill short rows with pad tokens, and mask them out. Simple, but every pad token costs compute, and with chat-length variance most of the tensor can be padding.\n- **Packing:** concatenate all real tokens into one row of length T = Σ lengths, and remember where each sequence starts. No waste. Hugging Face's continuous batching post calls this *ragged batching*, and Track B's `make_inputs` already produces it.\n\n**What the model needs to know about a packed batch** (Folio's `AttnMetadata`, from `interfaces.py`):\n\n```\nprompts: [5, 6, 7] and [8, 9]       (T = 5 tokens)\ninput_ids      = [5, 6, 7, 8, 9]\npositions      = [0, 1, 2, 0, 1]     # each sequence counts from its own start\nquery_lens     = [3, 2]              # new tokens per sequence this step\nseq_lens       = [3, 2]              # total tokens per sequence after this step\ncu_query_lens  = [0, 3, 5]           # prefix sums: sequence i's tokens are [cu[i], cu[i+1])\nis_prefill     = True\n```\n\n`cu_` means *cumulative*: the same convention FlashAttention and nano-vllm use (`cu_seqlens_q`). With it, slicing sequence *i* out of any `[T, …]` tensor is `x[cu[i]:cu[i+1]]`.\n\n**Which layers care?** Almost none. Embedding, the q/k/v/o projections, RMSNorm, the MLP and the LM head all treat every token independently, so they run on the whole packed row unchanged. That's Orca's selective batching from Track B's Week 4. **Only attention** must keep sequences apart: a token may attend only to earlier tokens *of its own sequence*.\n\n**Where the LM head looks.** For sampling you need one logit row per sequence: the last token of each. Their indices in the packed row are `cu_query_lens[1:] − 1` (here `[2, 4]`).\n\n**Today's build.** `build_attn_metadata(sched)` turns a `SchedulerOutput` into tensors: it calls B's `make_inputs` (so A and B can never disagree about the layout) and adds `cu_query_lens` and `last_token_index`.",
+      "eighty_twenty": {
+        "focus": [
+          "Packing concatenates real tokens only; padding wastes compute on fake ones.",
+          "positions restart per sequence; cu_query_lens marks boundaries ([0, 3, 5]).",
+          "Only attention needs per-sequence structure; last-token logits are at cu[1:] − 1."
+        ],
+        "skip": [
+          "Chunked prefill (the HF post's later section).",
+          "Paged KV (Week 6).",
+          "Custom varlen kernels."
+        ]
+      },
+      "resource": {
+        "title": "Continuous batching from first principles",
+        "author": "Hugging Face blog (ror, ArthurZ, mcpotato)",
+        "type": "article",
+        "url": "https://huggingface.co/blog/continuous_batching",
+        "locator": "Section \"Attention\" (from its start to \"KV-cache\"): attention masks, and what changes when several sequences share a batch.",
+        "minutes": 10,
+        "focus": [
+          "How the attention mask encodes which tokens may see which.",
+          "What padding does to the mask and why it wastes work.",
+          "The mask picture for two sequences side by side."
+        ],
+        "skip": [
+          "\"KV-cache\" and \"Chunked prefill\" sections.",
+          "\"Continuous batching\" (Track B read it in Week 4)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post's source (huggingface/blog continuous_batching.md): Attention at line 23, KV-cache at line 83."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/batch.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_batch.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "@dataclass\nclass PackedBatch:\n    input_ids: torch.Tensor        # int64 [T]\n    positions: torch.Tensor        # int64 [T]\n    meta: AttnMetadata\n    last_token_index: torch.Tensor # int64 [num_seqs]\n\ndef build_packed_batch(sched: SchedulerOutput, device=\"cpu\") -> PackedBatch: ...",
+        "tasks": [
+          {
+            "id": "build",
+            "text": "Implement `build_packed_batch` on top of B's `make_inputs` (tensors, cu_query_lens, last_token_index).",
+            "minutes": 12
+          },
+          {
+            "id": "interfaces",
+            "text": "Make sure `AttnMetadata` in `folio/interfaces.py` has the fields you fill; propose any change in a PR B and C review.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below for prefill and decode batches.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          },
+          {
+            "id": "notes",
+            "text": "Draw the packed row and cu_query_lens for three prompts of lengths 4, 1, 3 in your notes.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/batch.py",
+            "lang": "python",
+            "code": "\"\"\"Packed (ragged) batches: all sequences' new tokens in one row.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\n\nimport torch\n\nfrom folio.engine.inputs import make_inputs\nfrom folio.interfaces import AttnMetadata, SchedulerOutput\n\n\n@dataclass\nclass PackedBatch:\n    input_ids: torch.Tensor\n    positions: torch.Tensor\n    meta: AttnMetadata\n    last_token_index: torch.Tensor\n\n\ndef build_packed_batch(sched: SchedulerOutput, device=\"cpu\") -> PackedBatch:\n    step = make_inputs(sched)                         # Track B's reference layout\n    q_lens = torch.tensor(step.query_lens, dtype=torch.int32)\n    cu = torch.zeros(len(q_lens) + 1, dtype=torch.int32)\n    # TODO: cu[1:] = torch.cumsum(q_lens, 0)\n    meta = AttnMetadata(\n        is_prefill=sched.is_prefill,\n        seq_lens=torch.tensor(step.seq_lens, dtype=torch.int32),\n        query_lens=q_lens,\n        cu_query_lens=cu,\n    )\n    # TODO: input_ids / positions tensors; last_token_index = cu[1:] - 1 (int64); move to device\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "Prefill of prompts [5, 6, 7] and [8, 9] gives positions [0, 1, 2, 0, 1], cu_query_lens [0, 3, 5], last_token_index [2, 4].",
+          "A decode batch of those sequences gives cu_query_lens [0, 1, 2] and last_token_index [0, 1].",
+          "input_ids and positions equal B's `make_inputs` exactly. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_prefill_packing",
+            "cases": "Prompts [5, 6, 7], [8, 9] → ids [5, 6, 7, 8, 9]; positions [0, 1, 2, 0, 1]; cu [0, 3, 5]; last [2, 4]."
+          },
+          {
+            "name": "test_decode_packing",
+            "cases": "After outputs 11 and 12: ids [11, 12]; positions [3, 2]; cu [0, 1, 2]."
+          },
+          {
+            "name": "test_matches_make_inputs",
+            "cases": "For a random 5-sequence batch, ids and positions equal `make_inputs`'s lists."
+          }
+        ],
+        "hints": [
+          "`torch.cumsum` returns int64 for int32 input on some versions; cast back with `.to(torch.int32)` so dtypes are stable."
+        ]
+      },
+      "git": {
+        "branch": "a/w5d1-packed-batch",
+        "commits": [
+          "feat(model): build packed batches from scheduler output",
+          "test(model): cover packed prefill and decode metadata"
+        ],
+        "pr_title": "feat(model): packed batch metadata (A-W5-D1)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W5-D1 · feat(model): packed batch metadata",
+          "body": "Add folio/model/batch.py.\n\n- [ ] cu_query_lens and positions\n- [ ] matches make_inputs\n\nMilestone: Week 5 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does cu_query_lens = [0, 3, 5, 9] tell you?",
+          "a": "Three sequences: tokens 0–2 belong to the first, 3–4 to the second, 5–8 to the third."
+        },
+        {
+          "kind": "why",
+          "q": "Why build the packed batch on top of Track B's make_inputs instead of writing your own?",
+          "a": "Two independent implementations of the same layout can drift (e.g. different decode positions). Reusing one reference function guarantees the scheduler's idea of a step and the model's inputs never disagree."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if positions in a packed prefill run 0…T−1 across the whole row instead of restarting per sequence?",
+          "a": "RoPE rotates the second sequence's tokens as if they came after the first sequence's, so its attention scores and outputs differ from running it alone: wrong outputs that depend on batch composition."
+        },
+        {
+          "kind": "apply",
+          "q": "Prompts of lengths 4, 1, 3: cu_query_lens and last_token_index?",
+          "a": "cu = [0, 4, 5, 8]; last_token_index = [3, 4, 7]."
+        }
+      ],
+      "feynman": "In `notes/a/W5D1.md`, explain packed batching vs padding with your three-prompt drawing.",
+      "interview": [
+        {
+          "q": "How do inference engines batch variable-length sequences efficiently?",
+          "a": "They pack all tokens of all sequences into one flat batch with cumulative sequence offsets (cu_seqlens) and per-sequence positions. Token-wise layers run on the flat batch directly; attention uses the offsets to restrict each token to its own sequence (varlen attention). No padding is computed, unlike [B, max_len] padded batches."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W3-D3",
+            "note": "make_inputs"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W5-D2",
+            "note": "the per-sequence attention mask uses this metadata"
+          }
+        ]
+      }
     },
     {
       "id": "A-W5-D2",
       "track": "A",
       "week": 5,
       "day": 2,
-      "title": "Per-sequence (block-diagonal) causal mask for packed prefill",
+      "title": "The per-sequence causal mask for packed prefill",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "In a packed prefill, a token must see only earlier tokens of its *own* sequence. One wrong mask entry and users' contexts mix, which is a correctness bug and a privacy bug. Today you build the block-diagonal causal mask and prove that packed attention equals per-sequence attention.",
+      "explainer": "**The rule.** For tokens *t* and *s* in the packed row:\n\n```\nallowed[t, s] = (seq_id[t] == seq_id[s]) and (positions[s] <= positions[t])\n```\n\nFor prompts [5, 6, 7] and [8, 9] (T = 5) the allowed pattern is two lower-triangular blocks on the diagonal:\n\n```\n      s: 0 1 2 3 4\nt=0      1 0 0 0 0\nt=1      1 1 0 0 0\nt=2      1 1 1 0 0\nt=3      0 0 0 1 0\nt=4      0 0 0 1 1\n```\n\nEverything off the diagonal blocks is blocked: sequence 2 can never see sequence 1's tokens.\n\n**Building `seq_id`.** From `cu_query_lens = [0, 3, 5]`: `seq_id = repeat_interleave(arange(num_seqs), query_lens)` → `[0, 0, 0, 1, 1]`.\n\n**How it's used.** In the packed (no-cache) prefill path, compute scores for all T × T pairs per head (`[14, T, T]`), apply the mask, softmax, mix values. That's O(T²) memory: fine for a few prompts of a few hundred tokens on Folio's scale. Real engines (nano-vllm's `flash_attn_varlen_func`) skip the off-diagonal blocks entirely using `cu_seqlens`. Today's reading shows how nano-vllm builds those arguments.\n\n**Alternative: loop over sequences.** `for i in range(num_seqs): attend(q[cu[i]:cu[i+1]], k[...], v[...])` gives identical results with no wasted work, at the cost of a Python loop. Implement both, test them against each other, and keep the mask version as the reference; it's also what you'd hand to SDPA as `attn_mask`.\n\n**The test that matters.** Pack 3 random prompts, run the packed attention, then run each prompt alone through yesterday's single-sequence attention. Each slice of the packed output must equal the solo output (atol 1e-5). Then shuffle the order of the prompts in the pack: each sequence's output must not change. If it does, information is leaking between sequences.",
+      "eighty_twenty": {
+        "focus": [
+          "allowed[t, s] = same sequence and positions[s] ≤ positions[t]: block-diagonal causal.",
+          "seq_id = repeat_interleave(arange(n), query_lens).",
+          "Test: packed slices equal solo runs, and reordering sequences changes nothing."
+        ],
+        "skip": [
+          "Prefix caching (cu_seqlens_k > cu_seqlens_q in nano-vllm).",
+          "Triton/CUDA varlen kernels.",
+          "The cached decode path (A-W5-D4)."
+        ]
+      },
+      "resource": {
+        "title": "nano-vllm: utils/context.py and ModelRunner.prepare_prefill",
+        "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
+        "type": "code",
+        "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/model_runner.py#L129-L170",
+        "locator": "At commit bb823b3: `utils/context.py` (all 27 lines: the `Context` fields) and `engine/model_runner.py` lines 129–170 (`prepare_prefill`).",
+        "minutes": 10,
+        "focus": [
+          "The fields in `Context`: cu_seqlens_q/k, max_seqlen_q/k, slot_mapping, context_lens, block_tables.",
+          "How prepare_prefill builds cu_seqlens_q by appending running sums.",
+          "That positions restart at each sequence's start (`range(start, end)`)."
+        ],
+        "skip": [
+          "The slot_mapping loop (Week 6).",
+          "pin_memory and .cuda() transfers.",
+          "The prefix-cache branch."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched both files at bb823b3: context.py is 27 lines; prepare_prefill spans lines 129–170."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/attention.py",
+            "action": "edit",
+            "note": "packed prefill path"
+          },
+          {
+            "path": "folio/model/masks.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_packed_attention.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def seq_ids(query_lens: torch.Tensor) -> torch.Tensor: ...\ndef packed_causal_mask(query_lens: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:\n    \"\"\"[T, T] bool, True where attention is ALLOWED.\"\"\"\n\n# Qwen2Attention.forward_packed(x, cos, sin, meta) -> [T, hidden]   (no cache)",
+        "tasks": [
+          {
+            "id": "mask",
+            "text": "Implement `seq_ids` and `packed_causal_mask`; test them on the [3, 2] example above.",
+            "minutes": 10
+          },
+          {
+            "id": "packed",
+            "text": "Add `forward_packed` to attention: projections on the whole row, RoPE with per-token positions, masked attention.",
+            "minutes": 12
+          },
+          {
+            "id": "loop",
+            "text": "Add the per-sequence loop variant and test it equals the mask variant.",
+            "minutes": 6
+          },
+          {
+            "id": "isolation",
+            "text": "Write the isolation tests: packed == solo per sequence; reordering doesn't change any sequence's output.",
+            "minutes": 9
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/masks.py",
+            "lang": "python",
+            "code": "\"\"\"Attention masks for packed batches. Convention: True = allowed.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\n\ndef seq_ids(query_lens: torch.Tensor) -> torch.Tensor:\n    # TODO: torch.repeat_interleave(torch.arange(len(query_lens)), query_lens.long())\n    raise NotImplementedError\n\n\ndef packed_causal_mask(query_lens: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:\n    sid = seq_ids(query_lens)\n    same_seq = sid[:, None] == sid[None, :]\n    # TODO: causal = positions[None, :] <= positions[:, None]; return same_seq & causal\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "The mask for query_lens [3, 2] equals the matrix in the explainer.",
+          "Packed attention slices equal solo attention per sequence (atol 1e-5) for 3 random prompts on the tiny config.",
+          "Shuffling sequence order leaves every sequence's output unchanged. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_mask_example",
+            "cases": "query_lens [3, 2], positions [0, 1, 2, 0, 1] → the 5 × 5 pattern in the explainer."
+          },
+          {
+            "name": "test_packed_equals_solo",
+            "cases": "Tiny config, prompts of lengths 4, 1, 6: each slice equals forward on that prompt alone (atol 1e-5)."
+          },
+          {
+            "name": "test_order_invariance",
+            "cases": "Pack order (A, B, C) vs (C, A, B): each sequence's output identical (atol 1e-6)."
+          },
+          {
+            "name": "test_mask_vs_loop",
+            "cases": "Mask variant and loop variant agree (atol 1e-6)."
+          }
+        ],
+        "hints": [
+          "A single-token sequence in a prefill pack (length 1) attends only to itself; make sure your mask gives it one allowed entry, not zero (zero would make softmax NaN)."
+        ]
+      },
+      "git": {
+        "branch": "a/w5d2-packed-mask",
+        "commits": [
+          "feat(model): add block-diagonal causal mask for packed prefill",
+          "test(model): packed attention isolates sequences"
+        ],
+        "pr_title": "feat(model): packed prefill attention (A-W5-D2)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W5-D2 · feat(model): packed prefill attention",
+          "body": "Add folio/model/masks.py and forward_packed.\n\n- [ ] mask example\n- [ ] packed == solo\n- [ ] order invariance\n\nMilestone: Week 5 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write the condition for token t attending to token s in a packed prefill.",
+          "a": "Same sequence (seq_id[t] == seq_id[s]) and positions[s] ≤ positions[t]."
+        },
+        {
+          "kind": "why",
+          "q": "Why is the order-invariance test a privacy test as well as a correctness test?",
+          "a": "If a sequence's output changes when other sequences are reordered around it, information is flowing between sequences, meaning one user's prompt influences another user's answer. Order invariance shows the mask fully isolates them."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if a sequence's row in the mask has no allowed entries?",
+          "a": "All its scores are −inf, softmax divides 0 by 0 and returns NaN, and NaN spreads through every later layer for that token."
+        },
+        {
+          "kind": "apply",
+          "q": "Packed prompts of lengths 3 and 2. How many allowed entries does the mask have?",
+          "a": "Triangle sizes 3·4/2 + 2·3/2 = 6 + 3 = 9."
+        }
+      ],
+      "feynman": "In `notes/a/W5D2.md`, explain the block-diagonal mask and why each block is lower-triangular.",
+      "interview": [
+        {
+          "q": "How does attention keep sequences separate in a packed batch?",
+          "a": "With a block-diagonal causal structure: a token may attend only to tokens of the same sequence at earlier or equal positions. Reference code builds an explicit [T, T] mask from sequence ids and positions; production kernels (varlen flash attention) use cumulative sequence offsets to skip cross-sequence blocks entirely. Tests should check packed outputs equal solo outputs and are invariant to batch order."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W5-D1",
+            "note": "PackedBatch"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W5-D3",
+            "note": "packed prefill through the whole model"
+          }
+        ]
+      }
     },
     {
       "id": "A-W5-D3",
       "track": "A",
       "week": 5,
       "day": 3,
-      "title": "Packed prefill through the full model = per-sequence runs",
+      "title": "Packed prefill through the full model, writing per-sequence caches",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Today the whole model runs on a packed prefill: several prompts in one forward pass, each writing its keys and values into its own cache, each getting its own first-token logits. It must produce exactly what running the prompts one by one produces.",
+      "explainer": "**What changes in the model.** Nearly nothing outside attention: `embed(input_ids)`, every norm, projection and MLP runs on the `[T, 896]` packed row as before. The model forward now takes the `PackedBatch` (input_ids, positions, meta) and a **cache store** that knows which sequence each token belongs to.\n\n**A cache store for many sequences.** This week, each sequence still has its own `ContiguousKVCache`. A small `SeqCacheStore` maps request ids to caches and offers the interface attention needs:\n\n```\nstore.write(layer, k, v, meta)    # split k, v by cu_query_lens; write each slice to its\n                                  # sequence's cache at that sequence's start position\nstore.read(layer, i)              # sequence i's K, V up to its seq_len\n```\n\nIn Week 6 the same interface is implemented by the paged pool, so the model code won't change again.\n\n**Attention during a packed prefill.** With no earlier tokens cached, a sequence's keys are exactly its new tokens, so yesterday's block-diagonal mask over the packed row is all you need. Write K/V to the store, then attend within the packed row. (Positions start at 0 for prompts; after a preemption in Week 7, a re-prefill starts at 0 too, since everything is recomputed.)\n\n**Logits for sampling.** Apply the final norm and LM head only at `last_token_index`: N rows instead of T. For three 200-token prompts that skips 597 × 136 M multiply-adds.\n\n**Why \"equals one by one\" can be exact here.** On CPU in float32, the same operations on the same values give the same results whether rows are processed together or separately, *for most kernels*. Matrix multiplication libraries may use different blocking for different row counts, which can change the last bits. Today's reading shows how FlashAttention aligns the causal mask when queries and keys have different lengths, which is the convention Folio's position-based mask follows. Test with atol 1e-4 and check greedy tokens are identical.",
+      "eighty_twenty": {
+        "focus": [
+          "Token-wise layers run on the packed row unchanged; attention uses the mask and a cache store.",
+          "SeqCacheStore.write splits K/V by cu_query_lens; read returns one sequence's K/V.",
+          "LM head only at last_token_index; packed results equal solo results (atol 1e-4, same argmax)."
+        ],
+        "skip": [
+          "Mixed prefill + decode in one step.",
+          "Paged storage (next week).",
+          "Batch-invariant kernels (B-W5-D5's reading)."
+        ]
+      },
+      "resource": {
+        "title": "FlashAttention README: \"2.1: Change behavior of causal flag\" and \"2.2: Optimize for inference\"",
+        "author": "Tri Dao et al. (GitHub: Dao-AILab/flash-attention)",
+        "type": "docs",
+        "url": "https://github.com/Dao-AILab/flash-attention/blob/6de69f35f73de320fb4340a408755a6a14fb1f06/README.md#21-change-behavior-of-causal-flag",
+        "locator": "At commit 6de69f3: README sections \"2.1: Change behavior of causal flag\" and \"2.2: Optimize for inference\" (lines 435–476).",
+        "minutes": 5,
+        "focus": [
+          "The 2 × 5 mask example: with fewer queries than keys, the causal mask aligns to the bottom-right corner.",
+          "Why that alignment is what decoding needs (the new queries are the *last* positions).",
+          "2.2: the inference-oriented kernel that reads from a KV cache."
+        ],
+        "skip": [
+          "The rest of the changelog and installation sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched README.md at 6de69f3; '### 2.1: Change behavior of causal flag' at line 435, '### 2.2: Optimize for inference' at line 464."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/cache/store.py",
+            "action": "create",
+            "note": "SeqCacheStore"
+          },
+          {
+            "path": "folio/model/qwen2.py",
+            "action": "edit",
+            "note": "forward_packed(batch, store)"
+          },
+          {
+            "path": "tests/model/test_packed_model.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class SeqCacheStore:\n    def __init__(self, cfg: ModelConfig, dtype=torch.float32) -> None: ...\n    def add(self, request_id: str, max_len: int) -> None: ...\n    def free(self, request_id: str) -> None: ...\n    def write(self, layer: int, k: torch.Tensor, v: torch.Tensor, meta: AttnMetadata, request_ids: list[str]) -> None: ...\n    def read(self, layer: int, request_id: str, end: int) -> tuple[torch.Tensor, torch.Tensor]: ...\n\n# Qwen2ForCausalLM.forward_packed(batch: PackedBatch, store: SeqCacheStore, request_ids: list[str]) -> logits [num_seqs, vocab]",
+        "tasks": [
+          {
+            "id": "store",
+            "text": "Implement `SeqCacheStore` over `ContiguousKVCache` (write splits by cu_query_lens).",
+            "minutes": 10
+          },
+          {
+            "id": "model",
+            "text": "Implement `forward_packed` for prefill batches (packed attention + store writes + last-token logits).",
+            "minutes": 12
+          },
+          {
+            "id": "test",
+            "text": "Test: 3 prompts packed vs 3 solo prefills: logits atol 1e-4, identical argmax, identical cache contents.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 3
+          },
+          {
+            "id": "model-test",
+            "text": "Add a `model` test with the real weights and 2 chat prompts.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/cache/store.py",
+            "lang": "python",
+            "code": "\"\"\"Per-sequence KV caches behind one interface (replaced by the paged pool in Week 6).\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.cache.contiguous import ContiguousKVCache\n\n\nclass SeqCacheStore:\n    def __init__(self, cfg, dtype=torch.float32) -> None:\n        self.cfg, self.dtype = cfg, dtype\n        self.caches: dict[str, ContiguousKVCache] = {}\n\n    def add(self, request_id: str, max_len: int) -> None:\n        c = self.cfg\n        self.caches[request_id] = ContiguousKVCache(c.num_hidden_layers, max_len, c.num_key_value_heads, c.head_dim, self.dtype)\n\n    def free(self, request_id: str) -> None:\n        self.caches.pop(request_id, None)\n\n    def write(self, layer, k, v, meta, request_ids) -> None:\n        cu = meta.cu_query_lens.tolist()\n        for i, rid in enumerate(request_ids):\n            start_pos = int(meta.seq_lens[i] - meta.query_lens[i])     # where this step's tokens begin\n            # TODO: self.caches[rid].write(layer, k[cu[i]:cu[i+1]], v[cu[i]:cu[i+1]], start_pos)\n\n    def read(self, layer, request_id, end):\n        return self.caches[request_id].read(layer, end)\n"
+          }
+        ],
+        "acceptance": [
+          "Packed prefill of 3 prompts gives logits within 1e-4 of solo prefills and identical argmax per sequence.",
+          "Each sequence's cache holds exactly what a solo prefill would have written.",
+          "The `model` test passes on the real weights. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_packed_prefill_equals_solo",
+            "cases": "Tiny model, prompts of lengths 5, 2, 9: last-token logits atol 1e-4; argmax identical."
+          },
+          {
+            "name": "test_cache_contents_match",
+            "cases": "For every layer, store.read(layer, rid, len) equals the solo run's cache (atol 1e-5)."
+          },
+          {
+            "name": "test_real_packed_prefill (model)",
+            "cases": "Two chat prompts on real weights: argmax identical to solo prefills."
+          }
+        ],
+        "hints": [
+          "`start_pos = seq_len − query_len` works for every step type: 0 for a fresh prefill, n for a decode token."
+        ]
+      },
+      "git": {
+        "branch": "a/w5d3-packed-prefill-model",
+        "commits": [
+          "feat(cache): add SeqCacheStore for per-sequence caches",
+          "feat(model): run packed prefill through the full model",
+          "test(model): packed prefill equals solo prefills"
+        ],
+        "pr_title": "feat(model): packed prefill (A-W5-D3)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W5-D3 · feat(model): packed prefill",
+          "body": "Packed prefill with per-sequence caches.\n\n- [ ] logits and caches equal solo runs\n\nMilestone: Week 5 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which tensors in the model need per-sequence handling in a packed batch?",
+          "a": "Only attention's scores (masking) and the cache reads/writes; everything else runs on the flat [T, hidden] row."
+        },
+        {
+          "kind": "why",
+          "q": "Why compute logits only at the last token of each sequence?",
+          "a": "Only the last position's logits are used to sample the next token. Computing all T rows wastes a 896 × 151,936 matmul for every other token, which dominates prefill cost for long prompts."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if store.write uses start position 0 for every step?",
+          "a": "Decode tokens would overwrite position 0 of each cache, destroying the first token's K/V and making later attention read the wrong keys."
+        },
+        {
+          "kind": "apply",
+          "q": "Three 200-token prompts: how many LM-head rows with last_token_index vs without?",
+          "a": "3 vs 600."
+        }
+      ],
+      "feynman": "In `notes/a/W5D3.md`, explain what the cache store does during a packed prefill and why the model code won't change when paging arrives.",
+      "interview": [
+        {
+          "q": "What's the difference between running prompts in a packed batch and one by one?",
+          "a": "Mathematically nothing: token-wise ops are independent and attention is masked per sequence, so outputs should match. Practically, one pass shares weight reads across all tokens (much higher throughput), and floating-point kernels may sum in different orders for different batch shapes, so results can differ in the last bits; tests compare with tolerances and greedy-token identity."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W5-D2",
+            "note": "packed attention"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W5-D4",
+            "note": "packed decode reads these caches"
+          }
+        ]
+      }
     },
     {
       "id": "A-W5-D4",
       "track": "A",
       "week": 5,
       "day": 4,
-      "title": "Packed decode (one token per seq, per-seq contiguous caches)",
+      "title": "Packed decode: one new token per sequence, many caches",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Decode is where batching pays: one forward pass produces one token for every running sequence, sharing the weight reads. Today the model handles decode batches: each sequence contributes one query token that attends over its own cached history.",
+      "explainer": "**A decode batch.** N sequences, one new token each, so T = N. Each token sits at a different position: sequence *i*'s token is at `positions[i] = seq_lens[i] − 1`, and its keys are its whole history (`seq_lens[i]` of them).\n\n**Per layer:**\n1. Project the N tokens together: `q [N, 14, 64]`, `k, v [N, 2, 64]`. One matmul for all sequences: this is where batching saves time.\n2. RoPE with each token's own position.\n3. Write each new K/V into its sequence's cache at `positions[i]`.\n4. For each sequence *i*: read its K/V `[seq_lens[i], 2, 64]`, repeat to 14 heads, attend with its single query. No mask needed: a decode query may see every earlier key and itself.\n5. Concatenate the N outputs → `[N, 896]` → o_proj on all of them together.\n\nStep 4 is a Python loop over sequences in Folio's reference implementation. nano-vllm (today's reading) instead calls `flash_attn_with_kvcache` with `cache_seqlens` (the per-sequence lengths) and the block tables, so one kernel handles every sequence's different history length. Folio's loop does the same work less efficiently. A-W7's profiling measures whether it matters at Folio's batch sizes.\n\n**Context lengths differ wildly.** In one decode batch, one sequence may have 30 tokens of history and another 1,500. That's why decode attention can't be one rectangular tensor without padding, and why vLLM's paged attention kernels exist.\n\n**The test.** Start 3 sequences with different prompt lengths, run a packed prefill, then 5 packed decode steps (greedy). Compare against running each sequence alone with `CachedRunner`: identical tokens, logits within 1e-4.\n\n**Mixed lengths at different stages.** Sequences in a decode batch may have been admitted at different times. Since each carries its own positions and caches, that just works. It's what continuous batching produces every step.",
+      "eighty_twenty": {
+        "focus": [
+          "Decode batch: T = N tokens, positions[i] = seq_lens[i] − 1.",
+          "Projections, MLP, o_proj on all N at once; attention per sequence over its own cache.",
+          "Test: packed decode equals each sequence decoded alone."
+        ],
+        "skip": [
+          "CUDA graphs (nano-vllm's capture_cudagraph).",
+          "Paged reads (Week 6).",
+          "Speculative decoding."
+        ]
+      },
+      "resource": {
+        "title": "nano-vllm: ModelRunner.prepare_decode and Attention.forward",
+        "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
+        "type": "code",
+        "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/model_runner.py#L172-L188",
+        "locator": "At commit bb823b3: `engine/model_runner.py` lines 172–188 (`prepare_decode`) and `layers/attention.py` lines 59–75 (`Attention.forward`, both branches).",
+        "minutes": 10,
+        "focus": [
+          "prepare_decode: one input token, position len(seq) − 1 and one slot per sequence.",
+          "context_lens: each sequence's history length.",
+          "Attention.forward's decode branch: flash_attn_with_kvcache with cache_seqlens and block_table."
+        ],
+        "skip": [
+          "CUDA-graph replay in run_model.",
+          "The Triton store kernel (Week 6)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched model_runner.py (prepare_decode at line 172) and layers/attention.py (Attention.forward at line 59) at bb823b3."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/attention.py",
+            "action": "edit",
+            "note": "packed decode path"
+          },
+          {
+            "path": "folio/model/qwen2.py",
+            "action": "edit",
+            "note": "forward_packed handles decode"
+          },
+          {
+            "path": "tests/model/test_packed_decode.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "# Qwen2Attention.forward_packed(x, cos, sin, meta, store, request_ids, layer_idx) -> [T, hidden]\n#   prefill: block-diagonal mask over the packed row\n#   decode:  per-sequence attention of one query over store.read(layer, rid, seq_len)",
+        "tasks": [
+          {
+            "id": "decode",
+            "text": "Implement the decode branch of `forward_packed` (write new K/V, per-sequence read and attend, concat).",
+            "minutes": 13
+          },
+          {
+            "id": "model",
+            "text": "Make `Qwen2ForCausalLM.forward_packed` route prefill vs decode by `meta.is_prefill`.",
+            "minutes": 5
+          },
+          {
+            "id": "test",
+            "text": "Test: packed prefill + 5 packed decode steps for 3 sequences equals CachedRunner per sequence.",
+            "minutes": 13
+          },
+          {
+            "id": "stagger",
+            "text": "Test staggered sequences: add a 4th sequence after step 2 (its own prefill), then decode all 4 together.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/model/test_packed_decode.py",
+            "lang": "python",
+            "code": "import torch\n\n# helpers from earlier tests: make_model(), a tiny SchedulerOutput builder `sched_for(seqs, is_prefill)`\n\n\n@torch.no_grad()\ndef test_packed_decode_equals_solo():\n    m, cfg = make_model()\n    prompts = [[3, 4, 5, 6], [7], [8, 9, 10]]\n    # TODO: solo: run each prompt through CachedRunner for 6 tokens (greedy) -> expected tokens per sequence\n    # TODO: packed: one packed prefill (SeqCacheStore with 3 caches), then 5 packed decode steps,\n    #       appending each sequence's argmax; compare token lists with the solo ones\n"
+          }
+        ],
+        "acceptance": [
+          "3 sequences: packed prefill + 5 packed decode steps produce exactly the tokens each produces alone.",
+          "A sequence added mid-way (its own prefill) decodes correctly alongside the others.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_packed_decode_equals_solo",
+            "cases": "Prompts [3, 4, 5, 6], [7], [8, 9, 10]: 6 greedy tokens each identical to CachedRunner; logits atol 1e-4."
+          },
+          {
+            "name": "test_staggered_join",
+            "cases": "Add [11, 12] after 2 steps: its prefill alone, then 4-way decode: all sequences match solo runs."
+          },
+          {
+            "name": "test_decode_positions",
+            "cases": "Decode batch positions equal seq_lens − 1 for every sequence."
+          }
+        ],
+        "hints": [
+          "Keep sequence order consistent: the i-th row of the decode batch, the i-th request id and the i-th entry of seq_lens must refer to the same sequence.",
+          "If only the shortest sequence goes wrong, check that you read exactly seq_lens[i] keys, not the max over the batch."
+        ]
+      },
+      "git": {
+        "branch": "a/w5d4-packed-decode",
+        "commits": [
+          "feat(model): run packed decode over per-sequence caches",
+          "test(model): packed decode equals solo decoding"
+        ],
+        "pr_title": "feat(model): packed decode (A-W5-D4)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W5-D4 · feat(model): packed decode",
+          "body": "Packed decode path.\n\n- [ ] equals solo for 3 sequences\n- [ ] staggered join\n\nMilestone: Week 5 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "In a decode batch of 8 sequences, how many query tokens does each layer process?",
+          "a": "8: one per sequence."
+        },
+        {
+          "kind": "why",
+          "q": "Why does packed decode save time even though attention still loops over sequences?",
+          "a": "The projections and MLP (most of the weights and FLOPs) run once on all N tokens, so the weights are read once per step instead of N times. Attention over each cache is comparatively small at these lengths."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if every sequence in a decode batch reads max(seq_lens) keys from its cache?",
+          "a": "Shorter sequences read beyond their history: stale or zero rows become keys, attention weights spread onto them and outputs go wrong."
+        },
+        {
+          "kind": "apply",
+          "q": "Decode batch with seq_lens [31, 120, 7]. Positions of the new tokens?",
+          "a": "[30, 119, 6]."
+        }
+      ],
+      "feynman": "In `notes/a/W5D4.md`, explain how one forward pass can serve sequences with very different history lengths.",
+      "interview": [
+        {
+          "q": "Why can't decode attention for a batch be one simple batched matmul?",
+          "a": "Each sequence has a different number of cached keys, so the score matrices are ragged ([1, len_i] per sequence). Options are padding to the longest (wasteful), looping per sequence, or kernels like flash_attn_with_kvcache/PagedAttention that take per-sequence lengths (and block tables) and handle the raggedness inside one launch."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W5-D3",
+            "note": "packed prefill and SeqCacheStore"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W5-D5",
+            "note": "BatchedRunner wraps both paths"
+          }
+        ]
+      }
     },
     {
       "id": "A-W5-D5",
       "track": "A",
       "week": 5,
       "day": 5,
-      "title": "`ModelRunner.forward` to spec; parity tests against `FakeModelRunner` contract",
+      "title": "BatchedRunner: ModelRunner.forward to spec, one pass per step",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Today Folio's model becomes a real batched runner: every engine step, prefill or decode, is one forward pass over all scheduled sequences. It implements the `ModelRunner` protocol exactly, passes Track B's runner conformance suite, and replaces CachedRunner in the server.",
+      "explainer": "**The protocol, both methods.**\n- `forward(input_ids, positions, kv_cache, attn_metadata) -> logits [num_seqs, vocab]`: the pure model call on a packed batch.\n- `execute(sched) -> list[int]`: build the packed batch from the `SchedulerOutput`, call `forward`, sample one token per sequence (with A-W4-D1's Sampler), return them in `sched.seqs` order.\n\n**Cache lifecycle in the runner.**\n- On a prefill step, create each new sequence's cache (`store.add(rid, prompt_len + max_tokens)`).\n- On every step, attention writes and reads through the store.\n- `free(seq)` (called by B's engine on finish or abort) releases the cache and the sampler state.\n\n**nano-vllm's version** (today's reading) is the same shape: `run(seqs, is_prefill)` calls `prepare_prefill` or `prepare_decode`, then `run_model`, then the sampler. Its extra machinery (CUDA graphs for small decode batches, tensor parallelism, shared memory between processes) is performance engineering Folio doesn't need.\n\n**What changes for the system.** Until now, B's continuous scheduler batched sequences, but the runner looped over them with one forward pass each, so a step's time grew linearly with the batch. Now a decode step of 8 sequences costs about one forward pass. That's the throughput win the whole batching design was for, and Track C will see it in the progression chart.\n\n**The conformance suite.** Track B's `tests/conformance/` (B-W5-D3) runs every runner through the same contract: one token per sequence in order, prefill then decode, staggered joins, `free`. Adding `BatchedRunner` to its runner list is your acceptance test. Plus one direct check: greedy tokens from `BatchedRunner` equal `CachedRunner`'s for the same requests.\n\n**Plumbing.** `python -m folio.server --runner batched` selects it (Track C added `--runner` in Week 4). Make `batched` the default once the conformance suite passes.",
+      "eighty_twenty": {
+        "focus": [
+          "execute = build packed batch → forward → sample, tokens in sched.seqs order.",
+          "Caches created at prefill, freed via free(seq); one forward pass per step.",
+          "Acceptance: B's conformance suite plus token equality with CachedRunner."
+        ],
+        "skip": [
+          "CUDA graphs and tensor parallelism.",
+          "Shared-memory multi-process workers.",
+          "Paged caches (Week 6 swaps the store)."
+        ]
+      },
+      "resource": {
+        "title": "nano-vllm: ModelRunner.run_model and ModelRunner.run",
+        "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
+        "type": "code",
+        "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/model_runner.py#L196-L221",
+        "locator": "At commit bb823b3: `engine/model_runner.py` lines 190–221 (`prepare_sample`, `run_model`, `run`).",
+        "minutes": 8,
+        "focus": [
+          "`run`: prepare → run_model → sample → reset_context, returning one token per sequence.",
+          "Where logits are computed (`compute_logits`) and on which rows.",
+          "Which branch is taken for prefill vs decode, and why decode can use CUDA graphs."
+        ],
+        "skip": [
+          "Graph capture details.",
+          "Tensor-parallel rank checks."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched model_runner.py at bb823b3; prepare_sample at line 190, run_model at 196, run at 214."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/runner.py",
+            "action": "edit",
+            "note": "add BatchedRunner"
+          },
+          {
+            "path": "folio/server/__main__.py",
+            "action": "edit",
+            "note": "--runner batched"
+          },
+          {
+            "path": "tests/conformance/test_runner_contract.py",
+            "action": "edit",
+            "note": "add BatchedRunner factory"
+          }
+        ],
+        "signatures": "class BatchedRunner:\n    def __init__(self, model: Qwen2ForCausalLM, sampler: Sampler | None = None, dtype=torch.float32) -> None: ...\n    def forward(self, input_ids, positions, kv_cache, attn_metadata) -> torch.Tensor: ...\n    def execute(self, sched: SchedulerOutput) -> list[int]: ...\n    def free(self, seq: Sequence) -> None: ...",
+        "tasks": [
+          {
+            "id": "runner",
+            "text": "Implement `BatchedRunner` (forward, execute, free) on top of `forward_packed` and `SeqCacheStore`.",
+            "minutes": 13
+          },
+          {
+            "id": "conformance",
+            "text": "Add BatchedRunner to B's conformance suite and make it pass (if B-W5-D3 isn't merged yet, run it from B's branch).",
+            "minutes": 8
+          },
+          {
+            "id": "equality",
+            "text": "Test: 4 concurrent requests through `LLMEngine(BatchedRunner)` give the same greedy tokens as with `CachedRunner`.",
+            "minutes": 9
+          },
+          {
+            "id": "server",
+            "text": "Add `--runner batched` to the server; stream 3 concurrent requests and paste the engine timeline into your notes.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR; tell B and C it's ready.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/runner.py (BatchedRunner)",
+            "lang": "python",
+            "code": "class BatchedRunner:\n    \"\"\"One forward pass per engine step over all scheduled sequences (packed).\"\"\"\n\n    def __init__(self, model, sampler=None, dtype=torch.float32):\n        self.model, self.sampler = model, sampler or Sampler()\n        self.store = SeqCacheStore(model.cfg, dtype)\n\n    @torch.no_grad()\n    def forward(self, input_ids, positions, kv_cache, attn_metadata):\n        # kv_cache is the store; request ids travel with it for now\n        return self.model.forward_packed_ids(input_ids, positions, kv_cache, attn_metadata)\n\n    @torch.no_grad()\n    def execute(self, sched):\n        rids = [s.request_id for s in sched.seqs]\n        if sched.is_prefill:\n            for s in sched.seqs:\n                self.store.add(s.request_id, s.num_tokens + s.sampling_params.max_tokens)\n        batch = build_packed_batch(sched)\n        # TODO: logits = self.model.forward_packed(batch, self.store, rids)\n        # TODO: return self.sampler.sample(logits, [s.sampling_params for s in sched.seqs], rids)\n        raise NotImplementedError\n\n    def free(self, seq):\n        self.store.free(seq.request_id)\n        self.sampler.free(seq.request_id)\n"
+          }
+        ],
+        "acceptance": [
+          "BatchedRunner passes the runner conformance suite.",
+          "Through the engine, 4 concurrent greedy requests give tokens identical to CachedRunner.",
+          "`--runner batched` serves concurrent requests; each step is one forward pass (timeline in notes). **Week 5 (A): batched outputs equal one-by-one.**"
+        ],
+        "tests": [
+          {
+            "name": "test_conformance[batched-*]",
+            "cases": "All contract tests from B-W5-D3 with the BatchedRunner factory."
+          },
+          {
+            "name": "test_batched_equals_cached",
+            "cases": "Tiny model, 4 requests with different prompt lengths and max_tokens: identical token lists."
+          },
+          {
+            "name": "test_free_releases_cache",
+            "cases": "After draining the engine, `runner.store.caches` is empty."
+          }
+        ],
+        "hints": [
+          "Count forward passes in a test by wrapping `model.forward_packed` with a counter: it must equal the number of engine steps."
+        ]
+      },
+      "git": {
+        "branch": "a/w5d5-batched-runner",
+        "commits": [
+          "feat(model): add BatchedRunner with one forward pass per step",
+          "feat(server): add the batched runner option",
+          "test(model): batched runner matches cached runner and conformance"
+        ],
+        "pr_title": "feat(model): BatchedRunner (A-W5-D5)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W5-D5 · feat(model): BatchedRunner",
+          "body": "Add BatchedRunner.\n\n- [ ] conformance suite\n- [ ] equals CachedRunner\n- [ ] server --runner batched\n\nMilestone: Week 5 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does BatchedRunner.execute return?",
+          "a": "One sampled token id per sequence, in the same order as sched.seqs."
+        },
+        {
+          "kind": "why",
+          "q": "Why does replacing CachedRunner with BatchedRunner change throughput so much more than latency for a single user?",
+          "a": "With one user, both do one forward pass per step. With many users, CachedRunner does one pass per sequence per step while BatchedRunner does one pass for all, sharing weight reads, so throughput scales with the batch while single-request latency barely changes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if execute returns tokens sorted by request id instead of in sched.seqs order?",
+          "a": "The engine appends each token to the sequence at the same index in sched.seqs, so tokens go to the wrong requests: users receive each other's text."
+        },
+        {
+          "kind": "apply",
+          "q": "Engine runs 100 decode steps with 6 sequences each. Forward passes with CachedRunner vs BatchedRunner?",
+          "a": "600 vs 100."
+        }
+      ],
+      "feynman": "In `notes/a/W5D5.md`, explain how a SchedulerOutput becomes one forward pass, step by step.",
+      "interview": [
+        {
+          "q": "What does the model runner in an LLM engine do?",
+          "a": "It turns the scheduler's decision into tensors (packed input ids, positions, sequence offsets, cache slot information), runs one forward pass for all scheduled sequences, computes logits only at each sequence's last token, samples one token per sequence and manages per-sequence state like KV caches and RNGs. A fixed interface lets the engine swap simple and optimized runners freely."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W5-D4",
+            "note": "packed decode"
+          },
+          {
+            "id": "B-W5-D3",
+            "note": "conformance suite"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W5-D5",
+            "note": "end-to-end equality test with the batched runner"
+          },
+          {
+            "id": "C-W5-D3",
+            "note": "static vs continuous benchmark on the real batched model"
+          }
+        ]
+      }
     },
     {
       "id": "A-W5-D6",
       "track": "A",
       "week": 5,
       "day": 6,
-      "title": "Integration day (real continuous batching end to end)",
+      "title": "Integration: real continuous batching end to end, progression chart, tag v0.5",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 5 delivers what the first half of the project was building towards: the real model, batched in one forward pass per step, scheduled continuously, served over HTTP, and measured. Today you confirm it all works together on main and publish the first progression chart.",
+      "resource": {
+        "title": "git-bisect: use binary search to find the commit that introduced a bug",
+        "author": "Git documentation",
+        "type": "docs",
+        "url": "https://git-scm.com/docs/git-bisect",
+        "locator": "Sections \"DESCRIPTION\" with \"Basic bisect commands: start, bad, good\", \"Bisect reset\" and \"Bisect run\".",
+        "minutes": 10,
+        "focus": [
+          "How bisect halves the range of commits each step.",
+          "`git bisect run <script>`: automating it with a test command.",
+          "`git bisect reset` to return to where you started."
+        ],
+        "skip": [
+          "Alternate terms, visualize, replay and skip."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; anchors _description, _basic_bisect_commands_start_bad_good, _bisect_reset, _bisect_run."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 5 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (and `pytest -m model` if you have the weights).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the conformance suite and the batched == sequential test on main with BatchedRunner.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review C's progression chart PR: check each bar against its results file.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** packed batches and cu_query_lens; the block-diagonal mask and the order-invariance test; BatchedRunner: one forward pass per step.",
+          "**B (6 min):** decode stalls and the token budget; prefill-first vs decode-first table; the runner contract suite; batched == sequential and batch invariance.",
+          "**C (6 min):** BurstGPT replay; rate sweeps and the knee; static vs continuous on the real model; the progression chart; bench-smoke in CI."
+        ],
+        "cross_review": "A reviews C's charts, B reviews A's BatchedRunner, C reviews B's e2e test. If something broke this week and nobody knows which commit did it, use today's reading: `git bisect run pytest -q tests/e2e`.",
+        "milestone": "**Week 5 milestone:** real continuous batching end to end (A's batched runner + B's continuous scheduler + C's server), batched outputs equal sequential ones, and the progression chart shows naive → KV cache → static → continuous. C tags **v0.5** with the chart in the release note."
+      },
+      "git": {
+        "branch": "a/w5d6-week5-wrap",
+        "commits": [
+          "docs(notes): add A-W5-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 5 summary (A-W5-D6)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W5-D6 · docs(notes): Week 5 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 5 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which four variants appear on the progression chart so far?",
+          "a": "naive (no cache), KV cache, static batching (batched runner), continuous batching (batched runner)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is git bisect especially useful in a three-track project?",
+          "a": "Many small PRs from three people land each week; when an integration test breaks, bisect finds the exact commit automatically (with `bisect run` and the failing test), without anyone needing to guess whose change caused it."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Which test would fail first if a change made BatchedRunner return tokens in the wrong order?",
+          "a": "The conformance suite (tokens per sequence) and the e2e batched == sequential test (outputs mixed between requests)."
+        },
+        {
+          "kind": "apply",
+          "q": "What does Week 6 add to the system, and which chart does it eventually change?",
+          "a": "Paged KV memory (A's tensor side, B's block allocator) and a reproducible benchmark protocol (C); it feeds the memory chart (paged vs contiguous) and the paged point on the progression chart in Week 7."
+        }
+      ],
+      "feynman": "In `notes/a/W5D6.md`, explain the progression chart and your track's contribution to each bar.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W5-D5",
+            "note": "BatchedRunner"
+          },
+          {
+            "id": "B-W5-D5",
+            "note": "e2e equality"
+          },
+          {
+            "id": "C-W5-D4",
+            "note": "progression chart"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W6-D1",
+            "note": "Week 6 starts from v0.5"
+          }
+        ]
+      }
     },
     {
       "id": "A-W6-D1",
