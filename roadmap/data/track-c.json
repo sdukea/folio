@@ -1163,20 +1163,387 @@
       "track": "C",
       "week": 2,
       "day": 1,
-      "title": "HTTP + FastAPI first steps; app factory, `/health`, `FakeEngine`",
+      "title": "FastAPI first steps: app factory, /health and a FakeEngine",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "Folio talks to users over HTTP. Today you stand up the server skeleton: a FastAPI app created by a factory function, a health endpoint, and a `FakeEngine` so the API can be built and tested all week without the real model.",
+      "explainer": "**What a web API is, in Folio's terms.** A client (curl, the OpenAI SDK, the load generator) sends an HTTP request: a method (`GET`, `POST`), a path (`/v1/completions`) and usually a JSON body. The server runs a function for that method and path, and sends back a status code and a body. FastAPI maps each *path operation* (method + path) to a Python function with a decorator, and turns the function's return value into JSON.\n\n```python\napp = FastAPI()\n\n@app.get(\"/health\")\nasync def health() -> dict:\n    return {\"status\": \"ok\"}\n```\n\nFastAPI also generates an **[[openapi|OpenAPI]] schema** for every endpoint and serves interactive docs at `/docs`. That's handy for trying requests by hand.\n\n**Why `async def`.** Folio's server spends most of its time waiting: for the engine to produce the next token, for a slow client to read the stream. With `async def`, one Python process can hold hundreds of open requests while waiting, instead of one thread per request. You'll go deeper into asyncio in Week 3.\n\n**An app factory.** Instead of a module-level `app`, write `create_app(engine=None, *, fake=False) -> FastAPI`. Tests can build a fresh app with exactly the engine they want, and the real server builds one with the real engine. The engine is stored on `app.state.engine`, so every endpoint reaches it the same way.\n\n**The FakeEngine.** It implements the `EngineClient` protocol from `interfaces.py`: `generate(...)` is an async generator yielding `RequestOutput`s. It streams the fixed reply `Hello from Folio!` in five pieces with a small delay between them, and respects `max_tokens`. Same idea as Track B's FakeModelRunner, one layer up: predictable output, realistic timing, no model needed.\n\n**Running it.** `uvicorn folio.server.app:create_app --factory --reload` starts a dev server on port 8000. `curl localhost:8000/health` should print `{\"status\":\"ok\"}`.",
+      "eighty_twenty": {
+        "focus": [
+          "A path operation = method + path + async function; FastAPI returns its result as JSON.",
+          "create_app() builds the app with an injected engine on app.state.",
+          "FakeEngine implements EngineClient with a fixed, timed reply."
+        ],
+        "skip": [
+          "Deployment and FastAPI Cloud.",
+          "The \"OpenAPI and JSON Schema\" theory beyond knowing /docs exists.",
+          "Path and query parameters (not needed for Folio's endpoints)."
+        ]
+      },
+      "resource": {
+        "title": "First Steps (FastAPI tutorial)",
+        "author": "FastAPI documentation",
+        "type": "docs",
+        "url": "https://fastapi.tiangolo.com/tutorial/first-steps/",
+        "locator": "The opening example and \"Check it\", \"Interactive API docs\", then \"Recap, step by step\" (Steps 1–5). Skip \"OpenAPI\" internals and the deployment sections.",
+        "minutes": 12,
+        "focus": [
+          "The five steps: import, create the app, decorate a path operation, define the function, return content.",
+          "`/docs`: the interactive page generated for every endpoint.",
+          "Path vs operation (GET, POST): which one Folio's endpoints use and why (POST, because requests carry a JSON body)."
+        ],
+        "skip": [
+          "\"Configure the app entrypoint in pyproject.toml\" and \"Deploy your app\".",
+          "\"About FastAPI Cloud\"."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Check it, Interactive API docs, Recap step by step with Steps 1–6)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/app.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/fake_engine.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/server/test_app.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def create_app(engine: EngineClient | None = None, *, fake: bool = False) -> FastAPI:\n    \"\"\"Build the Folio API. fake=True uses FakeEngine; engine= injects any EngineClient.\"\"\"\n\nclass FakeEngine:\n    async def generate(self, request_id: str, prompt: str, params: SamplingParams) -> AsyncIterator[RequestOutput]: ...\n    async def abort(self, request_id: str) -> None: ...",
+        "tasks": [
+          {
+            "id": "fake",
+            "text": "Write `FakeEngine` from the starter, including the `stop` vs `length` finish reason.",
+            "minutes": 9
+          },
+          {
+            "id": "app",
+            "text": "Write `create_app` with `GET /health` returning `{\"status\": \"ok\", \"engine\": <class name>}`.",
+            "minutes": 7
+          },
+          {
+            "id": "run",
+            "text": "Run `uvicorn folio.server.app:create_app --factory` (with `fake=True` as the default for now), curl `/health`, open `/docs`.",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below (FastAPI `TestClient` for the app; `asyncio.run` or pytest-asyncio for the fake).",
+            "minutes": 13
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/fake_engine.py",
+            "lang": "python",
+            "code": "\"\"\"A stand-in engine for the HTTP layer, used until the real engine is bridged in (Week 3).\"\"\"\n\nfrom __future__ import annotations\n\nimport asyncio\nfrom collections.abc import AsyncIterator\n\nfrom folio.interfaces import RequestOutput, SamplingParams\n\nPIECES = [\"Hello\", \" from\", \" Fol\", \"io\", \"!\"]   # joins to \"Hello from Folio!\"\n\n\nclass FakeEngine:\n    \"\"\"Implements EngineClient: streams a fixed reply, one piece per 'token'.\"\"\"\n\n    def __init__(self, delay_s: float = 0.02) -> None:\n        self.delay_s = delay_s\n        self.aborted: set[str] = set()\n\n    async def generate(self, request_id: str, prompt: str, params: SamplingParams) -> AsyncIterator[RequestOutput]:\n        pieces = PIECES[: params.max_tokens]\n        for i, piece in enumerate(pieces):\n            await asyncio.sleep(self.delay_s)\n            if request_id in self.aborted:\n                yield RequestOutput(request_id, [], \"\", True, \"abort\")\n                return\n            last = i == len(pieces) - 1\n            # TODO: finish_reason \"stop\" if the whole reply was produced, \"length\" if max_tokens cut it short\n            yield RequestOutput(request_id, [i], piece, last, None)\n\n    async def abort(self, request_id: str) -> None:\n        self.aborted.add(request_id)\n"
+          },
+          {
+            "path": "folio/server/app.py",
+            "lang": "python",
+            "code": "\"\"\"Folio's OpenAI-compatible HTTP API.\"\"\"\n\nfrom __future__ import annotations\n\nfrom fastapi import FastAPI\n\nfrom folio.interfaces import EngineClient\nfrom folio.server.fake_engine import FakeEngine\n\n\ndef create_app(engine: EngineClient | None = None, *, fake: bool = False) -> FastAPI:\n    app = FastAPI(title=\"Folio\", version=\"0.1.0\")\n    # TODO: app.state.engine = engine or FakeEngine() when fake (raise ValueError if neither is given)\n\n    @app.get(\"/health\")\n    async def health() -> dict:\n        ...  # TODO\n\n    return app\n"
+          }
+        ],
+        "acceptance": [
+          "`GET /health` returns 200 and `{\"status\": \"ok\", \"engine\": \"FakeEngine\"}`.",
+          "`FakeEngine.generate` yields 5 pieces that join to `Hello from Folio!`, the last with `finish_reason=\"stop\"`; with max_tokens 2 it yields 2 pieces ending in `\"length\"`.",
+          "`/docs` loads in a browser. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_health",
+            "cases": "TestClient(create_app(fake=True)).get(\"/health\") → 200, status ok, engine FakeEngine."
+          },
+          {
+            "name": "test_fake_full_reply",
+            "cases": "Collect `generate(\"r\", \"Hi\", SamplingParams())`: texts join to \"Hello from Folio!\"; only the last is finished, reason \"stop\"."
+          },
+          {
+            "name": "test_fake_respects_max_tokens",
+            "cases": "max_tokens 2 → \"Hello from\", reason \"length\"."
+          },
+          {
+            "name": "test_fake_abort",
+            "cases": "Call `abort(\"r\")` after the first piece: the next output is finished with reason \"abort\"."
+          }
+        ],
+        "hints": [
+          "To test an async generator without pytest-asyncio, wrap it: `async def collect(gen): return [x async for x in gen]`, then `asyncio.run(collect(...))`.",
+          "`uvicorn ... --factory` calls `create_app()` with no arguments. Until the real engine exists, make `fake` default to True in a small `def main_app(): return create_app(fake=True)` and point uvicorn at that."
+        ]
+      },
+      "git": {
+        "branch": "c/w2d1-fastapi-skeleton",
+        "commits": [
+          "feat(server): add FastAPI app factory and health endpoint",
+          "feat(server): add FakeEngine implementing EngineClient",
+          "test(server): cover health and FakeEngine"
+        ],
+        "pr_title": "feat(server): app factory, /health and FakeEngine (C-W2-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W2-D1 · feat(server): app factory, /health and FakeEngine",
+          "body": "Add folio/server/app.py and fake_engine.py with tests.\n\n- [ ] /health\n- [ ] FakeEngine stop/length/abort\n\nMilestone: Week 2 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does `@app.get(\"/health\")` register?",
+          "a": "A path operation: GET requests to /health call the decorated function, and its return value is sent back as JSON."
+        },
+        {
+          "kind": "why",
+          "q": "Why build the app with a factory function instead of a module-level `app`?",
+          "a": "Each test can create an isolated app with exactly the engine it needs (fake, real, or a test double), and the production server can inject the real engine. A global app would share state between tests and hard-wire one engine."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if FakeEngine used `time.sleep` instead of `await asyncio.sleep`?",
+          "a": "`time.sleep` blocks the whole event loop: while one request sleeps, no other request (not even /health) can be served. Streaming many clients concurrently would stop working."
+        },
+        {
+          "kind": "apply",
+          "q": "With delay_s = 0.02, how long does the full fake reply take?",
+          "a": "5 pieces × 20 ms = 100 ms, with the first piece after 20 ms (the fake's \"TTFT\")."
+        }
+      ],
+      "feynman": "In `notes/c/W2D1.md`, explain what happens between `curl localhost:8000/health` and the JSON appearing in your terminal.",
+      "interview": [
+        {
+          "q": "Why use an async web framework for an LLM serving API?",
+          "a": "LLM requests are long-lived and mostly waiting (on the engine to produce tokens, on clients to read streamed output). An async server multiplexes many such connections on one event loop without a thread per request, so hundreds of concurrent streams cost little. The compute-heavy model step runs separately (a background thread or process) so it never blocks the loop."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W1-D4",
+            "note": "EngineClient and RequestOutput in interfaces.py"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W2-D2",
+            "note": "request/response schemas plug into this app"
+          }
+        ]
+      }
     },
     {
       "id": "C-W2-D2",
       "track": "C",
       "week": 2,
       "day": 2,
-      "title": "OpenAI request/response schemas with pydantic",
+      "title": "OpenAI-compatible request and response schemas",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Folio's API promise is \"point your OpenAI client at Folio and it works\". That's only true if the request fields, response fields and error behaviour match OpenAI's format. Today you define them with [[pydantic|Pydantic]] models and make `/v1/completions` work without streaming.",
+      "explainer": "**Why match OpenAI exactly.** Almost every LLM tool (the official SDKs, LangChain, benchmark harnesses) speaks the OpenAI API. vLLM, TGI and Ollama all expose it for this reason. If Folio's JSON has the same shape, all of those tools work with zero changes, including Track C's own load generator later.\n\n**The request (`POST /v1/completions`):**\n\n```json\n{\"model\": \"folio\", \"prompt\": \"Once upon a time\", \"max_tokens\": 16,\n \"temperature\": 0.7, \"top_p\": 0.8, \"stop\": [\"\\n\\n\"], \"stream\": false}\n```\n\n**The response:**\n\n```json\n{\"id\": \"cmpl-3f2a…\", \"object\": \"text_completion\", \"created\": 1764460800, \"model\": \"folio\",\n \"choices\": [{\"index\": 0, \"text\": \" there was…\", \"logprobs\": null, \"finish_reason\": \"length\"}],\n \"usage\": {\"prompt_tokens\": 4, \"completion_tokens\": 16, \"total_tokens\": 20}}\n```\n\n**Pydantic does the checking.** Declare a class with typed fields and constraints (`Field(16, ge=1)`), use it as the endpoint's parameter, and FastAPI parses the JSON body into it. A request with `max_tokens: 0` or `temperature: \"hot\"` never reaches your code: FastAPI answers **422 Unprocessable Entity** with an explanation. That's exactly the input checking an API needs, for free.\n\n**Mapping onto the engine.** `CompletionRequest.to_sampling_params()` converts API fields to Folio's `SamplingParams`: `stop` may be a string, a list or null in OpenAI's API, but SamplingParams wants a tuple. This one method is the only place where API names and engine names meet, so API changes never leak into the engine.\n\n**Non-streaming = collect the stream.** The endpoint calls `engine.generate(...)`, concatenates every `delta_text`, keeps the last `finish_reason`, counts output tokens for `usage`, and returns one `CompletionResponse`. (Streaming comes tomorrow and reuses the same generator.) Prompt tokens can't be counted exactly until the real tokenizer is wired in (Week 3), so the fake counts whitespace-separated words for now; mark it with a `TODO`.",
+      "eighty_twenty": {
+        "focus": [
+          "Folio's JSON must match OpenAI's so every existing client works unchanged.",
+          "Pydantic models + constraints give 422 errors for bad input automatically.",
+          "to_sampling_params() is the single point where API fields map to engine fields."
+        ],
+        "skip": [
+          "The `logprobs`, `echo`, `best_of` and `suffix` fields (Folio doesn't support them; reject `n > 1`).",
+          "Pydantic validators beyond Field constraints.",
+          "Streaming (tomorrow)."
+        ]
+      },
+      "resource": {
+        "title": "Request Body (FastAPI tutorial)",
+        "author": "FastAPI documentation",
+        "type": "docs",
+        "url": "https://fastapi.tiangolo.com/tutorial/body/",
+        "locator": "From the start through \"Use the model\": \"Import Pydantic's BaseModel\", \"Create your data model\", \"Declare it as a parameter\", \"Results\", \"Automatic docs\", \"Editor support\", \"Use the model\".",
+        "minutes": 10,
+        "focus": [
+          "How a Pydantic class becomes the expected JSON body.",
+          "What FastAPI does with invalid data (the automatic error response).",
+          "Optional fields with defaults vs required fields."
+        ],
+        "skip": [
+          "\"Request body + path parameters\" and later sections.",
+          "\"Without Pydantic\"."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Import Pydantic's BaseModel … Use the model, then the path/query sections)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/schemas.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/app.py",
+            "action": "edit",
+            "note": "POST /v1/completions (non-streaming)"
+          },
+          {
+            "path": "tests/server/test_completions.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class CompletionRequest(BaseModel):\n    model: str; prompt: str; max_tokens: int = 16; temperature: float = 1.0; top_p: float = 1.0\n    stop: str | list[str] | None = None; stream: bool = False; seed: int | None = None; n: int = 1\n    def to_sampling_params(self) -> SamplingParams: ...\n\nclass CompletionResponse(BaseModel): id, object, created, model, choices: list[CompletionChoice], usage: Usage",
+        "tasks": [
+          {
+            "id": "schemas",
+            "text": "Write the models in `folio/server/schemas.py` (starter), including `to_sampling_params`.",
+            "minutes": 10
+          },
+          {
+            "id": "endpoint",
+            "text": "Add `POST /v1/completions`: collect the engine's outputs into a `CompletionResponse` with a `cmpl-…` id.",
+            "minutes": 12
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below.",
+            "minutes": 12
+          },
+          {
+            "id": "curl",
+            "text": "Try it: `curl localhost:8000/v1/completions -H 'content-type: application/json' -d '{\"model\":\"folio\",\"prompt\":\"Hi\"}'`.",
+            "minutes": 3
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/schemas.py",
+            "lang": "python",
+            "code": "\"\"\"OpenAI-compatible request and response models.\"\"\"\n\nfrom __future__ import annotations\n\nimport time\nfrom typing import Literal\n\nfrom pydantic import BaseModel, Field\n\nfrom folio.interfaces import SamplingParams\n\n\nclass CompletionRequest(BaseModel):\n    model: str\n    prompt: str\n    max_tokens: int = Field(16, ge=1)            # OpenAI's default for /v1/completions is 16\n    temperature: float = Field(1.0, ge=0.0, le=2.0)\n    top_p: float = Field(1.0, gt=0.0, le=1.0)\n    stop: str | list[str] | None = None\n    stream: bool = False\n    seed: int | None = None\n    n: int = Field(1, ge=1, le=1)                # Folio returns one choice per request\n\n    def to_sampling_params(self) -> SamplingParams:\n        # TODO: normalise stop (None -> (), \"x\" -> (\"x\",), list -> tuple) and build SamplingParams\n        raise NotImplementedError\n\n\nclass Usage(BaseModel):\n    prompt_tokens: int\n    completion_tokens: int\n    total_tokens: int\n\n\nclass CompletionChoice(BaseModel):\n    index: int = 0\n    text: str\n    logprobs: None = None\n    finish_reason: Literal[\"stop\", \"length\", \"abort\"] | None\n\n\nclass CompletionResponse(BaseModel):\n    id: str\n    object: Literal[\"text_completion\"] = \"text_completion\"\n    created: int = Field(default_factory=lambda: int(time.time()))\n    model: str\n    choices: list[CompletionChoice]\n    usage: Usage\n"
+          }
+        ],
+        "acceptance": [
+          "A valid request returns OpenAI-shaped JSON with text `Hello from Folio!` and reason \"stop\".",
+          "`max_tokens: 2` returns `Hello from` with reason \"length\" and `usage.completion_tokens == 2`.",
+          "Invalid bodies (max_tokens 0, n 2, missing prompt) return 422.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_completion_shape",
+            "cases": "200; object \"text_completion\"; id starts with \"cmpl-\"; one choice; usage.total_tokens = prompt + completion."
+          },
+          {
+            "name": "test_max_tokens_length",
+            "cases": "max_tokens 2 → text \"Hello from\", finish_reason \"length\"."
+          },
+          {
+            "name": "test_validation_errors",
+            "cases": "max_tokens 0, n 2, temperature 3, missing prompt → each 422."
+          },
+          {
+            "name": "test_stop_normalisation",
+            "cases": "stop \"x\" → (\"x\",); [\"a\", \"b\"] → (\"a\", \"b\"); None → ()."
+          }
+        ],
+        "hints": [
+          "`Literal[\"text_completion\"]` with a default makes the field constant in the output and documented in /docs.",
+          "Return the Pydantic model itself from the endpoint (or declare `response_model=CompletionResponse`); FastAPI serialises it."
+        ]
+      },
+      "git": {
+        "branch": "c/w2d2-openai-schemas",
+        "commits": [
+          "feat(server): add OpenAI-compatible completion schemas",
+          "feat(server): serve non-streaming /v1/completions",
+          "test(server): cover completion responses and validation"
+        ],
+        "pr_title": "feat(server): OpenAI schemas and /v1/completions (C-W2-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W2-D2 · feat(server): OpenAI schemas and /v1/completions",
+          "body": "Add folio/server/schemas.py and the non-streaming endpoint.\n\n- [ ] OpenAI-shaped response\n- [ ] 422 on invalid input\n\nMilestone: Week 2 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What HTTP status does FastAPI return when the body fails Pydantic validation?",
+          "a": "422 Unprocessable Entity, with a JSON description of which fields failed and why."
+        },
+        {
+          "kind": "why",
+          "q": "Why convert API requests to SamplingParams in one method instead of passing the request object to the engine?",
+          "a": "It keeps the engine independent of the HTTP API. OpenAI-specific details (stop as string or list, field names, defaults) are handled in one place; the engine only ever sees Folio's own types. Supporting another API format later means another converter, not engine changes."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks for OpenAI SDK users if `object` were \"completion\" instead of \"text_completion\"?",
+          "a": "Strict clients and parsers that check the object type may reject or misparse the response. Compatibility depends on matching field names and values exactly, not just the general shape."
+        },
+        {
+          "kind": "apply",
+          "q": "A request has `\"stop\": null`. What does `to_sampling_params().stop` contain?",
+          "a": "An empty tuple `()`: no stop strings."
+        }
+      ],
+      "feynman": "In `notes/c/W2D2.md`, explain why OpenAI compatibility matters for Folio's users and for Folio's own benchmarking tools.",
+      "interview": [
+        {
+          "q": "Why do self-hosted LLM servers implement the OpenAI API?",
+          "a": "It's the de facto standard interface: official SDKs, frameworks like LangChain and many evaluation and benchmark tools already speak it. Matching its request/response schema (including streaming chunks and finish reasons) lets users switch between providers or self-host by changing a base URL, with no client code changes."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W2-D1",
+            "note": "app factory and FakeEngine"
+          },
+          {
+            "id": "B-W1-D2",
+            "note": "SamplingParams"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W2-D3",
+            "note": "streaming reuses CompletionRequest"
+          }
+        ]
+      }
     },
     {
       "id": "C-W2-D3",
@@ -1398,30 +1765,513 @@
       "track": "C",
       "week": 2,
       "day": 4,
-      "title": "`/v1/chat/completions` + `apply_chat_template`",
+      "title": "/v1/chat/completions and the chat template",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "Most users talk to Qwen2.5-Instruct as a chat: a list of messages with roles. Today the server accepts OpenAI's chat format, turns it into the exact prompt text Qwen was trained on (its [[chat-template|chat template]]), and streams replies in the chat-chunk format.",
+      "explainer": "**Chat requests are lists of messages.**\n\n```json\n{\"model\": \"folio\", \"stream\": true,\n \"messages\": [{\"role\": \"system\", \"content\": \"You are concise.\"},\n              {\"role\": \"user\", \"content\": \"What is a KV cache?\"}]}\n```\n\nThe model doesn't understand JSON. It was fine-tuned on text in one exact format, and it only behaves like an assistant if the prompt follows that format. For Qwen2.5 that's:\n\n```\n<|im_start|>system\nYou are concise.<|im_end|>\n<|im_start|>user\nWhat is a KV cache?<|im_end|>\n<|im_start|>assistant\n```\n\nThe final `<|im_start|>assistant\\n` is the *generation prompt*: it tells the model it's its turn to speak. The model then writes its answer and ends with `<|im_end|>` (151645), which Folio treats as EOS.\n\n**Don't hand-write the format.** The template ships with the tokenizer as a Jinja program. `tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)` renders it exactly, including a default system prompt when none is given. That's why the one-word \"Hello!\" became 31 tokens in Week 1. Hand-written formats drift from the training format in small ways (a missing newline, a different default system prompt) that quietly hurt output quality.\n\n**Streaming chat chunks differ from completion chunks.** Each SSE event carries `\"object\": \"chat.completion.chunk\"` and a `delta` instead of `text`:\n\n```\ndata: {\"id\":\"chatcmpl-…\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\ndata: {\"id\":\"chatcmpl-…\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"},\"finish_reason\":null}]}\n…\ndata: {\"id\":\"chatcmpl-…\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n```\n\nThe first chunk announces the role, content chunks follow, and the final chunk has an empty delta plus the finish reason. Non-streaming responses use `\"object\": \"chat.completion\"` with `message: {role, content}`.\n\n**In Folio.** `folio/server/chat.py` renders messages to a prompt string (the tokenizer is loaded once, at app start-up). The endpoint then reuses the same engine `generate` call as `/v1/completions`, wrapping its outputs in chat-shaped chunks with yesterday's `sse_event`.",
+      "eighty_twenty": {
+        "focus": [
+          "Chat = list of {role, content}; Qwen expects its exact <|im_start|>…<|im_end|> format.",
+          "Always render with apply_chat_template(..., add_generation_prompt=True).",
+          "Chat chunks: role delta first, content deltas, then an empty delta with finish_reason."
+        ],
+        "skip": [
+          "Tool calling and function messages.",
+          "`continue_final_message` (prefilling the assistant turn).",
+          "Training-time template use."
+        ]
+      },
+      "resource": {
+        "title": "Chat templates",
+        "author": "Hugging Face Transformers documentation",
+        "type": "docs",
+        "url": "https://huggingface.co/docs/transformers/main/en/chat_templating",
+        "locator": "From the top through \"Using apply_chat_template\" and \"add_generation_prompt\". Skip \"continue_final_message\" and \"Model training\".",
+        "minutes": 12,
+        "focus": [
+          "What a chat template is and why each model has its own.",
+          "`apply_chat_template` with `tokenize=False` vs `tokenize=True`.",
+          "`add_generation_prompt`: what it appends and what happens without it."
+        ],
+        "skip": [
+          "\"continue_final_message\".",
+          "\"Model training\"."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; section anchors using-applychattemplate, addgenerationprompt, continuefinalmessage, model-training."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/chat.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/schemas.py",
+            "action": "edit",
+            "note": "chat request/response models"
+          },
+          {
+            "path": "folio/server/app.py",
+            "action": "edit",
+            "note": "POST /v1/chat/completions"
+          },
+          {
+            "path": "tests/server/test_chat.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class ChatMessage(BaseModel): role: Literal[\"system\", \"user\", \"assistant\"]; content: str\nclass ChatCompletionRequest(BaseModel): model, messages: list[ChatMessage], max_tokens: int | None = None, temperature, top_p, stop, stream, seed\n\nclass ChatRenderer:\n    def __init__(self, model_id: str = \"Qwen/Qwen2.5-0.5B-Instruct\") -> None: ...\n    def render(self, messages: list[ChatMessage]) -> str: ...\n\nasync def chat_stream(engine: EngineClient, request_id: str, model: str, prompt: str, params: SamplingParams) -> AsyncIterator[bytes]: ...",
+        "tasks": [
+          {
+            "id": "renderer",
+            "text": "Write `ChatRenderer` (loads the tokenizer once; `render` calls `apply_chat_template`).",
+            "minutes": 7
+          },
+          {
+            "id": "schemas",
+            "text": "Add `ChatMessage`, `ChatCompletionRequest` (with `to_sampling_params`; `max_tokens` None → 256) and the non-streaming response models.",
+            "minutes": 8
+          },
+          {
+            "id": "stream",
+            "text": "Write `chat_stream`: role chunk, content chunks, final empty-delta chunk with finish_reason, then `[DONE]`.",
+            "minutes": 10
+          },
+          {
+            "id": "endpoint",
+            "text": "Add `POST /v1/chat/completions` (streaming and non-streaming); store the renderer on `app.state`.",
+            "minutes": 7
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below.",
+            "minutes": 8
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/chat.py",
+            "lang": "python",
+            "code": "\"\"\"Render OpenAI chat messages into Qwen2.5's prompt format, and stream chat chunks.\"\"\"\n\nfrom __future__ import annotations\n\nimport time\nfrom collections.abc import AsyncIterator\n\nfrom transformers import AutoTokenizer\n\nfrom folio.interfaces import EngineClient, SamplingParams\nfrom folio.server.sse import sse_event\n\n\nclass ChatRenderer:\n    def __init__(self, model_id: str = \"Qwen/Qwen2.5-0.5B-Instruct\") -> None:\n        self.tok = AutoTokenizer.from_pretrained(model_id)\n\n    def render(self, messages) -> str:\n        # TODO: self.tok.apply_chat_template([m.model_dump() for m in messages],\n        #                                    tokenize=False, add_generation_prompt=True)\n        raise NotImplementedError\n\n\nasync def chat_stream(engine: EngineClient, request_id: str, model: str, prompt: str,\n                      params: SamplingParams) -> AsyncIterator[bytes]:\n    created = int(time.time())\n\n    def chunk(delta: dict, finish_reason=None) -> bytes:\n        return sse_event({\"id\": request_id, \"object\": \"chat.completion.chunk\", \"created\": created,\n                          \"model\": model, \"choices\": [{\"index\": 0, \"delta\": delta, \"finish_reason\": finish_reason}]})\n\n    yield chunk({\"role\": \"assistant\"})\n    reason = None\n    async for out in engine.generate(request_id, prompt, params):\n        # TODO: yield chunk({\"content\": out.delta_text}) for non-empty deltas; remember out.finish_reason\n        ...\n    # TODO: yield chunk({}, reason) and then sse_event(\"[DONE]\")\n"
+          }
+        ],
+        "acceptance": [
+          "`ChatRenderer().render([user \"Hello!\"])` ends with `<|im_start|>assistant\\n` and contains the default system prompt.",
+          "Streaming chat yields a role chunk, content chunks joining to `Hello from Folio!`, a final chunk with reason \"stop\", then `[DONE]`.",
+          "Non-streaming returns `object: \"chat.completion\"` with `message.content == \"Hello from Folio!\"`.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_render_qwen_format",
+            "cases": "One user message: rendered text starts with `<|im_start|>system`, contains `<|im_start|>user\\nHello!<|im_end|>`, ends with `<|im_start|>assistant\\n`. (Needs the tokenizer files: small; mark `model` if CI has no network.)"
+          },
+          {
+            "name": "test_chat_stream_order",
+            "cases": "First chunk delta {\"role\": \"assistant\"}; last data line `[DONE]`; the chunk before it has delta {} and finish_reason \"stop\"; contents join to \"Hello from Folio!\"."
+          },
+          {
+            "name": "test_chat_non_streaming",
+            "cases": "object \"chat.completion\"; choices[0].message.role \"assistant\"; content \"Hello from Folio!\"; finish_reason \"stop\"."
+          }
+        ],
+        "hints": [
+          "CI has no Hugging Face cache. Either mark tokenizer-dependent tests `@pytest.mark.model`, or let tests inject a tiny fake renderer (`create_app(fake=True, renderer=...)`) that joins messages simply. The second keeps streaming tests in the fast CI job.",
+          "Pydantic models have `.model_dump()` to turn a message into the plain dict the tokenizer expects."
+        ]
+      },
+      "git": {
+        "branch": "c/w2d4-chat-completions",
+        "commits": [
+          "feat(server): render chat messages with the Qwen chat template",
+          "feat(server): serve /v1/chat/completions with chat chunks",
+          "test(server): cover chat streaming and rendering"
+        ],
+        "pr_title": "feat(server): chat completions (C-W2-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W2-D4 · feat(server): chat completions",
+          "body": "Add folio/server/chat.py and /v1/chat/completions.\n\n- [ ] Qwen template rendering\n- [ ] chunk order: role, content, finish, [DONE]\n\nMilestone: Week 2 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does `add_generation_prompt=True` append for Qwen2.5?",
+          "a": "`<|im_start|>assistant\\n`: the start of the assistant's turn, so the model knows it should write the reply."
+        },
+        {
+          "kind": "why",
+          "q": "Why render with the tokenizer's template instead of building the string yourself?",
+          "a": "The model was fine-tuned on that exact format. The template encodes every detail (markers, newlines, the default system prompt), and small deviations silently degrade output quality. Using the shipped template guarantees the prompt matches training."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if the generation prompt is missing?",
+          "a": "The prompt ends after the user's `<|im_end|>`. The model may continue the user's text, start a new user turn, or emit a turn marker first, rather than answering as the assistant."
+        },
+        {
+          "kind": "apply",
+          "q": "List the chunks for a streamed reply \"Hi!\" produced in two pieces, \"Hi\" and \"!\".",
+          "a": "delta {role: assistant}; delta {content: \"Hi\"}; delta {content: \"!\"}; delta {} with finish_reason \"stop\"; then `data: [DONE]`."
+        }
+      ],
+      "feynman": "In `notes/c/W2D4.md`, explain what the chat template is and what happens to a chat request between the HTTP body and the engine.",
+      "interview": [
+        {
+          "q": "How does a chat API turn a list of messages into model input?",
+          "a": "The server applies the model's chat template: a model-specific format with special tokens marking each role's turn (for Qwen, <|im_start|>role … <|im_end|>), plus a generation prompt that opens the assistant's turn. The rendered text is tokenized and generated like any prompt; the model's end-of-turn token acts as EOS. Using the template that ships with the tokenizer keeps the prompt identical to the fine-tuning format."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W2-D3",
+            "note": "sse_event and the streaming pattern"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W2-D5",
+            "note": "the OpenAI SDK's chat client is tested against this"
+          }
+        ]
+      }
     },
     {
       "id": "C-W2-D5",
       "track": "C",
       "week": 2,
       "day": 5,
-      "title": "Test with curl, the OpenAI Python SDK and httpx",
+      "title": "Testing the API with curl, httpx and the OpenAI Python SDK",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "This week's milestone is concrete: `curl` and the official OpenAI Python SDK both stream tokens from Folio. Today you prove it with a demo script and automated tests that use the real SDK against Folio's app.",
+      "explainer": "**Three clients, three levels.**\n- **curl** shows the raw wire format: `curl -N` prints each SSE event as it arrives. It's the quickest sanity check and what you'd use when debugging.\n- **httpx** is the Python HTTP library FastAPI's `TestClient` is built on. It's what Track C's load generator will use (async, with streaming) to timestamp every chunk.\n- **The OpenAI SDK** is what real users run. If it works unchanged, Folio is compatible in practice, not just on paper.\n\n**Pointing the SDK at Folio.** The SDK takes a `base_url`. Any server that speaks the same API works:\n\n```python\nfrom openai import OpenAI\nclient = OpenAI(base_url=\"http://localhost:8000/v1\", api_key=\"not-needed\")\nstream = client.chat.completions.create(model=\"folio\", stream=True,\n            messages=[{\"role\": \"user\", \"content\": \"Hi\"}])\nfor chunk in stream:\n    print(chunk.choices[0].delta.content or \"\", end=\"\", flush=True)\n```\n\nThe SDK parses each SSE event into a typed chunk object. That parsing is the real test: if a field is missing or named differently, the SDK raises an error or returns `None` where you expected text.\n\n**Testing with the SDK without starting a server.** FastAPI's `TestClient` is a subclass of `httpx.Client` that routes requests straight into the app in-process. The OpenAI SDK accepts a custom `http_client`, so:\n\n```python\nclient = OpenAI(base_url=\"http://testserver/v1\", api_key=\"x\", http_client=TestClient(app))\n```\n\nruns the official SDK against Folio inside a normal pytest test: no ports, no threads, fast enough for CI.\n\n**What the SDK's own README shows.** Its *Usage* section has the Chat Completions call above (OpenAI's newer Responses API is also there; Folio implements Chat Completions and Completions, which the SDK supports indefinitely). Its *Streaming responses* section shows the `stream=True` iteration pattern and the async client, which the load generator will mirror.",
+      "eighty_twenty": {
+        "focus": [
+          "curl -N for raw SSE; httpx for programmatic streaming; the OpenAI SDK for real-world compatibility.",
+          "base_url points the SDK at Folio; any api_key string works.",
+          "TestClient is an httpx.Client, so the SDK can run against the app inside pytest."
+        ],
+        "skip": [
+          "The Responses API, Realtime API and workload-identity sections of the README.",
+          "Retries and timeouts configuration.",
+          "The async SDK (used in Week 4)."
+        ]
+      },
+      "resource": {
+        "title": "OpenAI Python API library: README",
+        "author": "OpenAI (GitHub)",
+        "type": "docs",
+        "url": "https://github.com/openai/openai-python#usage",
+        "locator": "Sections \"Usage\" (the Chat Completions example) and \"Streaming responses\". Skip \"Workload Identity Authentication\", \"Vision\" and \"Realtime API\".",
+        "minutes": 8,
+        "focus": [
+          "The Chat Completions example in \"Usage\": the call Folio must answer.",
+          "\"Streaming responses\": iterating over events with `stream=True`.",
+          "The async client in the same section, for the Week 4 load generator."
+        ],
+        "skip": [
+          "The Responses API examples beyond noticing they exist.",
+          "Authentication options."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched README.md from GitHub and listed its headings (Usage at line 23, Streaming responses at line 345)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/demo_client.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/server/test_openai_sdk.py",
+            "action": "create"
+          },
+          {
+            "path": "pyproject.toml",
+            "action": "edit",
+            "note": "add openai to dev extras"
+          }
+        ],
+        "signatures": "def main(base_url: str = \"http://localhost:8000/v1\", stream: bool = True) -> None:\n    \"\"\"Send one chat request to Folio with the OpenAI SDK and print the reply as it streams.\"\"\"",
+        "tasks": [
+          {
+            "id": "curl",
+            "text": "Start the server and stream with curl: `curl -N localhost:8000/v1/chat/completions -H 'content-type: application/json' -d '{\"model\":\"folio\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}'`. Paste the output into your notes.",
+            "minutes": 5
+          },
+          {
+            "id": "demo",
+            "text": "Write `scripts/demo_client.py` using the OpenAI SDK (streaming and non-streaming).",
+            "minutes": 8
+          },
+          {
+            "id": "sdk-tests",
+            "text": "Write SDK tests with `OpenAI(..., http_client=TestClient(app))` for chat and completions, streaming and not.",
+            "minutes": 15
+          },
+          {
+            "id": "httpx",
+            "text": "Add one raw httpx streaming test that asserts each chunk arrives separately (count the data lines).",
+            "minutes": 7
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/server/test_openai_sdk.py",
+            "lang": "python",
+            "code": "import pytest\nfrom fastapi.testclient import TestClient\n\nopenai = pytest.importorskip(\"openai\")\n\nfrom folio.server.app import create_app\n\n\n@pytest.fixture\ndef client():\n    app = create_app(fake=True)\n    with TestClient(app) as http:\n        yield openai.OpenAI(base_url=\"http://testserver/v1\", api_key=\"test\", http_client=http)\n\n\ndef test_chat_streaming(client):\n    stream = client.chat.completions.create(model=\"folio\", stream=True,\n                                            messages=[{\"role\": \"user\", \"content\": \"Hi\"}])\n    # TODO: join chunk.choices[0].delta.content (skip None) == \"Hello from Folio!\"\n    # TODO: the last chunk's finish_reason == \"stop\"\n\n\ndef test_chat_non_streaming(client):\n    ...  # TODO: completion.choices[0].message.content == \"Hello from Folio!\"\n\n\ndef test_completions_streaming(client):\n    ...  # TODO: client.completions.create(model=\"folio\", prompt=\"Hi\", stream=True); join choice.text\n"
+          }
+        ],
+        "acceptance": [
+          "`python scripts/demo_client.py` streams `Hello from Folio!` from a running server.",
+          "The OpenAI SDK tests pass for chat and completions, streaming and non-streaming, in CI.",
+          "curl output is recorded in `notes/c/W2D5.md`.",
+          "Week 2 milestone met: curl and the OpenAI SDK stream tokens from FakeEngine."
+        ],
+        "tests": [
+          {
+            "name": "test_chat_streaming",
+            "cases": "SDK stream: contents join to \"Hello from Folio!\"; final finish_reason \"stop\"."
+          },
+          {
+            "name": "test_chat_non_streaming",
+            "cases": "message.content \"Hello from Folio!\", usage present."
+          },
+          {
+            "name": "test_completions_streaming",
+            "cases": "Texts join to \"Hello from Folio!\"."
+          },
+          {
+            "name": "test_raw_stream_has_separate_events",
+            "cases": "httpx stream: ≥ 7 data lines for chat (role + 5 content + final), last `data: [DONE]`."
+          }
+        ],
+        "hints": [
+          "If the SDK test hangs, check that the stream ends with `data: [DONE]`: the SDK waits for it.",
+          "If `http_client=TestClient(app)` errors on your SDK version, fall back to starting uvicorn in a background thread in a session fixture, on a free port."
+        ]
+      },
+      "git": {
+        "branch": "c/w2d5-sdk-tests",
+        "commits": [
+          "test(server): run the OpenAI SDK against Folio in-process",
+          "chore(scripts): add OpenAI SDK demo client"
+        ],
+        "pr_title": "test(server): OpenAI SDK compatibility tests and demo client (C-W2-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W2-D5 · test(server): OpenAI SDK compatibility tests and demo client",
+          "body": "Add tests/server/test_openai_sdk.py and scripts/demo_client.py.\n\n- [ ] SDK chat + completions, stream + non-stream\n- [ ] curl output in notes\n\nMilestone: Week 2 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which two arguments point the OpenAI SDK at Folio?",
+          "a": "`base_url=\"http://localhost:8000/v1\"` and any `api_key` string (Folio doesn't check it)."
+        },
+        {
+          "kind": "why",
+          "q": "Why test with the official SDK rather than only with your own httpx tests?",
+          "a": "Your own tests check what you think the format is. The SDK checks what clients actually expect: it parses every field into typed objects, so naming or structure mismatches you didn't think of show up as failures."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the final `data: [DONE]` line is missing?",
+          "a": "The SDK's stream iterator keeps waiting for more events (or errors when the connection closes), so the client hangs or raises even though all the text arrived."
+        },
+        {
+          "kind": "apply",
+          "q": "How many SSE data lines does a streamed chat reply of 5 pieces produce?",
+          "a": "8: one role chunk, 5 content chunks, one final chunk with finish_reason, and `[DONE]`."
+        }
+      ],
+      "feynman": "In `notes/c/W2D5.md`, explain how an unmodified OpenAI client ends up talking to Folio, and what each of the three test clients proves.",
+      "interview": [
+        {
+          "q": "How did you verify API compatibility?",
+          "a": "By running the official OpenAI Python SDK against our server in automated tests, using FastAPI's TestClient as the SDK's HTTP client so tests run in-process. We covered chat and completions, streaming and non-streaming, asserting the parsed text, finish reasons and usage, plus raw httpx tests that check the SSE framing itself."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W2-D4",
+            "note": "chat completions"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W4-D2",
+            "note": "the load generator follows the same streaming client pattern"
+          }
+        ]
+      }
     },
     {
       "id": "C-W2-D6",
       "track": "C",
       "week": 2,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: modules match HF, fake engine serves many, SDK streams, tag v0.2",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 2 built three independent foundations on fakes: model modules matching Hugging Face, an engine serving many requests against FakeModelRunner, and an OpenAI-compatible API streaming from FakeEngine. Today you merge them, see each other's work run, and tag v0.2.",
+      "resource": {
+        "title": "Conventional Commits 1.0.0",
+        "author": "conventionalcommits.org",
+        "type": "docs",
+        "url": "https://www.conventionalcommits.org/en/v1.0.0/",
+        "locator": "Sections \"Summary\" and \"Examples\" (stop at \"Specification\").",
+        "minutes": 8,
+        "focus": [
+          "The `type(scope): description` structure.",
+          "How breaking changes are marked (`!` or a `BREAKING CHANGE:` footer).",
+          "The examples: compare them with your own commit messages from this week."
+        ],
+        "skip": [
+          "The formal \"Specification\" list and the FAQ."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Summary, Examples with 7 example commits, Specification, Why Use Conventional Commits, FAQ)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge your approved Week 2 PRs (squash, delete branches).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "`git checkout main && git pull && uv pip install -e \".[dev]\" && pytest -q && ruff check .`: all green.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the server, stream once with curl and once with the demo client; then tag `v0.2` on main after the integration run.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call: each person explains their week in ~6 minutes (agenda below); ask each teammate one question.",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review A's attention core (A-W2-D5): check the repeat_kv order test by hand.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the Qwen2 module tree; RMSNorm and the float32 detail; RoPE's rotate_half and the relative-position test; GQA's repeat_kv order.",
+          "**B (6 min):** the engine loop (schedule → execute → append → stop); FakeModelRunner; the stop-string hold-back rule; the lifecycle scenario table.",
+          "**C (6 min):** a live demo: curl and the OpenAI SDK streaming from FakeEngine; the SSE wire format; chat templates; how the API maps onto SamplingParams."
+        ],
+        "cross_review": "A reviews B's lifecycle tests, B reviews C's SDK tests, C reviews A's attention core. Check each other's commit messages against today's Conventional Commits examples.",
+        "milestone": "**Week 2 milestone:** A's embedding, RMSNorm and RoPE match HF and the attention core matches the reference; B's fake engine serves 20 requests correctly; curl and the OpenAI SDK stream tokens from FakeEngine. C tags **v0.2** with a release note listing what each track can now do."
+      },
+      "git": {
+        "branch": "c/w2d6-week2-wrap",
+        "commits": [
+          "docs(notes): add C-W2-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 2 summary (C-W2-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W2-D6 · docs(notes): Week 2 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 2 · Labels: integration"
+        },
+        "tag": "v0.2"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why can all three tracks finish Week 2 without depending on each other?",
+          "a": "Each builds against a fake that implements the shared protocol: B against FakeModelRunner (ModelRunner), C against FakeEngine (EngineClient), and A against HF's reference modules."
+        },
+        {
+          "kind": "why",
+          "q": "Why is a `feat(engine): …` commit message more useful than \"update stuff\"?",
+          "a": "The type and scope say what changed and where at a glance, make the history searchable, and let release notes be generated per type. With squash-merges, the PR title becomes that message, so it matters even more."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks at integration if C's FakeEngine yields a different RequestOutput shape than B's engine will?",
+          "a": "The server code works against the fake but fails with the real engine (missing fields, different finish_reason values). Both must follow `interfaces.py` exactly; reviewing each other's fakes against it today prevents that."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Week 3 day first connects two tracks for real?",
+          "a": "C-W3-D3: the server is wired to A's real (no-cache) model through the async bridge."
+        }
+      ],
+      "feynman": "In `notes/c/W2D6.md`, summarize Week 2 in half a page: what you built, how it's tested, and what you learned from the other two tracks' demos.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W2-D5",
+            "note": "attention core"
+          },
+          {
+            "id": "B-W2-D5",
+            "note": "lifecycle tests"
+          },
+          {
+            "id": "C-W2-D5",
+            "note": "SDK tests"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W3-D1",
+            "note": "Week 3 starts from v0.2"
+          }
+        ]
+      }
     },
     {
       "id": "C-W3-D1",

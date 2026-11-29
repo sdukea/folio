@@ -1323,50 +1323,910 @@
       "track": "B",
       "week": 2,
       "day": 2,
-      "title": "Fakes vs mocks; deterministic `FakeModelRunner` with configurable latency",
+      "title": "Fakes vs mocks: a deterministic FakeModelRunner",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "Track A's real model won't be ready for the engine until Week 5. To build the scheduler now, you need a stand-in that behaves like a model: returns tokens, takes time, finishes sequences. Today you build `FakeModelRunner`, and learn why a *fake* (a working simplified implementation) beats a mock here.",
+      "explainer": "**The problem.** The engine's job is to decide which sequences run each step and to update them with new tokens. Testing that against the real model would be slow (seconds per step on CPU), non-deterministic across hardware, and blocked until Week 5. You need a [[test-double|test double]].\n\n**Kinds of test doubles** (Martin Fowler's terms):\n- a **stub** returns canned answers;\n- a **mock** is pre-programmed with expectations (\"`execute` must be called exactly twice with these arguments\") and fails the test if they're not met;\n- a **fake** is a working implementation that takes a shortcut, like an in-memory database.\n\nMocks test *interactions*; fakes let you test *outcomes*. For an engine, outcomes are what matter: every request gets the right number of tokens, in order, and finishes with the right reason. Pinning exact call sequences with mocks would break every time the scheduler's internals change, even when behaviour stays correct. So Folio uses a fake.\n\n**What FakeModelRunner does.** It implements the `ModelRunner` protocol from `interfaces.py`: `execute(sched) -> list[int]`, one new token per sequence. Its rules are simple and predictable:\n- the next token is `(last token + 1) % vocab_size`, so a test can predict every output;\n- a request can be scripted to emit EOS (151645) after *n* tokens;\n- an optional delay per step models time: prefill costs `prefill_s_per_token × tokens`, decode a fixed `decode_s` per step;\n- it records every `SchedulerOutput` it receives, so tests can also check *what was batched*.\n\n**Why the delay matters.** Track C's load generator and metrics (Week 4) measure time to first token and per-token latency. With a fake that takes realistic time (e.g. 2 ms per prefill token, 25 ms per decode step, close to your Week 1 baseline), the whole serving stack can be exercised end to end long before the real model is plugged in.",
+      "eighty_twenty": {
+        "focus": [
+          "Fake = simplified working implementation; mock = expectations about calls.",
+          "Deterministic tokens make outputs predictable in tests.",
+          "Configurable delays let the whole stack be timed before the real model exists."
+        ],
+        "skip": [
+          "EasyMock/jMock specifics in the article (Java).",
+          "The TDD-style debate in the second half (classical vs mockist): read it later if curious.",
+          "Python's unittest.mock API."
+        ]
+      },
+      "resource": {
+        "title": "Mocks Aren't Stubs",
+        "author": "Martin Fowler",
+        "type": "article",
+        "url": "https://martinfowler.com/articles/mocksArentStubs.html",
+        "locator": "Sections \"Regular Tests\", \"Tests with Mock Objects\" and \"The Difference Between Mocks and Stubs\". Stop at \"Classical and Mockist Testing\".",
+        "minutes": 13,
+        "focus": [
+          "The order-and-warehouse example: what the regular test checks vs what the mock test checks.",
+          "The definitions of dummy, fake, stub, spy and mock.",
+          "State verification vs behaviour verification. Folio's engine tests use state verification."
+        ],
+        "skip": [
+          "The Java mocking-library code details.",
+          "Everything from \"Classical and Mockist Testing\" on."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the article and listed its table of contents (~6,200 words in total; the three sections are roughly the first quarter)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/fake_runner.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_fake_runner.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class FakeModelRunner:\n    def __init__(self, vocab_size: int = 151_936, eos_token_id: int = 151_645,\n                 eos_after: dict[str, int] | None = None,\n                 prefill_s_per_token: float = 0.0, decode_s: float = 0.0) -> None: ...\n    def execute(self, sched: SchedulerOutput) -> list[int]: ...\n    history: list[SchedulerOutput]",
+        "tasks": [
+          {
+            "id": "tokens",
+            "text": "Implement `execute`: one token per sequence, `(last + 1) % vocab`, where *last* is the last prompt or output token.",
+            "minutes": 10
+          },
+          {
+            "id": "eos",
+            "text": "Add `eos_after`: once a request has produced *n* outputs, emit EOS instead.",
+            "minutes": 7
+          },
+          {
+            "id": "delay",
+            "text": "Add the optional delays with `time.sleep` and record every call in `history`.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below.",
+            "minutes": 11
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/fake_runner.py",
+            "lang": "python",
+            "code": "\"\"\"A deterministic stand-in for Track A's model, used until the real model lands (Week 5).\"\"\"\n\nfrom __future__ import annotations\n\nimport time\n\nfrom folio.interfaces import SchedulerOutput\n\n\nclass FakeModelRunner:\n    def __init__(self, vocab_size: int = 151_936, eos_token_id: int = 151_645,\n                 eos_after: dict[str, int] | None = None,\n                 prefill_s_per_token: float = 0.0, decode_s: float = 0.0) -> None:\n        self.vocab_size, self.eos = vocab_size, eos_token_id\n        self.eos_after = eos_after or {}\n        self.prefill_s_per_token, self.decode_s = prefill_s_per_token, decode_s\n        self.history: list[SchedulerOutput] = []\n\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        self.history.append(sched)\n        # TODO: sleep prefill_s_per_token * sched.num_batched_tokens if prefill, else decode_s\n        out = []\n        for seq in sched.seqs:\n            # TODO: if seq.request_id in eos_after and seq.num_output_tokens + 1 >= eos_after[...]: emit self.eos\n            # TODO: else emit (seq.all_token_ids[-1] + 1) % self.vocab_size\n            ...\n        return out\n"
+          }
+        ],
+        "acceptance": [
+          "Outputs are fully predictable: prompt `[10, 11]` yields 12, 13, 14, …",
+          "`eos_after={\"r\": 3}` makes the third output token EOS.",
+          "`isinstance(FakeModelRunner(), ModelRunner)` holds. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_tokens_are_last_plus_one",
+            "cases": "A RUNNING sequence with prompt [10, 11]: three calls (appending each token) give 12, 13, 14."
+          },
+          {
+            "name": "test_eos_after",
+            "cases": "`eos_after={\"r\": 3}` → outputs 12, 13, 151645."
+          },
+          {
+            "name": "test_wraps_at_vocab",
+            "cases": "vocab_size 100, last token 99 → next is 0."
+          },
+          {
+            "name": "test_history_records_calls",
+            "cases": "Two calls → `len(history) == 2`, and history[0] is the first SchedulerOutput."
+          },
+          {
+            "name": "test_prefill_delay",
+            "cases": "prefill_s_per_token 0.001 with 50 batched tokens takes ≥ 0.05 s (`time.perf_counter`)."
+          }
+        ],
+        "hints": [
+          "The fake doesn't append tokens itself: the engine does that with `seq.append_token`. In tests, append the returned token yourself between calls.",
+          "Keep `num_output_tokens + 1 >= n` in mind: the check runs *before* the token is appended."
+        ]
+      },
+      "git": {
+        "branch": "b/w2d2-fake-runner",
+        "commits": [
+          "feat(engine): add deterministic FakeModelRunner",
+          "test(engine): cover FakeModelRunner tokens, EOS and delays"
+        ],
+        "pr_title": "feat(engine): FakeModelRunner (B-W2-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W2-D2 · feat(engine): FakeModelRunner",
+          "body": "Add folio/engine/fake_runner.py with tests.\n\n- [ ] deterministic tokens\n- [ ] eos_after\n- [ ] optional delays\n\nMilestone: Week 2 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What's the difference between a fake and a mock?",
+          "a": "A fake is a working, simplified implementation (it really computes outputs). A mock is pre-programmed with expectations about how it will be called and fails the test if they aren't met."
+        },
+        {
+          "kind": "why",
+          "q": "Why are engine tests better written with a fake than with mocks?",
+          "a": "What matters is the outcome (correct tokens, order, finish reasons), not the exact sequence of internal calls. Mock-based tests break whenever the scheduler's internals change even if behaviour is still correct; fake-based tests only break when behaviour does."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would break in Track C's Week 4 metrics if the fake returned tokens instantly?",
+          "a": "Every TTFT and per-token latency would be near zero, so the load generator, percentile code and charts couldn't be checked for realistic behaviour, and queueing effects would never appear."
+        },
+        {
+          "kind": "apply",
+          "q": "With prefill_s_per_token = 0.002 and decode_s = 0.025, how long until a 100-token prompt's 10th output token?",
+          "a": "Prefill 100 × 2 ms = 0.2 s produces the first token; 9 more decode steps × 25 ms = 0.225 s. About 0.425 s in total."
+        }
+      ],
+      "feynman": "In `notes/b/W2D2.md`, explain the difference between a fake and a mock with an example from outside software, then say why Folio's engine uses a fake.",
+      "interview": [
+        {
+          "q": "How did you test your scheduler without the real model?",
+          "a": "With a deterministic fake model runner that implements the same interface: next token = previous + 1, scripted EOS after n tokens, and configurable prefill/decode latency. Tests assert outcomes (tokens, finish reasons, order, what got batched) rather than call sequences, so they survive refactoring, and the fake's timing let us run the full HTTP stack and latency metrics before the model existed."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W2-D1",
+            "note": "Sequence methods"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W2-D3",
+            "note": "the engine loop runs against this fake"
+          },
+          {
+            "id": "B-W5-D3",
+            "note": "swapped for A's real runner"
+          }
+        ]
+      }
     },
     {
       "id": "B-W2-D3",
       "track": "B",
       "week": 2,
       "day": 3,
-      "title": "`Engine.add_request / step / abort` with a FIFO scheduler",
+      "title": "Engine loop: add_request, step, abort with a FIFO scheduler",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "This is the heart of Folio: a loop that, on every `step()`, decides what to run, calls the model once and turns the result into per-request outputs. Today's version serves one sequence at a time, first come first served. Batching (Week 3) and continuous batching (Week 4) change only the scheduler; the engine around it stays the same.",
+      "explainer": "**Three methods, one loop.**\n- `add_request(request_id, prompt_token_ids, params)` creates a [[sequence|Sequence]] in WAITING and appends it to the waiting queue. Nothing runs yet.\n- `step()` does exactly one forward pass: ask the [[scheduler]] what to run → call `runner.execute(...)` → append each new token → check whether anything finished → return a `RequestOutput` per sequence that ran.\n- `abort(request_id)` marks a request FINISHED_ABORTED wherever it is. Its final output (with `finish_reason=\"abort\"`) is emitted on the next `step()`, so callers only ever get outputs from `step()`.\n\n**The FIFO scheduler, today.** At most one sequence runs at a time:\n\n```\nif nothing is running and the waiting queue isn't empty:\n    seq = waiting.popleft(); seq.set_status(RUNNING)\n    return SchedulerOutput([seq], is_prefill=True, num_batched_tokens=len(prompt))\nif something is running:\n    return SchedulerOutput([running], is_prefill=False, num_batched_tokens=1)\nreturn None   # idle\n```\n\nThe first step for a request is its [[prefill]] (all prompt tokens); after that every step is a [[decode]] of one token. That's the prefill/decode split from Week 1, made explicit in `SchedulerOutput.is_prefill`.\n\n**Separation of concerns.** The scheduler decides; the engine executes and does the bookkeeping; the runner computes. Keeping them apart is what lets you replace the scheduler later (static → continuous → memory-aware → SLO-aware) without touching the rest. nano-vllm, today's reading, is organized the same way: `LLMEngine.step` calls `scheduler.schedule()`, runs the model, then `scheduler.postprocess()`.\n\n**Timing stamps.** Record `first_token_time` when a sequence gets its first token and `finish_time` when it finishes (`time.monotonic()`). Track C computes TTFT and TPOT from these and from client-side times.\n\n**Detokenization for now.** `RequestOutput.delta_text` needs text. Until real incremental detokenization (B-W3-D4), the engine takes a `detokenize: Callable[[list[int]], str]` and defaults to a stand-in like `lambda ids: \"\".join(f\"<{i}>\" for i in ids)`.",
+      "eighty_twenty": {
+        "focus": [
+          "step() = schedule → execute → append → check finish → outputs.",
+          "First step of a request is prefill; later steps are single-token decodes.",
+          "The scheduler decides, the engine does bookkeeping, the runner computes."
+        ],
+        "skip": [
+          "Batching more than one sequence (Week 3).",
+          "Block allocation (nano-vllm's block_manager calls; Week 6).",
+          "Stop strings and EOS (tomorrow)."
+        ]
+      },
+      "resource": {
+        "title": "nano-vllm: llm_engine.py and scheduler.py",
+        "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
+        "type": "code",
+        "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/llm_engine.py#L43-L58",
+        "locator": "At commit bb823b3: `llm_engine.py` lines 43–58 (`add_request`, `step`, `is_finished`), then `scheduler.py` lines 8–31 (`Scheduler.__init__`, `is_finished`, `add`, the start of `schedule`) and 81–92 (`postprocess`).",
+        "minutes": 10,
+        "focus": [
+          "How `step` is just three calls: schedule, run, postprocess.",
+          "The two queues (`waiting`, `running`) as `deque`s.",
+          "In `postprocess`: where the token is appended and when a sequence is finished and removed from `running`."
+        ],
+        "skip": [
+          "Block-manager calls (`allocate`, `hash_blocks`, `deallocate`): Week 6.",
+          "The `generate` helper and multi-process setup in `llm_engine.py`."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched both files at commit bb823b3 and located each method with grep (llm_engine.py: add_request L43, step L49; scheduler.py: schedule L25, postprocess L81)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/engine/engine.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_engine.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class FIFOScheduler:\n    waiting: deque[Sequence]; running: list[Sequence]\n    def add(self, seq: Sequence) -> None: ...\n    def schedule(self) -> SchedulerOutput | None: ...\n    def finish(self, seq: Sequence) -> None: ...\n\nclass LLMEngine:\n    def __init__(self, runner: ModelRunner, detokenize: Callable[[list[int]], str] | None = None) -> None: ...\n    def add_request(self, request_id: str, prompt_token_ids: list[int], params: SamplingParams, arrival_time: float | None = None) -> None: ...\n    def step(self) -> list[RequestOutput]: ...\n    def abort(self, request_id: str) -> None: ...\n    def has_unfinished(self) -> bool: ...",
+        "tasks": [
+          {
+            "id": "scheduler",
+            "text": "Implement `FIFOScheduler` (one running sequence at a time) as in the explainer.",
+            "minutes": 9
+          },
+          {
+            "id": "engine",
+            "text": "Implement `LLMEngine.add_request` and `step` (only `max_tokens` ends a request today → FINISHED_LENGTH).",
+            "minutes": 13
+          },
+          {
+            "id": "abort",
+            "text": "Implement `abort`: remove the sequence from its queue, set FINISHED_ABORTED, emit its final output on the next step.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below with `FakeModelRunner`.",
+            "minutes": 9
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/engine.py",
+            "lang": "python",
+            "code": "\"\"\"Folio's engine: one step() is one forward pass.\"\"\"\n\nfrom __future__ import annotations\n\nimport time\nfrom collections.abc import Callable\n\nfrom folio.engine.scheduler import FIFOScheduler\nfrom folio.interfaces import ModelRunner, RequestOutput, SamplingParams, Sequence, SequenceStatus\n\n\ndef _placeholder_detok(ids: list[int]) -> str:\n    return \"\".join(f\"<{i}>\" for i in ids)\n\n\nclass LLMEngine:\n    def __init__(self, runner: ModelRunner, detokenize: Callable[[list[int]], str] | None = None) -> None:\n        self.runner = runner\n        self.detok = detokenize or _placeholder_detok\n        self.scheduler = FIFOScheduler()\n        self.seqs: dict[str, Sequence] = {}\n        self._aborted: list[Sequence] = []\n\n    def add_request(self, request_id, prompt_token_ids, params, arrival_time=None) -> None:\n        seq = Sequence(request_id=request_id, prompt_token_ids=list(prompt_token_ids), sampling_params=params)\n        if arrival_time is not None:\n            seq.arrival_time = arrival_time\n        # TODO: register in self.seqs and self.scheduler.add(seq)\n\n    def step(self) -> list[RequestOutput]:\n        outputs = [self._final(s, \"abort\") for s in self._aborted]\n        self._aborted.clear()\n        sched = self.scheduler.schedule()\n        if sched is None:\n            return outputs\n        tokens = self.runner.execute(sched)\n        now = time.monotonic()\n        for seq, tok in zip(sched.seqs, tokens):\n            seq.append_token(tok)\n            # TODO: stamp first_token_time if this was the first output token\n            # TODO: if num_output_tokens >= max_tokens: set FINISHED_LENGTH, finish_time, scheduler.finish(seq)\n            # TODO: outputs.append(RequestOutput(request_id, [tok], self.detok([tok]), finished, reason))\n        return outputs\n\n    def abort(self, request_id: str) -> None:\n        ...  # TODO\n\n    def has_unfinished(self) -> bool:\n        ...  # TODO: anything waiting, running, or an abort not yet reported\n\n    def _final(self, seq: Sequence, reason: str) -> RequestOutput:\n        return RequestOutput(seq.request_id, [], \"\", True, reason)\n"
+          }
+        ],
+        "acceptance": [
+          "Three requests added together are served one after another, in arrival order.",
+          "Each gets exactly `max_tokens` outputs, the last with `finish_reason=\"length\"`.",
+          "Aborting a waiting or running request yields one final `abort` output and it never runs again.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_single_request",
+            "cases": "Prompt [10, 11], max_tokens 3: first step is a prefill; outputs tokens 12, 13, 14; last output finished with reason \"length\"; `has_unfinished()` is then False."
+          },
+          {
+            "name": "test_fifo_order",
+            "cases": "Requests r1, r2, r3 (max_tokens 2 each): the sequence of request ids across steps is r1, r1, r2, r2, r3, r3."
+          },
+          {
+            "name": "test_abort_waiting",
+            "cases": "Abort r2 while r1 runs: next step emits r2's abort output; r2 never appears in `runner.history`."
+          },
+          {
+            "name": "test_abort_running",
+            "cases": "Abort r1 mid-generation: one final abort output, status FINISHED_ABORTED, r2 starts next."
+          }
+        ],
+        "hints": [
+          "Build a helper `drain(engine)` that calls `step()` until `has_unfinished()` is False and returns all outputs. Most tests become two lines.",
+          "On abort, a RUNNING sequence must leave `scheduler.running` immediately. Otherwise the next `schedule()` would decode it again."
+        ]
+      },
+      "git": {
+        "branch": "b/w2d3-engine-loop",
+        "commits": [
+          "feat(engine): add FIFO scheduler and engine step loop",
+          "test(engine): cover FIFO order, max_tokens and aborts"
+        ],
+        "pr_title": "feat(engine): engine loop with FIFO scheduler (B-W2-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W2-D3 · feat(engine): engine loop with FIFO scheduler",
+          "body": "Add folio/engine/scheduler.py and engine.py with tests.\n\n- [ ] FIFO order\n- [ ] max_tokens\n- [ ] abort while waiting/running\n\nMilestone: Week 2 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does one call to `step()` do?",
+          "a": "Asks the scheduler what to run, calls the model once, appends each new token, checks for finished sequences, and returns one RequestOutput per sequence that ran (plus any pending abort outputs)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is the scheduler a separate class from the engine?",
+          "a": "Folio swaps scheduling policies several times (FIFO → static → continuous → memory-aware → SLO-aware). With the decision logic isolated, each new policy is a new scheduler class; the engine's bookkeeping, the runner and the server stay untouched."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if abort sets the status but leaves the sequence in the running list?",
+          "a": "The next step decodes it again: `append_token` raises (not RUNNING), or tokens keep being generated and streamed after the client left, wasting compute and later its KV blocks."
+        },
+        {
+          "kind": "apply",
+          "q": "With FIFO one-at-a-time, three requests each wanting 100 tokens and a 25 ms decode step: when does the third request get its first token?",
+          "a": "After the first two finish: about 2 × 100 steps × 25 ms = 5 s of waiting (plus prefills). Its TTFT is dominated by queueing, which is the problem batching fixes."
+        }
+      ],
+      "feynman": "In `notes/b/W2D3.md`, explain what happens inside `step()` for a request's first call vs its later calls.",
+      "interview": [
+        {
+          "q": "Describe the core loop of an LLM serving engine.",
+          "a": "Requests are queued as sequences. Each engine step asks the scheduler which sequences to run (and whether it's a prefill or decode step), runs one forward pass for them, appends the sampled tokens, checks stop conditions (EOS, max tokens, stop strings), frees finished sequences' resources and emits incremental outputs. The scheduler policy is the part that changes between systems; the loop shape is the same."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W2-D2",
+            "note": "FakeModelRunner"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W2-D4",
+            "note": "stop conditions plug into step()"
+          },
+          {
+            "id": "C-W3-D2",
+            "note": "the async bridge drives this engine"
+          }
+        ]
+      }
     },
     {
       "id": "B-W2-D4",
       "track": "B",
       "week": 2,
       "day": 4,
-      "title": "Stop conditions (max_tokens, EOS ids, stop strings); `RequestOutput` deltas",
+      "title": "Stop conditions: EOS, max_tokens and stop strings",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "A request must end at the right moment, for the right reason, without leaking text it shouldn't. Today the engine learns all three ways a generation stops, and how to stream text safely when a stop string can arrive split across several tokens.",
+      "explainer": "**Three ways to stop**, checked after every appended token, in this order:\n\n1. **[[eos|EOS]]:** the new token is 151645 (`<|im_end|>`) or 151643 (`<|endoftext|>`) → FINISHED_STOPPED, `finish_reason=\"stop\"`. The EOS token itself is never shown to the user.\n2. **max_tokens:** the request has produced `max_tokens` outputs → FINISHED_LENGTH, `\"length\"`.\n3. **Stop strings:** the generated *text* contains one of `params.stop` (e.g. `\"\\nUser:\"`) → FINISHED_STOPPED, `\"stop\"`. As in OpenAI's API, the stop string and anything after it are **not** returned.\n\n**Why stop strings are tricky.** They're checked on text, but text arrives token by token. Suppose `stop = [\"END\"]` and the model emits tokens `\" E\"`, `\"ND\"`. After the first token you can't know yet whether `\" E\"` is the start of `\"END\"`. If you stream it immediately, the user sees text that should have been cut.\n\n**The hold-back rule.** Keep the full generated text. After each token:\n- if any stop string occurs in it, cut at the earliest occurrence, emit whatever before the cut hasn't been emitted yet, and finish;\n- otherwise emit everything except the last `max(len(s) for s in stop) − 1` characters, which might be the start of a stop string. They're emitted later, or for good when the request finishes another way.\n\nWorked example, stop = `[\"END\"]` (hold back 2 characters):\n\n| token | full text | emitted this step |\n|---|---|---|\n| `Hi` | `Hi` | (nothing yet: both characters are inside the 2-character hold-back) |\n| ` there` | `Hi there` | `Hi the` |\n| ` E` | `Hi there E` | `re` |\n| `ND` | `Hi there END` | (stop found at index 9 → emit `\" \"` and finish) |\n\nThe user receives `Hi there ` and never sees `END`.\n\n**Where it lives.** `folio/engine/stop.py` holds a small `StopChecker` per sequence that tracks the text and how much has been emitted. The engine calls it after `append_token` and uses its result for `delta_text`, the status and `finish_reason`.",
+      "eighty_twenty": {
+        "focus": [
+          "Check order: EOS → max_tokens → stop strings.",
+          "EOS and stop strings are never shown to the user.",
+          "Hold back the last (longest stop − 1) characters until you know they aren't a stop string."
+        ],
+        "skip": [
+          "Stop *token ids* other than EOS.",
+          "Unicode subtleties of incremental detokenization (B-W3-D4).",
+          "`ignore_eos` and min-length options."
+        ]
+      },
+      "resource": {
+        "title": "nano-vllm: Scheduler.postprocess and LLMEngine.generate",
+        "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
+        "type": "code",
+        "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/scheduler.py#L81-L92",
+        "locator": "At commit bb823b3: `scheduler.py` lines 81–92 (`postprocess`: the EOS / max_tokens check) and `llm_engine.py` lines 60–90 (`generate`: how finished outputs are collected and decoded).",
+        "minutes": 8,
+        "focus": [
+          "The single `if` that ends a sequence: EOS (unless `ignore_eos`) or `num_completion_tokens == max_tokens`.",
+          "That nano-vllm has no stop strings at all. Note what Folio adds and why (OpenAI API compatibility).",
+          "In `generate`: text is decoded once at the end, not streamed. Folio must stream, hence the hold-back rule."
+        ],
+        "skip": [
+          "Prefix-cache bookkeeping in `postprocess` (`hash_blocks`, `num_cached_tokens`).",
+          "The tqdm progress-bar code."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched both files at commit bb823b3; postprocess is lines 81–92 and generate lines 60–90."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/stop.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "use StopChecker in step()"
+          },
+          {
+            "path": "tests/engine/test_stop.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "EOS_IDS: frozenset[int] = frozenset({151645, 151643})\n\nclass StopChecker:\n    def __init__(self, params: SamplingParams, eos_ids: frozenset[int] = EOS_IDS) -> None: ...\n    def update(self, token_id: int, token_text: str, num_output_tokens: int) -> tuple[str, SequenceStatus | None]:\n        \"\"\"Feed one new token. Returns (text to emit now, finish status or None).\"\"\"",
+        "tasks": [
+          {
+            "id": "eos-len",
+            "text": "Implement the EOS and max_tokens checks in `StopChecker.update`.",
+            "minutes": 7
+          },
+          {
+            "id": "strings",
+            "text": "Implement stop strings with the hold-back rule (starter).",
+            "minutes": 13
+          },
+          {
+            "id": "wire",
+            "text": "Use it in `LLMEngine.step` (one StopChecker per sequence, created in `add_request`).",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below, including the table's worked example.",
+            "minutes": 11
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/stop.py",
+            "lang": "python",
+            "code": "\"\"\"When does a sequence stop, and what text may be streamed so far?\"\"\"\n\nfrom __future__ import annotations\n\nfrom folio.interfaces import SamplingParams, SequenceStatus\n\nEOS_IDS = frozenset({151645, 151643})\n\n\nclass StopChecker:\n    def __init__(self, params: SamplingParams, eos_ids: frozenset[int] = EOS_IDS) -> None:\n        self.params, self.eos_ids = params, eos_ids\n        self.text = \"\"          # all generated text so far (EOS excluded)\n        self.emitted = 0        # how many characters of self.text were already returned\n        self.hold = max((len(s) for s in params.stop), default=1) - 1\n\n    def update(self, token_id: int, token_text: str, num_output_tokens: int) -> tuple[str, SequenceStatus | None]:\n        if token_id in self.eos_ids:\n            return self._flush(len(self.text)), SequenceStatus.FINISHED_STOPPED\n        self.text += token_text\n        # TODO: find the earliest occurrence of any stop string in self.text\n        #       if found at idx: return self._flush(idx), FINISHED_STOPPED\n        # TODO: if num_output_tokens >= self.params.max_tokens: return self._flush(len(self.text)), FINISHED_LENGTH\n        # TODO: otherwise return self._flush(max(self.emitted, len(self.text) - self.hold)), None\n        raise NotImplementedError\n\n    def _flush(self, upto: int) -> str:\n        out = self.text[self.emitted:upto]\n        self.emitted = max(self.emitted, upto)\n        return out\n"
+          }
+        ],
+        "acceptance": [
+          "The table's example streams `Hi the`, `re`, ` ` and finishes with \"stop\"; `END` is never emitted.",
+          "EOS ends with \"stop\" and contributes no text; max_tokens ends with \"length\" and flushes held-back text.",
+          "The engine's outputs carry these deltas and reasons. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_worked_example",
+            "cases": "stop [\"END\"], tokens \"Hi\", \" there\", \" E\", \"ND\": emitted \"\", \"Hi the\", \"re\", \" \"; final status FINISHED_STOPPED."
+          },
+          {
+            "name": "test_eos_flushes_held_text",
+            "cases": "stop [\"END\"], tokens \"Hi\" then EOS: second update returns \"Hi\" and FINISHED_STOPPED."
+          },
+          {
+            "name": "test_length_flushes_held_text",
+            "cases": "max_tokens 2, stop [\"END\"], tokens \"a\", \"bc\": the second update returns \"abc\" minus what was already emitted, status FINISHED_LENGTH."
+          },
+          {
+            "name": "test_no_stop_strings_streams_immediately",
+            "cases": "stop (), tokens \"x\", \"y\": each update returns its token's text right away."
+          },
+          {
+            "name": "test_engine_reports_reasons",
+            "cases": "FakeModelRunner with eos_after 2 → last output reason \"stop\"; max_tokens 3 → \"length\"."
+          }
+        ],
+        "hints": [
+          "`min((self.text.find(s) for s in stop if s in self.text), default=-1)` finds the earliest stop occurrence.",
+          "Search the whole text each time, not just the new token: a stop string can straddle two tokens."
+        ]
+      },
+      "hard_part": [
+        {
+          "step": "EOS and max_tokens only, with no stop strings (hold = 0): every token's text is emitted immediately.",
+          "minutes": 6
+        },
+        {
+          "step": "Add stop detection without hold-back: find the stop string, cut, finish. Test the case where the stop string arrives in one token.",
+          "minutes": 8
+        },
+        {
+          "step": "Add hold-back and run the worked example step by step, printing `text` and `emitted`.",
+          "minutes": 10
+        },
+        {
+          "step": "Wire into the engine; check the reasons end to end.",
+          "minutes": 6
+        }
+      ],
+      "git": {
+        "branch": "b/w2d4-stop-conditions",
+        "commits": [
+          "feat(engine): add EOS, max_tokens and stop-string handling",
+          "test(engine): cover stop strings split across tokens"
+        ],
+        "pr_title": "feat(engine): stop conditions with safe streaming (B-W2-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W2-D4 · feat(engine): stop conditions with safe streaming",
+          "body": "Add folio/engine/stop.py and use it in the engine.\n\n- [ ] worked example passes\n- [ ] stop text never emitted\n- [ ] finish reasons end to end\n\nMilestone: Week 2 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which finish_reason does each stop condition produce?",
+          "a": "EOS → \"stop\"; a stop string → \"stop\"; max_tokens → \"length\". An abort → \"abort\"."
+        },
+        {
+          "kind": "why",
+          "q": "Why hold back the last (longest stop − 1) characters instead of streaming every token immediately?",
+          "a": "A stop string can arrive split across tokens. If the start of it has already been streamed, it can't be taken back, and the user would see text that should have been cut. Holding back just enough characters guarantees the stop string never leaks."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if stop strings are searched for only in the newest token's text?",
+          "a": "Any stop string spanning two tokens (\" E\" + \"ND\") is never detected, so generation continues past it and the stop text is streamed to the user."
+        },
+        {
+          "kind": "apply",
+          "q": "stop = [\"\\n\\nUser:\"] (7 characters). How many characters are held back while generating?",
+          "a": "6 (7 − 1)."
+        }
+      ],
+      "feynman": "In `notes/b/W2D4.md`, explain the hold-back rule with your own example where a stop string arrives in three pieces.",
+      "interview": [
+        {
+          "q": "How would you implement stop sequences in a streaming LLM server?",
+          "a": "Track the full generated text per request. After each token, search the whole text for the earliest occurrence of any stop string. If found, truncate there, send the remaining unsent prefix and finish with reason \"stop\". Otherwise send everything except a tail of (longest stop length − 1) characters, which might be the beginning of a stop string; release it later or when the request ends another way. EOS tokens are excluded from the text and max-token limits end with reason \"length\"."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W2-D3",
+            "note": "engine step loop"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W2-D3",
+            "note": "finish_reason values streamed by the server"
+          },
+          {
+            "id": "B-W2-D5",
+            "note": "tested as part of the state-transition table"
+          }
+        ]
+      }
     },
     {
       "id": "B-W2-D5",
       "track": "B",
       "week": 2,
       "day": 5,
-      "title": "State-transition tests (pytest parametrize)",
+      "title": "Engine state-transition tests with pytest parametrize",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "This week's milestone is \"the fake engine serves many requests correctly\". Today you prove it with a table of scenarios (every way a request can live and die), each a single parametrized test case, plus a 20-request run. These tests protect the engine through every scheduler rewrite to come.",
+      "explainer": "**Tables beat copy-paste.** Engine behaviour is a [[state-machine|state machine]]: a request moves WAITING → RUNNING → FINISHED_* (or gets aborted, later preempted). The natural way to test it is a table: *given this request and this event, expect these outputs and this final state*. `@pytest.mark.parametrize` turns each row into its own test case with its own name in the report, so a failure says exactly which scenario broke.\n\n```python\n@pytest.mark.parametrize(\"scenario\", SCENARIOS, ids=lambda s: s.name)\ndef test_lifecycle(scenario): ...\n```\n\n**What a scenario holds:** the prompt and `SamplingParams`, the fake's script (e.g. EOS after 2 tokens), optional events (abort request *r* after step *k*), and the expected result: number of output tokens, final status, `finish_reason`, and the order in which requests were served.\n\n**The scenarios that matter:**\n\n| name | setup | expected |\n|---|---|---|\n| length | max_tokens 3 | 3 tokens, FINISHED_LENGTH, \"length\" |\n| eos | EOS after 2 | 1 visible token + EOS, FINISHED_STOPPED |\n| stop-string | stop at a scripted string | text cut before it, \"stop\" |\n| max-tokens-1 | max_tokens 1 | finishes on its prefill step |\n| abort-waiting | abort before it starts | 0 tokens, never in runner history |\n| abort-running | abort after 1 token | 1 token, FINISHED_ABORTED |\n| fifo-3 | three requests | served in arrival order |\n\n**Invariants: true at every step**, checked by a helper after each `step()`:\n- at most one sequence is RUNNING (today's FIFO rule; this changes in Week 3);\n- a finished sequence never appears in a later `SchedulerOutput`;\n- every request produces exactly one output with `finished=True`.\n\nInvariant checks catch bugs that scenario tests miss, because they run on every step of every scenario. In Week 7, the most important invariant becomes \"memory never exceeds the cap\".\n\n**The milestone test.** Twenty requests with random prompt lengths and max_tokens (fixed seed) all finish, each with the right number of tokens, in FIFO order.",
+      "eighty_twenty": {
+        "focus": [
+          "One parametrized test, many named scenarios.",
+          "Scenario = setup + events + expected outcome.",
+          "Invariant helpers checked after every step."
+        ],
+        "skip": [
+          "pytest_generate_tests and indirect parametrization.",
+          "Property-based testing with Hypothesis (Week 9).",
+          "Fixtures beyond a simple helper function."
+        ]
+      },
+      "resource": {
+        "title": "How to parametrize fixtures and test functions",
+        "author": "pytest documentation",
+        "type": "docs",
+        "url": "https://docs.pytest.org/en/stable/how-to/parametrize.html",
+        "locator": "Section \"@pytest.mark.parametrize: parametrizing test functions\" (to the start of \"Basic pytest_generate_tests example\").",
+        "minutes": 8,
+        "focus": [
+          "The basic decorator form and how each tuple becomes a test case.",
+          "`ids=` for readable test names.",
+          "Marking individual cases with `pytest.param(..., marks=...)`.",
+          "Stacking decorators to get all combinations."
+        ],
+        "skip": [
+          "\"Basic pytest_generate_tests example\" and \"More examples\"."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (~1,600 words; the first section is about half)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "tests/engine/test_lifecycle.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/helpers.py",
+            "action": "create",
+            "note": "drain() and invariant checks"
+          }
+        ],
+        "signatures": "@dataclass\nclass Scenario:\n    name: str\n    prompt: list[int]\n    params: SamplingParams\n    eos_after: int | None = None\n    abort_at_step: int | None = None\n    expect_tokens: int = 0\n    expect_status: SequenceStatus = SequenceStatus.FINISHED_LENGTH\n    expect_reason: str = \"length\"\n\ndef drain(engine: LLMEngine, max_steps: int = 10_000, on_step=None) -> list[RequestOutput]: ...\ndef check_invariants(engine: LLMEngine, seen_finished: set[str]) -> None: ...",
+        "tasks": [
+          {
+            "id": "helpers",
+            "text": "Write `drain()` and `check_invariants()` in `tests/engine/helpers.py`.",
+            "minutes": 10
+          },
+          {
+            "id": "table",
+            "text": "Write the `Scenario` dataclass and the seven scenarios from the explainer.",
+            "minutes": 12
+          },
+          {
+            "id": "test",
+            "text": "Write the parametrized `test_lifecycle`, calling `check_invariants` after every step.",
+            "minutes": 8
+          },
+          {
+            "id": "many",
+            "text": "Write `test_twenty_requests` (seed 0, prompts of 1–50 tokens, max_tokens 1–20).",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/engine/test_lifecycle.py",
+            "lang": "python",
+            "code": "from dataclasses import dataclass\n\nimport pytest\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.interfaces import SamplingParams, SequenceStatus as S\nfrom tests.engine.helpers import check_invariants, drain\n\n\n@dataclass\nclass Scenario:\n    name: str\n    prompt: list[int]\n    params: SamplingParams\n    eos_after: int | None = None\n    abort_at_step: int | None = None\n    expect_tokens: int = 0\n    expect_status: S = S.FINISHED_LENGTH\n    expect_reason: str = \"length\"\n\n\nSCENARIOS = [\n    Scenario(\"length\", [10, 11], SamplingParams(max_tokens=3), expect_tokens=3),\n    Scenario(\"max-tokens-1\", [10], SamplingParams(max_tokens=1), expect_tokens=1),\n    Scenario(\"eos\", [10], SamplingParams(max_tokens=10), eos_after=2,\n             expect_tokens=2, expect_status=S.FINISHED_STOPPED, expect_reason=\"stop\"),\n    # TODO: abort-waiting, abort-running, stop-string (script the fake so a known string appears)\n]\n\n\n@pytest.mark.parametrize(\"sc\", SCENARIOS, ids=lambda s: s.name)\ndef test_lifecycle(sc: Scenario):\n    runner = FakeModelRunner(eos_after={\"r\": sc.eos_after} if sc.eos_after else None)\n    engine = LLMEngine(runner)\n    engine.add_request(\"r\", sc.prompt, sc.params)\n    # TODO: drain with an on_step callback that aborts at sc.abort_at_step and calls check_invariants\n    # TODO: assert engine.seqs[\"r\"].num_output_tokens, status and the last output's finish_reason\n"
+          }
+        ],
+        "acceptance": [
+          "All seven scenarios pass and show up by name in `pytest -v`.",
+          "Invariants are checked after every step of every scenario.",
+          "`test_twenty_requests` passes: each request has the expected token count and requests finish in arrival order.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_lifecycle[...]",
+            "cases": "The seven scenarios in the explainer's table."
+          },
+          {
+            "name": "test_twenty_requests",
+            "cases": "Seed 0; 20 requests; every one finishes with `num_output_tokens == max_tokens` (no EOS scripted); finish order equals arrival order."
+          },
+          {
+            "name": "check_invariants",
+            "cases": "≤ 1 RUNNING; no finished request in a later SchedulerOutput; exactly one finished output per request."
+          }
+        ],
+        "hints": [
+          "`tests/engine/helpers.py` needs a `tests/__init__.py` and `tests/engine/__init__.py` (empty) so the import works, or put the helpers in `conftest.py`.",
+          "For the stop-string scenario, use the placeholder detokenizer: token 12 renders as `<12>`, so `stop=[\"<13>\"]` stops right after token 12."
+        ]
+      },
+      "git": {
+        "branch": "b/w2d5-lifecycle-tests",
+        "commits": [
+          "test(engine): add parametrized lifecycle scenarios and invariants",
+          "test(engine): serve twenty requests through the fake engine"
+        ],
+        "pr_title": "test(engine): lifecycle scenarios and invariants (B-W2-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W2-D5 · test(engine): lifecycle scenarios and invariants",
+          "body": "Add tests/engine/test_lifecycle.py and helpers.\n\n- [ ] 7 named scenarios\n- [ ] invariants every step\n- [ ] 20-request run\n\nMilestone: Week 2 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does `ids=lambda s: s.name` change?",
+          "a": "Each parametrized case is reported with the scenario's name (e.g. `test_lifecycle[abort-running]`) instead of an index, so failures are self-explanatory."
+        },
+        {
+          "kind": "why",
+          "q": "Why check invariants after every step rather than only asserting the final result?",
+          "a": "Many bugs are transient: two sequences running at once for a single step, or a finished sequence scheduled once more, can still end in the right final state. Checking at every step catches them where they happen."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Which invariant would catch the abort bug where a sequence stays in the running list?",
+          "a": "\"A finished sequence never appears in a later SchedulerOutput\": the aborted (FINISHED_ABORTED) sequence would be scheduled again on the next step."
+        },
+        {
+          "kind": "apply",
+          "q": "Add a scenario for \"EOS on the very first token\". What do you expect?",
+          "a": "eos_after = 1: zero visible text, one output token (the EOS) counted, FINISHED_STOPPED, finish_reason \"stop\"."
+        }
+      ],
+      "feynman": "In `notes/b/W2D5.md`, list the engine's invariants in plain English and explain why each one matters for a real server.",
+      "interview": [
+        {
+          "q": "How do you test a stateful system like a request scheduler?",
+          "a": "Model it as a state machine and test it with a table of named scenarios (setup, events, expected final state and outputs) using parametrized tests, plus invariants checked after every step (e.g. finished requests are never rescheduled, resource accounting never goes negative). Later, property-based tests generate random request mixes and check the same invariants."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W2-D4",
+            "note": "stop conditions"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W2-D6",
+            "note": "Week 2 milestone: the fake engine serves many requests correctly"
+          }
+        ]
+      }
     },
     {
       "id": "B-W2-D6",
       "track": "B",
       "week": 2,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: modules match HF, fake engine serves many, SDK streams, tag v0.2",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 2 built three independent foundations on fakes: model modules matching Hugging Face, an engine serving many requests against FakeModelRunner, and an OpenAI-compatible API streaming from FakeEngine. Today you merge them, see each other's work run, and tag v0.2.",
+      "resource": {
+        "title": "Conventional Commits 1.0.0",
+        "author": "conventionalcommits.org",
+        "type": "docs",
+        "url": "https://www.conventionalcommits.org/en/v1.0.0/",
+        "locator": "Sections \"Summary\" and \"Examples\" (stop at \"Specification\").",
+        "minutes": 8,
+        "focus": [
+          "The `type(scope): description` structure.",
+          "How breaking changes are marked (`!` or a `BREAKING CHANGE:` footer).",
+          "The examples: compare them with your own commit messages from this week."
+        ],
+        "skip": [
+          "The formal \"Specification\" list and the FAQ."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Summary, Examples with 7 example commits, Specification, Why Use Conventional Commits, FAQ)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge your approved Week 2 PRs (squash, delete branches).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "`git checkout main && git pull && uv pip install -e \".[dev]\" && pytest -q && ruff check .`: all green.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the 20-request test and the full engine suite; paste the timing of `pytest tests/engine -q`.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call: each person explains their week in ~6 minutes (agenda below); ask each teammate one question.",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review C's SDK tests (C-W2-D5): run `scripts/demo_client.py` against a local server.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the Qwen2 module tree; RMSNorm and the float32 detail; RoPE's rotate_half and the relative-position test; GQA's repeat_kv order.",
+          "**B (6 min):** the engine loop (schedule → execute → append → stop); FakeModelRunner; the stop-string hold-back rule; the lifecycle scenario table.",
+          "**C (6 min):** a live demo: curl and the OpenAI SDK streaming from FakeEngine; the SSE wire format; chat templates; how the API maps onto SamplingParams."
+        ],
+        "cross_review": "A reviews B's lifecycle tests, B reviews C's SDK tests, C reviews A's attention core. Check each other's commit messages against today's Conventional Commits examples.",
+        "milestone": "**Week 2 milestone:** A's embedding, RMSNorm and RoPE match HF and the attention core matches the reference; B's fake engine serves 20 requests correctly; curl and the OpenAI SDK stream tokens from FakeEngine. C tags **v0.2** with a release note listing what each track can now do."
+      },
+      "git": {
+        "branch": "b/w2d6-week2-wrap",
+        "commits": [
+          "docs(notes): add B-W2-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 2 summary (B-W2-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W2-D6 · docs(notes): Week 2 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 2 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why can all three tracks finish Week 2 without depending on each other?",
+          "a": "Each builds against a fake that implements the shared protocol: B against FakeModelRunner (ModelRunner), C against FakeEngine (EngineClient), and A against HF's reference modules."
+        },
+        {
+          "kind": "why",
+          "q": "Why is a `feat(engine): …` commit message more useful than \"update stuff\"?",
+          "a": "The type and scope say what changed and where at a glance, make the history searchable, and let release notes be generated per type. With squash-merges, the PR title becomes that message, so it matters even more."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks at integration if C's FakeEngine yields a different RequestOutput shape than B's engine will?",
+          "a": "The server code works against the fake but fails with the real engine (missing fields, different finish_reason values). Both must follow `interfaces.py` exactly; reviewing each other's fakes against it today prevents that."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Week 3 day first connects two tracks for real?",
+          "a": "C-W3-D3: the server is wired to A's real (no-cache) model through the async bridge."
+        }
+      ],
+      "feynman": "In `notes/b/W2D6.md`, summarize Week 2 in half a page: what you built, how it's tested, and what you learned from the other two tracks' demos.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W2-D5",
+            "note": "attention core"
+          },
+          {
+            "id": "B-W2-D5",
+            "note": "lifecycle tests"
+          },
+          {
+            "id": "C-W2-D5",
+            "note": "SDK tests"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W3-D1",
+            "note": "Week 3 starts from v0.2"
+          }
+        ]
+      }
     },
     {
       "id": "B-W3-D1",

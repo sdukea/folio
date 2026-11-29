@@ -1129,20 +1129,382 @@
       "track": "A",
       "week": 2,
       "day": 1,
-      "title": "Reading `modeling_qwen2.py` + safetensors weight loader (`folio/model/loader.py`), tiny random config for CI",
+      "title": "Reading modeling_qwen2.py; config and weight loader",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "Before writing a single layer, you need two things: an exact picture of what Hugging Face's Qwen2 does (your reference for the next three weeks), and a way to get the real weights into tensors. Today you read the reference, write the config and loader, and make a tiny random model so CI can test your layers without downloading 988 MB.",
+      "explainer": "**Why read the reference first.** For the next three weeks, \"correct\" means \"produces the same numbers as Hugging Face's `modeling_qwen2.py`\". Reading it now tells you the exact order of operations you must reproduce, including details that are easy to get wrong: biases on q/k/v but not o_proj, RMSNorm computed in float32, the residual adds, and the final norm before the tied output.\n\n**The structure you'll find:**\n\n```\nQwen2ForCausalLM\n└── model: Qwen2Model\n    ├── embed_tokens        [151,936, 896]\n    ├── layers × 24: Qwen2DecoderLayer\n    │   ├── input_layernorm            RMSNorm(896)\n    │   ├── self_attn: Qwen2Attention  q/k/v (with bias), o_proj\n    │   ├── post_attention_layernorm   RMSNorm(896)\n    │   └── mlp: Qwen2MLP              gate, up, down\n    ├── norm                RMSNorm(896)\n    └── rotary_emb          (computes cos/sin; no weights)\nlm_head → tied to embed_tokens\n```\n\n**Config.** `config.json` lists what we need, but not `head_dim`: it's derived as hidden_size ÷ num_attention_heads = 64. Your `ModelConfig` dataclass holds the fields and computes `head_dim` and `num_kv_groups` (14 ÷ 2 = 7).\n\n**Weights.** The checkpoint is one [[safetensors]] file: a small JSON header (names, shapes, dtypes, byte offsets) followed by raw tensor bytes. `safetensors.torch.load_file` reads it into a `dict[str, Tensor]` without running any code from the file, unlike Python pickles. The 290 names are exactly the module paths above (`model.layers.0.self_attn.q_proj.weight`, …). If Folio names its modules the same way, loading is a single `load_state_dict` call.\n\n**A tiny model for CI.** CI can't download the real checkpoint on every PR. So you also write `tiny_config()` (2 layers, hidden 64, 4 query heads, 2 KV heads, vocab 256) and `random_weights(cfg)` producing the same *names* with smaller shapes. Every layer test runs on the tiny model in milliseconds; only tests marked `model` use the real weights.\n\n**Dtypes.** The checkpoint is BF16. Equivalence tests convert to float32 on CPU, so differences come from your code, not from rounding.",
+      "eighty_twenty": {
+        "focus": [
+          "The module tree and the exact names of the 12 tensors per layer.",
+          "head_dim is derived (896 / 14 = 64); num_kv_groups = 7.",
+          "Matching HF's names makes loading a one-liner; a tiny config keeps CI fast."
+        ],
+        "skip": [
+          "Gradient checkpointing, attention-implementation dispatch, sliding windows (Qwen2.5-0.5B doesn't use them).",
+          "The HF Cache classes (you'll write your own KV cache in Week 4).",
+          "Qwen2ForSequenceClassification and the other heads."
+        ]
+      },
+      "resource": {
+        "title": "transformers: models/qwen2/modeling_qwen2.py",
+        "author": "Hugging Face (GitHub)",
+        "type": "code",
+        "url": "https://github.com/huggingface/transformers/blob/518453161921c2e908a64913949dbaaafba64e3e/src/transformers/models/qwen2/modeling_qwen2.py#L251-L473",
+        "locator": "At commit 5184531: `Qwen2DecoderLayer` (lines 251–294), `Qwen2Model` (lines 314–398) and `Qwen2ForCausalLM` (lines 400–473). Skim `Qwen2MLP` (35–49) and `Qwen2RMSNorm` (231–249).",
+        "minutes": 15,
+        "focus": [
+          "`Qwen2DecoderLayer.forward`: residual → norm → attention → add; residual → norm → MLP → add.",
+          "`Qwen2Model.forward`: embedding lookup, rotary cos/sin computed once and passed to every layer, final norm.",
+          "`Qwen2ForCausalLM`: where `lm_head` is applied and how only the last positions' logits can be kept.",
+          "Which arguments exist only for training or caching, and can be ignored."
+        ],
+        "skip": [
+          "Mask creation helpers and `cache` plumbing.",
+          "`Qwen2PreTrainedModel` initialisation details.",
+          "Lines 474 onward (other task heads)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the file at commit 5184531 (494 lines) and located each class with grep. Your pinned transformers version may shift line numbers; the class names don't change."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/config.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/model/loader.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_loader.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "@dataclass(frozen=True)\nclass ModelConfig:\n    vocab_size: int; hidden_size: int; intermediate_size: int; num_hidden_layers: int\n    num_attention_heads: int; num_key_value_heads: int; rope_theta: float; rms_norm_eps: float\n    tie_word_embeddings: bool\n    @property\n    def head_dim(self) -> int: ...\n    @property\n    def num_kv_groups(self) -> int: ...\n    @classmethod\n    def from_json(cls, path: str | Path) -> \"ModelConfig\": ...\n\ndef tiny_config() -> ModelConfig: ...\ndef expected_shapes(cfg: ModelConfig) -> dict[str, tuple[int, ...]]: ...\ndef random_weights(cfg: ModelConfig, seed: int = 0) -> dict[str, torch.Tensor]: ...\ndef load_weights(model_dir: str | Path, dtype: torch.dtype = torch.float32) -> dict[str, torch.Tensor]: ...",
+        "tasks": [
+          {
+            "id": "config",
+            "text": "Write `ModelConfig` with `from_json`, `head_dim` and `num_kv_groups`, plus `tiny_config()`.",
+            "minutes": 8
+          },
+          {
+            "id": "shapes",
+            "text": "Write `expected_shapes(cfg)`: the 12 per-layer names and shapes, plus `model.embed_tokens.weight` and `model.norm.weight`.",
+            "minutes": 10
+          },
+          {
+            "id": "random",
+            "text": "Write `random_weights(cfg)` (small normal values; norm weights = 1) and `load_weights` (safetensors → float32).",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below. Download the real weights once with `bash scripts/download_data.sh --model` for the `model` test.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/loader.py",
+            "lang": "python",
+            "code": "\"\"\"Load Qwen2 weights, or make small random ones for tests.\"\"\"\n\nfrom __future__ import annotations\n\nfrom pathlib import Path\n\nimport torch\nfrom safetensors.torch import load_file\n\nfrom folio.model.config import ModelConfig\n\n\ndef expected_shapes(cfg: ModelConfig) -> dict[str, tuple[int, ...]]:\n    h, i, d = cfg.hidden_size, cfg.intermediate_size, cfg.head_dim\n    q, kv = cfg.num_attention_heads * d, cfg.num_key_value_heads * d\n    shapes = {\"model.embed_tokens.weight\": (cfg.vocab_size, h), \"model.norm.weight\": (h,)}\n    for n in range(cfg.num_hidden_layers):\n        p = f\"model.layers.{n}.\"\n        shapes[p + \"input_layernorm.weight\"] = (h,)\n        shapes[p + \"self_attn.q_proj.weight\"] = (q, h)\n        shapes[p + \"self_attn.q_proj.bias\"] = (q,)\n        # TODO: k_proj / v_proj weight and bias, o_proj weight (no bias),\n        #       post_attention_layernorm, mlp.gate_proj / up_proj / down_proj\n    return shapes\n\n\ndef random_weights(cfg: ModelConfig, seed: int = 0) -> dict[str, torch.Tensor]:\n    g = torch.Generator().manual_seed(seed)\n    # TODO: norm weights -> ones; everything else -> torch.randn(shape, generator=g) * 0.02\n    raise NotImplementedError\n\n\ndef load_weights(model_dir: str | Path, dtype: torch.dtype = torch.float32) -> dict[str, torch.Tensor]:\n    # TODO: load_file(Path(model_dir) / \"model.safetensors\"), convert every tensor to `dtype`\n    raise NotImplementedError\n"
+          },
+          {
+            "path": "tests/model/test_loader.py",
+            "lang": "python",
+            "code": "from pathlib import Path\n\nimport pytest\n\nfrom folio.model.config import ModelConfig, tiny_config\nfrom folio.model.loader import expected_shapes, load_weights, random_weights\n\nMODEL_DIR = Path(\"models/Qwen2.5-0.5B-Instruct\")\n\n\ndef test_qwen_config_derived_fields():\n    cfg = ModelConfig.from_json(MODEL_DIR / \"config.json\")   # config.json is small; fetched by download_data.sh\n    assert cfg.head_dim == 64 and cfg.num_kv_groups == 7\n\n\ndef test_random_weights_match_expected_shapes():\n    cfg = tiny_config()\n    w = random_weights(cfg)\n    # TODO: same key set as expected_shapes(cfg); every tensor has its expected shape\n\n\n@pytest.mark.model\ndef test_real_checkpoint_matches_expected_shapes():\n    cfg = ModelConfig.from_json(MODEL_DIR / \"config.json\")\n    w = load_weights(MODEL_DIR)\n    # TODO: 290 tensors; keys and shapes equal expected_shapes(cfg); total numel == 494_032_768\n"
+          }
+        ],
+        "acceptance": [
+          "`expected_shapes(qwen_cfg)` has exactly the 290 names in the real checkpoint.",
+          "`random_weights(tiny_config())` matches `expected_shapes(tiny_config())`.",
+          "The `model` test passes locally after downloading the weights; CI skips it and stays green."
+        ],
+        "tests": [
+          {
+            "name": "test_qwen_config_derived_fields",
+            "cases": "head_dim 64, num_kv_groups 7 from the real config.json."
+          },
+          {
+            "name": "test_random_weights_match_expected_shapes",
+            "cases": "Tiny config (2 layers): 2 × 12 + 2 = 26 tensors, all shapes as expected."
+          },
+          {
+            "name": "test_real_checkpoint_matches_expected_shapes (model)",
+            "cases": "290 tensors, identical keys and shapes, 494,032,768 parameters."
+          }
+        ],
+        "hints": [
+          "`config.json` has extra fields (`architectures`, `torch_dtype`, …). In `from_json`, keep only the fields your dataclass declares: `{k: raw[k] for k in fields}`.",
+          "Pick tiny dims that keep the real ratios: hidden 64 with 4 heads gives head_dim 16; 2 KV heads gives groups of 2. Then every reshape in your code is exercised."
+        ]
+      },
+      "git": {
+        "branch": "a/w2d1-config-loader",
+        "commits": [
+          "feat(model): add ModelConfig and weight loader",
+          "test(model): check expected shapes for tiny and real configs"
+        ],
+        "pr_title": "feat(model): config, weight loader and tiny test model (A-W2-D1)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W2-D1 · feat(model): config, weight loader and tiny test model",
+          "body": "Add folio/model/config.py and loader.py with tests.\n\n- [ ] 290 expected names\n- [ ] tiny random weights for CI\n\nMilestone: Week 2 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which projections in a Qwen2 layer have a bias?",
+          "a": "q_proj, k_proj and v_proj. o_proj and the three MLP projections don't."
+        },
+        {
+          "kind": "why",
+          "q": "Why build a tiny random-weight model instead of testing every layer with the real checkpoint?",
+          "a": "CI runs on every PR without the 988 MB download, and tests finish in milliseconds. The tiny model has the same names and the same ratios (several query heads per KV head), so it exercises the same code paths. Correctness against real numbers is checked separately by the nightly `model` tests."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if your module names differ from HF's (e.g. `attn.q` instead of `self_attn.q_proj`)?",
+          "a": "`load_state_dict` fails with missing and unexpected keys, or you'd need a hand-written name mapping that can silently pair the wrong tensors (e.g. swap k and v of the same shape)."
+        },
+        {
+          "kind": "apply",
+          "q": "How many tensors does the tiny 2-layer config produce?",
+          "a": "12 per layer × 2 + embedding + final norm = 26."
+        }
+      ],
+      "feynman": "In `notes/a/W2D1.md`, draw the Qwen2 module tree from memory and say in one line what each part does.",
+      "interview": [
+        {
+          "q": "Why is safetensors preferred over pickle-based PyTorch checkpoints?",
+          "a": "A pickle can execute arbitrary code when loaded, so a malicious checkpoint is a security risk. Safetensors is a plain header plus raw tensor bytes: loading can't run code, it's fast (memory-mappable), and the header lets tools read names and shapes without loading the data."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W1-D2",
+            "note": "checkpoint inspection"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W2-D2",
+            "note": "layers load their weights through this"
+          },
+          {
+            "id": "A-W2-D3",
+            "note": "RoPE reads rope_theta and head_dim from ModelConfig"
+          }
+        ]
+      }
     },
     {
       "id": "A-W2-D2",
       "track": "A",
       "week": 2,
       "day": 2,
-      "title": "Token embedding + RMSNorm, equivalence tests vs `Qwen2RMSNorm`",
+      "title": "Token embedding and RMSNorm",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "Your first two real layers. The embedding turns ids into vectors; [[rmsnorm|RMSNorm]] appears 49 times in the model (twice per layer plus the final norm). Getting RMSNorm bit-for-bit right, including where it switches to float32, is the first equivalence test against Hugging Face.",
+      "explainer": "**Embedding.** The simplest layer: `x = W_embed[input_ids]`. With input ids of shape `[T]` and a table of shape `[151,936, 896]`, the result is `[T, 896]`. There's no arithmetic, just row selection, which is why Folio can pack many sequences' tokens into one long `[T]` vector later.\n\n**Why normalize at all.** Each layer adds its output onto the residual stream. Over 24 layers the vectors' sizes drift, and large or tiny values make the next layer's matrix multiplications badly scaled. A normalization layer rescales each token's vector before it enters attention or the MLP.\n\n**RMSNorm, precisely.** For one token's vector *x* with 896 entries:\n\n```\nrms(x) = sqrt( mean(x²) + eps )          eps = 1e-6 (rms_norm_eps)\ny      = weight * ( x / rms(x) )          weight: 896 learned numbers\n```\n\nUnlike LayerNorm, RMSNorm doesn't subtract the mean and has no bias: one fewer reduction, nearly the same benefit. Worked example with 4 numbers, x = [1, 2, 3, 4]: mean(x²) = 30 / 4 = 7.5, rms ≈ 2.7386, x / rms ≈ [0.365, 0.730, 1.095, 1.461].\n\n**The detail that breaks equivalence.** Hugging Face's `Qwen2RMSNorm` converts the input to **float32**, normalizes, converts back to the input dtype, *then* multiplies by the weight. In BF16, squaring and averaging 896 values loses precision; doing it in float32 avoids that. Your implementation must follow the same order, or BF16/FP16 runs will drift from the reference.\n\n**Where it is in Folio.** `folio/model/layers.py` holds `RMSNorm(hidden_size, eps)` as an `nn.Module` with a `weight` parameter, named so that `model.layers.N.input_layernorm.weight` loads directly. The same class is used for `post_attention_layernorm` and the final `model.norm`.",
+      "eighty_twenty": {
+        "focus": [
+          "Embedding = row lookup: [T] ids → [T, 896].",
+          "RMSNorm: divide by the root-mean-square, multiply by a learned weight; no mean subtraction, no bias.",
+          "Compute the normalization in float32, cast back, then apply the weight (HF's exact order)."
+        ],
+        "skip": [
+          "LayerNorm vs BatchNorm history.",
+          "Pre-norm vs post-norm debates (Qwen2 is pre-norm; just follow it).",
+          "The rest of Umar's video for now."
+        ]
+      },
+      "resource": {
+        "title": "LLaMA explained: KV-Cache, Rotary Positional Embedding, RMS Norm, Grouped Query Attention, SwiGLU",
+        "author": "Umar Jamil (YouTube)",
+        "type": "video",
+        "url": "https://www.youtube.com/watch?v=Mn_9W1nCFLo",
+        "locator": "00:08:52–00:24:31: chapter \"Normalization & RMSNorm\". Stop at \"Rotary Positional Embeddings\" (00:24:31).",
+        "minutes": 16,
+        "focus": [
+          "Why normalization helps (internal covariate shift) and LayerNorm's two statistics.",
+          "The RMSNorm paper's claim: re-centering (mean subtraction) isn't needed, only re-scaling.",
+          "The formula on screen, including the learned gain (weight) and epsilon."
+        ],
+        "skip": [
+          "The LLaMA 1 vs 2 comparison before 00:08:52.",
+          "BatchNorm details beyond the contrast with LayerNorm."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Chapter list from the video's description (fetched from youtube.com); video length 70 min."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/layers.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_layers.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class RMSNorm(nn.Module):\n    def __init__(self, hidden_size: int, eps: float = 1e-6) -> None: ...\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        \"\"\"x: [..., hidden]. Normalize in float32, cast back, multiply by weight.\"\"\"\n\ndef embed(input_ids: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:\n    \"\"\"input_ids: int64 [T] -> [T, hidden].\"\"\"",
+        "tasks": [
+          {
+            "id": "embed",
+            "text": "Implement `embed` (one line).",
+            "minutes": 3
+          },
+          {
+            "id": "rms",
+            "text": "Implement `RMSNorm` following HF's exact order of operations.",
+            "minutes": 10
+          },
+          {
+            "id": "worked",
+            "text": "Check the worked example by hand: `RMSNorm(4)` on `[1, 2, 3, 4]` with weight ones.",
+            "minutes": 4
+          },
+          {
+            "id": "tests",
+            "text": "Write the equivalence tests against HF's `Qwen2RMSNorm` (random weight, float32 and bfloat16 inputs).",
+            "minutes": 15
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/layers.py",
+            "lang": "python",
+            "code": "\"\"\"Building blocks of the Qwen2 forward pass.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\nfrom torch import nn\n\n\ndef embed(input_ids: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:\n    # TODO: return weight[input_ids]\n    raise NotImplementedError\n\n\nclass RMSNorm(nn.Module):\n    def __init__(self, hidden_size: int, eps: float = 1e-6) -> None:\n        super().__init__()\n        self.weight = nn.Parameter(torch.ones(hidden_size))\n        self.eps = eps\n\n    def forward(self, x: torch.Tensor) -> torch.Tensor:\n        in_dtype = x.dtype\n        # TODO: x32 = x.to(torch.float32)\n        # TODO: x32 = x32 * torch.rsqrt(x32.pow(2).mean(-1, keepdim=True) + self.eps)\n        # TODO: return self.weight * x32.to(in_dtype)\n        raise NotImplementedError\n"
+          },
+          {
+            "path": "tests/model/test_layers.py",
+            "lang": "python",
+            "code": "import pytest\nimport torch\n\nfrom folio.model.layers import RMSNorm, embed\n\n\ndef test_rmsnorm_worked_example():\n    out = RMSNorm(4)(torch.tensor([1.0, 2.0, 3.0, 4.0]))\n    # TODO: assert_close(out, tensor([0.3651, 0.7303, 1.0954, 1.4606]), atol=1e-4, rtol=0)\n\n\n@pytest.mark.parametrize(\"dtype\", [torch.float32, torch.bfloat16])\ndef test_rmsnorm_matches_hf(dtype):\n    from transformers.models.qwen2.modeling_qwen2 import Qwen2RMSNorm\n    torch.manual_seed(0)\n    ours, ref = RMSNorm(896), Qwen2RMSNorm(896, eps=1e-6)\n    w = torch.randn(896)\n    ours.weight.data.copy_(w); ref.weight.data.copy_(w)\n    x = torch.randn(7, 896, dtype=dtype) * 3\n    # TODO: compare ours(x) with ref(x): exact equality in float32 (torch.equal), assert_close in bfloat16\n    # Hint: in bfloat16, cast both modules' weights to bfloat16 first, like the real model.\n\n\ndef test_embed_selects_rows():\n    w = torch.arange(12.0).reshape(4, 3)\n    # TODO: embed(tensor([2, 0]), w) == [[6, 7, 8], [0, 1, 2]]\n"
+          }
+        ],
+        "acceptance": [
+          "RMSNorm equals `Qwen2RMSNorm` exactly in float32 and within BF16 tolerance in bfloat16.",
+          "The worked example matches to 1e-4.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_rmsnorm_worked_example",
+            "cases": "[1, 2, 3, 4] → [0.3651, 0.7303, 1.0954, 1.4606] (atol 1e-4)."
+          },
+          {
+            "name": "test_rmsnorm_matches_hf[float32]",
+            "cases": "Random weight and input [7, 896]: `torch.equal`, because the operations are identical."
+          },
+          {
+            "name": "test_rmsnorm_matches_hf[bfloat16]",
+            "cases": "Same, input and weights in bfloat16: equal (same op order) or within atol 1e-2."
+          },
+          {
+            "name": "test_embed_selects_rows",
+            "cases": "Rows 2 and 0 of a 4×3 table."
+          }
+        ],
+        "hints": [
+          "If float32 isn't *exactly* equal, compare your op order with HF's line by line: `torch.rsqrt(var + eps)` vs `1 / torch.sqrt(...)` can differ in the last bit.",
+          "In bfloat16, multiplying by the weight *before* casting back gives slightly different numbers. HF casts first, then multiplies."
+        ]
+      },
+      "git": {
+        "branch": "a/w2d2-embed-rmsnorm",
+        "commits": [
+          "feat(model): add embedding lookup and RMSNorm",
+          "test(model): check RMSNorm against Qwen2RMSNorm"
+        ],
+        "pr_title": "feat(model): embedding and RMSNorm (A-W2-D2)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W2-D2 · feat(model): embedding and RMSNorm",
+          "body": "Add embed and RMSNorm in folio/model/layers.py.\n\n- [ ] exact match in float32\n- [ ] bfloat16 within tolerance\n\nMilestone: Week 2 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What two things does LayerNorm compute that RMSNorm skips?",
+          "a": "The mean subtraction (re-centering) and a learned bias. RMSNorm only divides by the root-mean-square and multiplies by a learned weight."
+        },
+        {
+          "kind": "why",
+          "q": "Why does HF compute RMSNorm in float32 even when the model runs in bfloat16?",
+          "a": "Squaring 896 values and averaging them in bfloat16 (8 bits of mantissa) loses a lot of precision and can over- or underflow. float32 keeps the statistic accurate; only the result is cast back."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if you forget eps?",
+          "a": "A vector of all zeros (or tiny values) divides by zero or by a number close to it, producing inf/NaN that then poison every later layer."
+        },
+        {
+          "kind": "apply",
+          "q": "How many RMSNorm layers does Qwen2.5-0.5B have?",
+          "a": "2 per layer × 24 + 1 final = 49."
+        }
+      ],
+      "feynman": "In `notes/a/W2D2.md`, explain RMSNorm with the [1, 2, 3, 4] example, and why the float32 step matters.",
+      "interview": [
+        {
+          "q": "What's the difference between LayerNorm and RMSNorm, and why do recent LLMs use RMSNorm?",
+          "a": "LayerNorm subtracts the mean and divides by the standard deviation, then applies a learned scale and bias. RMSNorm only divides by the root-mean-square and applies a learned scale. It's cheaper (one reduction instead of two, no bias) and empirically works as well, so LLaMA, Qwen and most recent models use it."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W2-D1",
+            "note": "ModelConfig (rms_norm_eps) and test weights"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W3-D3",
+            "note": "the decoder block uses RMSNorm twice"
+          }
+        ]
+      }
     },
     {
       "id": "A-W2-D3",
@@ -1374,30 +1736,541 @@
       "track": "A",
       "week": 2,
       "day": 4,
-      "title": "RoPE II: `rotate_half`, applying to q/k at arbitrary positions, test vs HF `apply_rotary_pos_emb`",
+      "title": "RoPE II: rotating queries and keys",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "Yesterday you built the cos/sin table. Today you apply it: every query and key in every layer gets rotated by its token's position, using HF's `rotate_half` layout. After today, [[rope|RoPE]] is done and tested, including the property that makes it work: attention scores depend only on the distance between tokens.",
+      "explainer": "**From the table to the rotation.** For a vector *x* of 64 numbers at position *p*, with the cache rows `cos[p]` and `sin[p]` (each 64 numbers, built as `cat(freqs, freqs)`):\n\n```\nrotate_half(x) = cat(−x[32:], x[:32])\nx_rot          = x * cos[p] + rotate_half(x) * sin[p]\n```\n\nLook at one pair: dimensions *j* and *j + 32* share the angle θ = p·ω_j. The formula gives\n\n```\nx_rot[j]      = x[j]·cos θ − x[j+32]·sin θ\nx_rot[j+32]   = x[j+32]·cos θ + x[j]·sin θ\n```\n\nwhich is exactly a 2D rotation of the point (x[j], x[j+32]) by θ. All 32 pairs rotate at once, each at its own speed, with two element-wise multiplications. No rotation matrix is ever built.\n\n**Shapes in Folio.** Folio keeps tokens first, because later it packs many sequences into one long row: `q` is `[T, 14, 64]`, `k` is `[T, 2, 64]`, and `cos`/`sin` from `RotaryCache.lookup(positions)` are `[T, 64]`. Insert a head axis, `cos[:, None, :]`, so one row of angles broadcasts over all heads of that token. HF's layout is `[batch, heads, T, 64]` with `unsqueeze_dim=1`; same math, different axes. Your test transposes between the two.\n\n**Only q and k.** Values aren't rotated. Position only needs to influence *which* tokens attend to each other (the q·k scores), not the information passed along.\n\n**The property to test.** Rotations preserve dot products up to the angle difference: if q is rotated for position m and k for position n, then q_rot · k_rot depends only on m − n. So (m, n) = (5, 3) and (12, 10) must give the same score. That test catches most layout bugs on its own.",
+      "eighty_twenty": {
+        "focus": [
+          "x_rot = x·cos + rotate_half(x)·sin, where rotate_half = cat(−second half, first half).",
+          "Apply to q and k (not v), broadcasting [T, 64] angles over the head axis.",
+          "Test: the score depends only on the position difference."
+        ],
+        "skip": [
+          "The complex-number derivation.",
+          "RoPE scaling for longer contexts.",
+          "Sinusoidal embeddings (only as a contrast)."
+        ]
+      },
+      "resource": {
+        "title": "Rotary Embeddings: A Relative Revolution",
+        "author": "EleutherAI blog (Biderman, Black, et al.)",
+        "type": "article",
+        "url": "https://blog.eleuther.ai/rotary-embeddings/",
+        "locator": "Sections \"What's the Problem?\", \"What's the Solution?\", \"Intuition\", \"Visual Intuition\" and \"Implementation\". Skip \"Derivation\", \"Extension to multiple dimensions\" and \"Experiments\".",
+        "minutes": 15,
+        "focus": [
+          "\"Intuition\": rotating by angles proportional to position makes the inner product depend on the offset.",
+          "\"Visual Intuition\": the 2D picture of a vector rotating as it moves along the sequence.",
+          "\"Implementation\": rotating pairs with cos/sin instead of a matrix. Compare its pairing with HF's rotate_half.",
+          "Why only queries and keys are rotated."
+        ],
+        "skip": [
+          "\"Derivation\" and \"Extension to multiple dimensions\" (the math you'd need to re-derive RoPE).",
+          "\"Experiments\" and \"Runtime\"."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post and listed its headings (~3,600 words in total; the listed sections are about a third)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/rope.py",
+            "action": "edit",
+            "note": "add rotate_half and apply_rotary"
+          },
+          {
+            "path": "tests/model/test_rope.py",
+            "action": "edit"
+          }
+        ],
+        "signatures": "def rotate_half(x: torch.Tensor) -> torch.Tensor:\n    \"\"\"[..., d] -> cat(-x[..., d/2:], x[..., :d/2]).\"\"\"\n\ndef apply_rotary(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:\n    \"\"\"q: [T, Hq, d], k: [T, Hkv, d], cos/sin: [T, d] -> rotated (q, k), same shapes.\"\"\"",
+        "tasks": [
+          {
+            "id": "rotate",
+            "text": "Implement `rotate_half` and `apply_rotary`.",
+            "minutes": 8
+          },
+          {
+            "id": "hf",
+            "text": "Test against HF's `apply_rotary_pos_emb`, transposing [T, H, d] ↔ [1, H, T, d].",
+            "minutes": 12
+          },
+          {
+            "id": "relative",
+            "text": "Write the relative-position test: same score for (5, 3) and (12, 10).",
+            "minutes": 8
+          },
+          {
+            "id": "norm",
+            "text": "Write the norm test: rotation never changes a vector's length.",
+            "minutes": 5
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/rope.py (additions)",
+            "lang": "python",
+            "code": "def rotate_half(x: torch.Tensor) -> torch.Tensor:\n    half = x.shape[-1] // 2\n    # TODO: return torch.cat((-x[..., half:], x[..., :half]), dim=-1)\n    raise NotImplementedError\n\n\ndef apply_rotary(q, k, cos, sin):\n    cos, sin = cos[:, None, :], sin[:, None, :]      # [T, 1, d]: broadcast over heads\n    # TODO: q_rot = q * cos + rotate_half(q) * sin ; same for k\n    raise NotImplementedError\n"
+          },
+          {
+            "path": "tests/model/test_rope.py (additions)",
+            "lang": "python",
+            "code": "from folio.model.rope import RotaryCache, apply_rotary\n\n\ndef test_apply_rotary_matches_hf():\n    from transformers.models.qwen2.modeling_qwen2 import apply_rotary_pos_emb\n    torch.manual_seed(0)\n    T = 6\n    q, k = torch.randn(T, 14, 64), torch.randn(T, 2, 64)\n    cos, sin = RotaryCache(64, 1e6, 128).lookup(torch.arange(T))\n    q_ours, k_ours = apply_rotary(q, k, cos, sin)\n    q_hf, k_hf = apply_rotary_pos_emb(q.transpose(0, 1)[None], k.transpose(0, 1)[None], cos[None], sin[None])\n    # TODO: compare q_ours with q_hf[0].transpose(0, 1) (and k) with assert_close(atol=1e-6, rtol=0)\n\n\ndef score(q, k, m, n, cache):\n    cm, sm = cache.lookup(torch.tensor([m]))\n    cn, sn = cache.lookup(torch.tensor([n]))\n    qr, _ = apply_rotary(q, q, cm, sm)\n    kr, _ = apply_rotary(k, k, cn, sn)\n    return (qr * kr).sum()\n\n\ndef test_score_depends_only_on_distance():\n    torch.manual_seed(1)\n    cache = RotaryCache(64, 1e6, 64)\n    q, k = torch.randn(1, 1, 64), torch.randn(1, 1, 64)\n    # TODO: score(q, k, 5, 3, cache) ≈ score(q, k, 12, 10, cache) (atol 1e-4), and != score(q, k, 5, 0, cache)\n"
+          }
+        ],
+        "acceptance": [
+          "`apply_rotary` matches HF's `apply_rotary_pos_emb` to 1e-6.",
+          "Scores for equal position offsets match to 1e-4.",
+          "Rotation preserves vector norms. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_apply_rotary_matches_hf",
+            "cases": "T = 6, q [6, 14, 64], k [6, 2, 64], positions 0–5: equal to HF after transposing (atol 1e-6)."
+          },
+          {
+            "name": "test_score_depends_only_on_distance",
+            "cases": "score(5, 3) ≈ score(12, 10) to 1e-4; score(5, 0) differs."
+          },
+          {
+            "name": "test_rotation_preserves_norm",
+            "cases": "`q_rot.norm(dim=-1)` equals `q.norm(dim=-1)` to 1e-5 at positions [0, 7, 1000]."
+          }
+        ],
+        "hints": [
+          "If the HF comparison fails but the relative test passes, your pairing is consistent but different from HF's, e.g. interleaved pairs (0, 1), (2, 3) instead of (j, j + 32).",
+          "HF's `apply_rotary_pos_emb` unsqueezes cos at dim 1 by default, which suits [batch, heads, T, d]. Passing `cos[None]` of shape [1, T, d] is right for that."
+        ],
+        "solution": {
+          "path": "folio/model/rope.py",
+          "lang": "python",
+          "code": "def rotate_half(x):\n    half = x.shape[-1] // 2\n    return torch.cat((-x[..., half:], x[..., :half]), dim=-1)\n\n\ndef apply_rotary(q, k, cos, sin):\n    cos, sin = cos[:, None, :], sin[:, None, :]\n    return q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin\n"
+        }
+      },
+      "hard_part": [
+        {
+          "step": "Implement `rotate_half` and check it on `torch.arange(4.)` → `[-2, -3, 0, 1]`.",
+          "minutes": 5
+        },
+        {
+          "step": "Apply to a single vector at position 0: the output must equal the input (cos = 1, sin = 0).",
+          "minutes": 5
+        },
+        {
+          "step": "Broadcast over heads with `cos[:, None, :]` and check output shapes for q [6, 14, 64] and k [6, 2, 64].",
+          "minutes": 8
+        },
+        {
+          "step": "Transpose to HF's layout and compare; then the relative-distance test.",
+          "minutes": 15
+        }
+      ],
+      "git": {
+        "branch": "a/w2d4-rope-apply",
+        "commits": [
+          "feat(model): apply rotary embeddings to queries and keys",
+          "test(model): check RoPE against HF and the relative-position property"
+        ],
+        "pr_title": "feat(model): apply RoPE to q and k (A-W2-D4)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W2-D4 · feat(model): apply RoPE to q and k",
+          "body": "Add rotate_half and apply_rotary with tests.\n\n- [ ] matches HF\n- [ ] relative-position property\n\nMilestone: Week 2 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does `rotate_half([a, b, c, d])` return?",
+          "a": "`[-c, -d, a, b]`: the negated second half, then the first half."
+        },
+        {
+          "kind": "why",
+          "q": "Why are values not rotated?",
+          "a": "Position should influence which tokens attend to each other, through the q·k scores. The values are the information being mixed; rotating them would scramble that content without helping attention find the right tokens."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if you broadcast cos as `cos[None, :, :]` instead of `cos[:, None, :]` for q of shape [T, 14, 64]?",
+          "a": "With T ≠ 14 the shapes don't broadcast and you get an error. With T == 14 it silently applies token i's angles to head i instead of to token i, which is a wrong rotation that only the HF comparison catches."
+        },
+        {
+          "kind": "apply",
+          "q": "Why must score(5, 3) equal score(12, 10)?",
+          "a": "Both pairs are 2 positions apart. The rotation angles differ by the same amount (2·ω_j for each pair j), and the dot product of rotated vectors depends only on that difference."
+        }
+      ],
+      "feynman": "In `notes/a/W2D4.md`, show with one 2D pair why `x·cos + rotate_half(x)·sin` is a rotation, and why that makes attention relative.",
+      "interview": [
+        {
+          "q": "How is RoPE implemented efficiently?",
+          "a": "Instead of multiplying by a block-diagonal rotation matrix, precompute cos and sin of position × frequency for every position, then compute x·cos + rotate_half(x)·sin, where rotate_half swaps and negates the two halves of each head's vector. That's two element-wise multiplies and an add per query/key, applied only to q and k, typically right after the projections."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W2-D3",
+            "note": "RotaryCache"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W2-D5",
+            "note": "attention rotates q and k with apply_rotary"
+          }
+        ]
+      }
     },
     {
       "id": "A-W2-D5",
       "track": "A",
       "week": 2,
       "day": 5,
-      "title": "GQA attention I: q/k/v projections **with bias**, reshape to heads, `repeat_kv` (×7), causal mask (manual softmax)",
+      "title": "GQA attention I: projections, repeat_kv and causal heads",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 40
+      },
+      "why": "Today the pieces become [[gqa|grouped-query attention]]: project to 14 query heads and 2 KV heads (with biases), rotate with RoPE, share each KV head across 7 query heads, and run causal attention per head. On W3-D1 you add the output projection and match HF's whole attention module.",
+      "explainer": "**The pipeline for one sequence of T tokens** (hidden size 896):\n\n```\nq = x @ Wq.T + bq      [T, 896] → view [T, 14, 64]\nk = x @ Wk.T + bk      [T, 128] → view [T,  2, 64]\nv = x @ Wv.T + bv      [T, 128] → view [T,  2, 64]\nq, k = apply_rotary(q, k, cos, sin)\nk, v = repeat_kv(k, 7), repeat_kv(v, 7)     → [T, 14, 64]\nscores = einsum(\"thd,shd->hts\", q, k) * 64**-0.5    [14, T, T]\nscores += causal mask;  weights = softmax(scores, -1)\nout = einsum(\"hts,shd->thd\", weights, v)            [T, 14, 64] → [T, 896]\n```\n\n**repeat_kv: grouped, not interleaved.** Query heads 0–6 use KV head 0, heads 7–13 use KV head 1. `k.repeat_interleave(7, dim=1)` on `[T, 2, 64]` produces exactly that order: [kv0 × 7, kv1 × 7]. (`k.repeat(1, 7, 1)` would give kv0, kv1, kv0, kv1, …, which is wrong.) HF does the same with `expand` + `reshape` on its `[batch, heads, T, d]` layout.\n\n**Why repeat at all?** It makes the math look like ordinary multi-head attention, so the same einsum works. Memory-wise it's only temporary: what Folio *stores* in the KV cache later is the un-repeated `[T, 2, 64]`, which is the whole point of GQA.\n\n**einsum, briefly.** `\"thd,shd->hts\"` reads: for every head h, query position t and key position s, sum over d. That's 14 separate q·kᵀ products in one call, with no transposes to get wrong. You'll replace it with PyTorch's fused `scaled_dot_product_attention` on W3-D1, testing the two against each other.\n\n**Biases matter.** Qwen2 is unusual in having biases on q, k and v. Use `nn.Linear(..., bias=True)` for those three and `bias=False` for o_proj, so the names `self_attn.q_proj.bias` etc. load straight from the checkpoint.\n\n**Today's test oracle.** Your W1-D3 `causal_attention` reference, applied head by head with the matching KV head, must reproduce each head's output.",
+      "eighty_twenty": {
+        "focus": [
+          "q: 14 heads, k/v: 2 heads; q/k/v projections have biases.",
+          "repeat_interleave(7) along the head axis = grouped sharing (heads 0–6 → KV head 0).",
+          "einsum over heads, scale 1/8, causal mask, softmax, mix values."
+        ],
+        "skip": [
+          "The output projection and HF's module (W3-D1).",
+          "KV caching (Week 4).",
+          "Flash attention and fused kernels."
+        ]
+      },
+      "resource": {
+        "title": "LLaMA explained: KV-Cache, Rotary Positional Embedding, RMS Norm, Grouped Query Attention, SwiGLU",
+        "author": "Umar Jamil (YouTube)",
+        "type": "video",
+        "url": "https://www.youtube.com/watch?v=Mn_9W1nCFLo",
+        "locator": "00:54:00–01:04:07: chapter \"Grouped Multi-Query Attention\". Stop at \"SwiGLU Activation function\" (01:04:07).",
+        "minutes": 10,
+        "focus": [
+          "Why memory bandwidth, not compute, motivated multi-query attention.",
+          "The picture of query heads grouped onto shared key/value heads.",
+          "The trade-off: MQA saves most memory but can lose quality; GQA sits in between."
+        ],
+        "skip": [
+          "The detailed GPU memory-access math, unless you want it."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Chapter list from the video's description (fetched from youtube.com); video length 70 min."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/attention.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_attention.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def repeat_kv(x: torch.Tensor, n_rep: int) -> torch.Tensor:\n    \"\"\"[T, Hkv, d] -> [T, Hkv * n_rep, d], grouped (KV head i serves query heads i*n_rep ... i*n_rep + n_rep - 1).\"\"\"\n\nclass Qwen2Attention(nn.Module):\n    def __init__(self, cfg: ModelConfig) -> None: ...\n    def core(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:\n        \"\"\"x: [T, hidden] -> concatenated head outputs [T, Hq * d], before o_proj.\"\"\"",
+        "tasks": [
+          {
+            "id": "repeat",
+            "text": "Implement `repeat_kv` and test it against HF's `repeat_kv` (transpose layouts).",
+            "minutes": 8
+          },
+          {
+            "id": "init",
+            "text": "Create `Qwen2Attention.__init__` with q/k/v (bias) and o_proj (no bias) named as in HF.",
+            "minutes": 5
+          },
+          {
+            "id": "core",
+            "text": "Implement `core`: project, view, rotate, repeat, einsum, mask, softmax, mix, reshape.",
+            "minutes": 14
+          },
+          {
+            "id": "test",
+            "text": "Test `core` on the tiny config: each head must equal `causal_attention` from W1-D3 with its KV head.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/attention.py",
+            "lang": "python",
+            "code": "\"\"\"Grouped-query attention for Qwen2 (single packed sequence for now).\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\nfrom torch import nn\n\nfrom folio.model.config import ModelConfig\nfrom folio.model.rope import apply_rotary\n\n\ndef repeat_kv(x: torch.Tensor, n_rep: int) -> torch.Tensor:\n    # TODO: return x if n_rep == 1 else x.repeat_interleave(n_rep, dim=1)\n    raise NotImplementedError\n\n\nclass Qwen2Attention(nn.Module):\n    def __init__(self, cfg: ModelConfig) -> None:\n        super().__init__()\n        self.hq, self.hkv, self.d = cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim\n        h = cfg.hidden_size\n        self.q_proj = nn.Linear(h, self.hq * self.d, bias=True)\n        # TODO: k_proj, v_proj (bias=True), o_proj (bias=False)\n\n    def core(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:\n        T = x.shape[0]\n        q = self.q_proj(x).view(T, self.hq, self.d)\n        # TODO: k, v views; apply_rotary(q, k, cos, sin); repeat_kv(k / v, self.hq // self.hkv)\n        # TODO: scores = torch.einsum(\"thd,shd->hts\", q, k) * self.d ** -0.5\n        # TODO: mask with torch.triu(..., diagonal=1) -> -inf ; softmax over the last dim\n        # TODO: out = torch.einsum(\"hts,shd->thd\", weights, v).reshape(T, self.hq * self.d)\n        raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "`repeat_kv` equals HF's `repeat_kv` after transposing layouts.",
+          "Each head of `core` matches `causal_attention(q_h, k_g, v_g)` with g = h // n_rep (atol 1e-5).",
+          "Parameter names match HF (`q_proj.bias` exists, `o_proj.bias` doesn't). CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_repeat_kv_grouped",
+            "cases": "[3, 2, 4] → [3, 6, 4]; heads 0–2 equal KV head 0, heads 3–5 equal KV head 1; equal to HF's repeat_kv on [1, 2, 3, 4]."
+          },
+          {
+            "name": "test_core_matches_reference_per_head",
+            "cases": "Tiny config, T = 5, random x and weights, positions 0–4: for every query head h, the output slice equals the W1-D3 reference (atol 1e-5)."
+          },
+          {
+            "name": "test_parameter_names",
+            "cases": "`state_dict()` keys are q_proj/k_proj/v_proj weight+bias and o_proj.weight only."
+          }
+        ],
+        "hints": [
+          "To build the reference for head h, take q[:, h, :] *after* RoPE, and k[:, h // n_rep, :], v[:, h // n_rep, :] *before* repeating. Expose a small helper returning the rotated q and k so the test can reuse them.",
+          "If every head except head 0 fails, your repeat order is interleaved rather than grouped."
+        ]
+      },
+      "hard_part": [
+        {
+          "step": "repeat_kv on a [3, 2, 4] tensor whose values tell you the head (e.g. head index in every entry). Print and eyeball the order.",
+          "minutes": 6
+        },
+        {
+          "step": "Projections + views only; assert shapes [T, 4, 16] and [T, 2, 16] on the tiny config.",
+          "minutes": 6
+        },
+        {
+          "step": "Add RoPE and repeat; assert k is now [T, 4, 16].",
+          "minutes": 5
+        },
+        {
+          "step": "Scores, mask, softmax, mix; compare head 0 with the reference before testing every head.",
+          "minutes": 13
+        }
+      ],
+      "git": {
+        "branch": "a/w2d5-gqa-core",
+        "commits": [
+          "feat(model): add grouped-query attention core",
+          "test(model): check GQA heads against the reference attention"
+        ],
+        "pr_title": "feat(model): GQA attention core (A-W2-D5)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W2-D5 · feat(model): GQA attention core",
+          "body": "Add folio/model/attention.py (projections, RoPE, repeat_kv, causal heads).\n\n- [ ] repeat_kv matches HF\n- [ ] per-head reference test\n\nMilestone: Week 2 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which KV head does query head 9 use in Qwen2.5-0.5B?",
+          "a": "KV head 1 (9 // 7 = 1). Heads 0–6 use KV head 0, heads 7–13 use KV head 1."
+        },
+        {
+          "kind": "why",
+          "q": "If repeat_kv makes 14 copies anyway, where is GQA's memory saving?",
+          "a": "In what's stored. The KV cache keeps the un-repeated [T, 2, 64] keys and values; repeating happens on the fly during attention and is discarded. The cache is 7× smaller than with 14 KV heads."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if you use `k.repeat(1, 7, 1)` instead of `repeat_interleave(7, dim=1)`?",
+          "a": "The order becomes kv0, kv1, kv0, kv1, …, so query head 1 is paired with KV head 1 instead of 0. Shapes are right and nothing crashes, but outputs no longer match the pretrained model."
+        },
+        {
+          "kind": "apply",
+          "q": "What is the shape of the score tensor for T = 31 tokens?",
+          "a": "[14, 31, 31]: one T×T pattern per query head."
+        }
+      ],
+      "feynman": "In `notes/a/W2D5.md`, walk through the shapes from x [T, 896] to the [T, 896] attention output, naming each step.",
+      "interview": [
+        {
+          "q": "How do you implement GQA on top of a standard attention kernel?",
+          "a": "Project to Hq query heads and Hkv key/value heads, apply RoPE, then expand each KV head to Hq/Hkv query heads (repeat_interleave along the head axis, in grouped order) so standard multi-head attention math applies. Only the un-expanded K and V are cached. Optimized kernels skip the explicit copy and index the shared KV head directly."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W2-D4",
+            "note": "apply_rotary"
+          },
+          {
+            "id": "A-W1-D3",
+            "note": "the reference attention"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W3-D1",
+            "note": "o_proj, SDPA and the full HF equivalence test"
+          }
+        ]
+      }
     },
     {
       "id": "A-W2-D6",
       "track": "A",
       "week": 2,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: modules match HF, fake engine serves many, SDK streams, tag v0.2",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 2 built three independent foundations on fakes: model modules matching Hugging Face, an engine serving many requests against FakeModelRunner, and an OpenAI-compatible API streaming from FakeEngine. Today you merge them, see each other's work run, and tag v0.2.",
+      "resource": {
+        "title": "Conventional Commits 1.0.0",
+        "author": "conventionalcommits.org",
+        "type": "docs",
+        "url": "https://www.conventionalcommits.org/en/v1.0.0/",
+        "locator": "Sections \"Summary\" and \"Examples\" (stop at \"Specification\").",
+        "minutes": 8,
+        "focus": [
+          "The `type(scope): description` structure.",
+          "How breaking changes are marked (`!` or a `BREAKING CHANGE:` footer).",
+          "The examples: compare them with your own commit messages from this week."
+        ],
+        "skip": [
+          "The formal \"Specification\" list and the FAQ."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Summary, Examples with 7 example commits, Specification, Why Use Conventional Commits, FAQ)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge your approved Week 2 PRs (squash, delete branches).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "`git checkout main && git pull && uv pip install -e \".[dev]\" && pytest -q && ruff check .`: all green.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run `pytest -m model` locally with the real weights: loader, RMSNorm and RoPE tests pass against HF.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call: each person explains their week in ~6 minutes (agenda below); ask each teammate one question.",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review B's lifecycle tests (B-W2-D5): add one scenario you think is missing.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the Qwen2 module tree; RMSNorm and the float32 detail; RoPE's rotate_half and the relative-position test; GQA's repeat_kv order.",
+          "**B (6 min):** the engine loop (schedule → execute → append → stop); FakeModelRunner; the stop-string hold-back rule; the lifecycle scenario table.",
+          "**C (6 min):** a live demo: curl and the OpenAI SDK streaming from FakeEngine; the SSE wire format; chat templates; how the API maps onto SamplingParams."
+        ],
+        "cross_review": "A reviews B's lifecycle tests, B reviews C's SDK tests, C reviews A's attention core. Check each other's commit messages against today's Conventional Commits examples.",
+        "milestone": "**Week 2 milestone:** A's embedding, RMSNorm and RoPE match HF and the attention core matches the reference; B's fake engine serves 20 requests correctly; curl and the OpenAI SDK stream tokens from FakeEngine. C tags **v0.2** with a release note listing what each track can now do."
+      },
+      "git": {
+        "branch": "a/w2d6-week2-wrap",
+        "commits": [
+          "docs(notes): add A-W2-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 2 summary (A-W2-D6)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W2-D6 · docs(notes): Week 2 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 2 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why can all three tracks finish Week 2 without depending on each other?",
+          "a": "Each builds against a fake that implements the shared protocol: B against FakeModelRunner (ModelRunner), C against FakeEngine (EngineClient), and A against HF's reference modules."
+        },
+        {
+          "kind": "why",
+          "q": "Why is a `feat(engine): …` commit message more useful than \"update stuff\"?",
+          "a": "The type and scope say what changed and where at a glance, make the history searchable, and let release notes be generated per type. With squash-merges, the PR title becomes that message, so it matters even more."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks at integration if C's FakeEngine yields a different RequestOutput shape than B's engine will?",
+          "a": "The server code works against the fake but fails with the real engine (missing fields, different finish_reason values). Both must follow `interfaces.py` exactly; reviewing each other's fakes against it today prevents that."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Week 3 day first connects two tracks for real?",
+          "a": "C-W3-D3: the server is wired to A's real (no-cache) model through the async bridge."
+        }
+      ],
+      "feynman": "In `notes/a/W2D6.md`, summarize Week 2 in half a page: what you built, how it's tested, and what you learned from the other two tracks' demos.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W2-D5",
+            "note": "attention core"
+          },
+          {
+            "id": "B-W2-D5",
+            "note": "lifecycle tests"
+          },
+          {
+            "id": "C-W2-D5",
+            "note": "SDK tests"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W3-D1",
+            "note": "Week 3 starts from v0.2"
+          }
+        ]
+      }
     },
     {
       "id": "A-W3-D1",

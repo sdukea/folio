@@ -455,6 +455,30 @@
       "term": "Chat template",
       "def": "The model-specific way to format a conversation as text, e.g. Qwen's <|im_start|>user … <|im_end|> markers, applied with tokenizer.apply_chat_template.",
       "first": "C-W2-D4"
+    },
+    {
+      "slug": "safetensors",
+      "term": "safetensors",
+      "def": "A file format for model weights: a JSON header (names, shapes, dtypes, offsets) followed by raw tensor bytes. Loading it can't execute code, unlike Python pickles.",
+      "first": "A-W2-D1"
+    },
+    {
+      "slug": "test-double",
+      "term": "Test double",
+      "def": "Anything that stands in for a real component in a test: a stub returns canned answers, a mock checks how it was called, a fake is a simplified working implementation.",
+      "first": "B-W2-D2"
+    },
+    {
+      "slug": "openapi",
+      "term": "OpenAPI",
+      "def": "A standard JSON description of an HTTP API's endpoints and data shapes. FastAPI generates it automatically and serves interactive docs from it at /docs.",
+      "first": "C-W2-D1"
+    },
+    {
+      "slug": "pydantic",
+      "term": "Pydantic",
+      "def": "A Python library that validates data against typed classes. FastAPI uses it to parse JSON request bodies and reject invalid ones with a 422 error.",
+      "first": "C-W2-D2"
     }
   ]
 }
