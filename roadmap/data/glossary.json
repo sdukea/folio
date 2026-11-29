@@ -411,7 +411,7 @@
     {
       "slug": "goodput",
       "term": "Goodput",
-      "def": "Requests per second that meet their latency targets (both TTFT and TPOT).",
+      "def": "The highest request rate a system can sustain while a target fraction of requests (e.g. 90%) meets both its TTFT and TPOT targets, as defined by DistServe. Folio also reports, per run, the rate of requests that met their targets.",
       "first": "C-W6-D5"
     },
     {

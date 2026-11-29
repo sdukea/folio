@@ -5403,60 +5403,1084 @@
       "track": "B",
       "week": 6,
       "day": 1,
-      "title": "OS paging from first principles (OSTEP ch.18)",
+      "title": "Paging from first principles: how operating systems do it",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "PagedAttention borrows its central idea from operating systems: virtual memory pages. Before building Folio's block manager, you read how an OS translates virtual addresses to physical frames through a page table, so every Folio term (block, block table, slot) has a precise ancestor you can explain.",
+      "explainer": "**The OS problem.** Each program wants a large, contiguous address space; physical memory is shared, limited and fragmented. Paging solves it by chopping both into fixed-size pieces:\n- the **virtual address space** is split into *pages* (e.g. 4 KiB);\n- **physical memory** is split into *frames* of the same size;\n- a per-process **page table** maps virtual page number (VPN) → physical frame number (PFN).\n\n**Address translation.** A virtual address splits into `VPN = address // page_size` and `offset = address % page_size`. The physical address is `page_table[VPN] × page_size + offset`. OSTEP §18.1 works through it with a tiny 64-byte address space and 16-byte pages.\n\n**Folio's mapping, term by term:**\n\n| OS | Folio | Example |\n|---|---|---|\n| process | sequence (request) | request r42 |\n| virtual address | token position | 37 |\n| page size | block size | 16 tokens |\n| virtual page number | logical block = pos // 16 | 2 |\n| offset | pos % 16 | 5 |\n| page table | block table | [7, 2, 9] |\n| physical frame | physical KV block | 9 |\n| physical address | slot = 9 × 16 + 5 | 149 |\n| free frame list | block allocator's free list | (B-W6-D2) |\n\n**Why this works so well for KV caches.** Like processes, sequences grow unpredictably and need memory only as they go. Any free block serves any sequence, so there's no external fragmentation, and the only waste is the unused tail of each sequence's last block.\n\n**Where the analogy ends.** OS page tables live in memory and need hardware (TLBs) to be fast (OSTEP §18.2–18.4). Folio's block tables are small Python lists passed to the runner each step. And Folio never needs to translate on every memory access; it computes slot mappings once per step.\n\n**Today's build.** Pure functions in `folio/engine/blocks.py` (number of blocks for n tokens, logical block, offset, slot) plus the mapping table above in `docs/design.md`. These functions are shared with Track A's `slots_for`: one definition of the arithmetic.",
+      "eighty_twenty": {
+        "focus": [
+          "Virtual address → (VPN, offset) → page_table[VPN] × page_size + offset.",
+          "Folio: position → (pos // 16, pos % 16) → block_table[..] × 16 + offset = slot.",
+          "Fixed-size blocks: no external fragmentation; only last-block waste."
+        ],
+        "skip": [
+          "TLBs and multi-level page tables (§18.4 onward).",
+          "Hardware page-table walks.",
+          "Swapping to disk."
+        ]
+      },
+      "resource": {
+        "title": "Operating Systems: Three Easy Pieces, Chapter 18 \"Paging: Introduction\"",
+        "author": "Remzi and Andrea Arpaci-Dusseau",
+        "type": "article",
+        "url": "https://pages.cs.wisc.edu/~remzi/OSTEP/vm-paging.pdf",
+        "locator": "Sections 18.1 \"A Simple Example And Overview\", 18.2 \"Where Are Page Tables Stored?\" and 18.3 \"What's Actually In The Page Table?\".",
+        "minutes": 15,
+        "focus": [
+          "The 64-byte address space example and the translation of one address step by step.",
+          "Why fixed-size pages avoid external fragmentation.",
+          "What a page-table entry holds besides the frame number (valid bit, etc.)."
+        ],
+        "skip": [
+          "18.4 \"Paging: Also Too Slow\" and 18.5 \"A Memory Trace\".",
+          "The homework."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Downloaded the chapter PDF from pages.cs.wisc.edu and extracted its section headings with pdftotext (18.1 A Simple Example And Overview, 18.2 Where Are Page Tables Stored?, 18.3 What's Actually In The Page Table?, 18.4, 18.5, 18.6)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/blocks.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_blocks.py",
+            "action": "create"
+          },
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "OS ↔ Folio paging table"
+          }
+        ],
+        "signatures": "BLOCK_SIZE = 16\n\ndef num_blocks_for(num_tokens: int, block_size: int = BLOCK_SIZE) -> int: ...\ndef logical_block(pos: int, block_size: int = BLOCK_SIZE) -> int: ...\ndef block_offset(pos: int, block_size: int = BLOCK_SIZE) -> int: ...\ndef slot(block_table: list[int], pos: int, block_size: int = BLOCK_SIZE) -> int: ...",
+        "tasks": [
+          {
+            "id": "funcs",
+            "text": "Implement the four functions in `folio/engine/blocks.py`.",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below (including the 37 → 149 example and ceil boundaries).",
+            "minutes": 10
+          },
+          {
+            "id": "doc",
+            "text": "Add the OS ↔ Folio table to `docs/design.md` with one paragraph on where the analogy ends.",
+            "minutes": 10
+          },
+          {
+            "id": "share",
+            "text": "Point A's `slots_for` at `blocks.slot` (or agree in the PR that both call one shared function).",
+            "minutes": 5
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/blocks.py",
+            "lang": "python",
+            "code": "\"\"\"Block arithmetic shared by the scheduler (Track B) and the runner (Track A).\"\"\"\n\nfrom __future__ import annotations\n\nBLOCK_SIZE = 16\n\n\ndef num_blocks_for(num_tokens: int, block_size: int = BLOCK_SIZE) -> int:\n    # TODO: ceiling division: (num_tokens + block_size - 1) // block_size\n    raise NotImplementedError\n\n\ndef logical_block(pos: int, block_size: int = BLOCK_SIZE) -> int:\n    return pos // block_size\n\n\ndef block_offset(pos: int, block_size: int = BLOCK_SIZE) -> int:\n    return pos % block_size\n\n\ndef slot(block_table: list[int], pos: int, block_size: int = BLOCK_SIZE) -> int:\n    # TODO: block_table[logical_block(pos)] * block_size + block_offset(pos); clear error if out of table\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "num_blocks_for gives 0, 1, 1, 2, 3 for 0, 1, 16, 17, 37 tokens.",
+          "slot([7, 2, 9], 37) == 149.",
+          "The OS ↔ Folio table is in docs/design.md. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_num_blocks_for",
+            "cases": "0 → 0; 1 → 1; 16 → 1; 17 → 2; 32 → 2; 33 → 3; 37 → 3."
+          },
+          {
+            "name": "test_slot_example",
+            "cases": "[7, 2, 9], 37 → 149; position 0 → 112; position 16 → 32."
+          },
+          {
+            "name": "test_slot_out_of_table",
+            "cases": "[7], position 16 → IndexError with a helpful message."
+          }
+        ],
+        "hints": [
+          "Ceiling division without floats: `(n + bs − 1) // bs`. Floats (`math.ceil(n / bs)`) work here too, but integer arithmetic avoids any rounding surprises."
+        ]
+      },
+      "git": {
+        "branch": "b/w6d1-block-arithmetic",
+        "commits": [
+          "feat(engine): add shared block arithmetic",
+          "docs(engine): map OS paging terms to Folio"
+        ],
+        "pr_title": "feat(engine): block arithmetic and the paging analogy (B-W6-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W6-D1 · feat(engine): block arithmetic and the paging analogy",
+          "body": "Add folio/engine/blocks.py and the paging table.\n\n- [ ] ceil boundaries\n- [ ] slot 149\n- [ ] design doc table\n\nMilestone: Week 6 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Map 'page table', 'frame' and 'offset' to Folio's terms.",
+          "a": "Page table → block table; frame → physical KV block; offset → position % 16."
+        },
+        {
+          "kind": "why",
+          "q": "Why do fixed-size blocks eliminate external fragmentation?",
+          "a": "Every free block can serve any sequence's next 16 tokens, so free memory is never 'too fragmented' to use: there's no need for a contiguous run of blocks."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if num_blocks_for uses floor division?",
+          "a": "A sequence of 17 tokens would get only 1 block; token 17 has no slot, so writing its K/V fails (or, worse, lands in a block the sequence doesn't own)."
+        },
+        {
+          "kind": "apply",
+          "q": "A sequence has 100 tokens. How many blocks, and how many slots are wasted?",
+          "a": "⌈100 / 16⌉ = 7 blocks = 112 slots, so 12 wasted."
+        }
+      ],
+      "feynman": "In `notes/b/W6D1.md`, explain virtual memory paging to a friend, then explain how Folio borrows it.",
+      "interview": [
+        {
+          "q": "How does PagedAttention relate to operating-system virtual memory?",
+          "a": "Sequences are like processes, token positions like virtual addresses, KV blocks like physical frames and block tables like page tables: a position maps to (logical block, offset), the table gives the physical block, and the slot is block × block size + offset. As with paging, fixed-size blocks remove external fragmentation and allocate memory on demand."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W5-D6",
+            "note": "Week 5 engine"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W6-D2",
+            "note": "block allocator"
+          },
+          {
+            "id": "A-W6-D1",
+            "note": "shared slot arithmetic"
+          }
+        ]
+      }
     },
     {
       "id": "B-W6-D2",
       "track": "B",
       "week": 6,
       "day": 2,
-      "title": "Fragmentation (internal/external); `BlockAllocator` free list",
+      "title": "Fragmentation and the block allocator",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Every KV block in Folio is handed out and taken back by one component: the block allocator. If it double-hands a block, two users corrupt each other's memory; if it loses one, memory leaks until the server can't admit anyone. Today you build it with the invariants that prevent both.",
+      "explainer": "**Fragmentation, precisely** (OSTEP Chapter 17):\n- **External fragmentation:** free memory exists but is split into pieces too small for a request. General-purpose allocators (malloc) fight it with splitting, coalescing and placement strategies (best fit, first fit, …).\n- **Internal fragmentation:** an allocation is bigger than what's used inside it.\n\nFixed-size blocks remove external fragmentation by construction: every block is interchangeable, so any free block satisfies any request for one block. What's left is internal fragmentation in each sequence's last block (≤ 15 token slots). That's why Folio's allocator can be far simpler than malloc: no splitting, no coalescing, no placement strategy.\n\n**The free list.** OSTEP §17.2 describes free lists: track free chunks so allocation is fast. For fixed-size blocks, a free list is just a collection of free block ids:\n\n```\nfree = deque(range(num_blocks))\nallocate(n):  if len(free) < n: raise OutOfBlocks   (all-or-nothing)\n              return [free.popleft() for _ in range(n)]\nfree(ids):    free.extend(ids)\n```\n\n**All-or-nothing.** If a request needs 3 blocks and only 2 are free, allocate none. Partial allocations are how leaks and deadlocks start (a sequence holding blocks it can't use while waiting for more).\n\n**Invariants, enforced:**\n- no double free: freeing a block that's already free raises (track an `allocated` set);\n- no foreign free: freeing an id that was never allocated raises;\n- conservation: `num_free + num_allocated == num_blocks`, always.\n\nThe engine's tests will call a `check()` method after every step that asserts conservation. In Week 7, \"memory never exceeds the cap\" reduces to exactly this invariant: if the allocator never hands out more blocks than exist, the cap holds.\n\n**Order.** Popping from the left and appending freed blocks on the right recycles the least-recently freed block first. Order doesn't affect correctness (A-W6-D5's tests prove any block can serve any sequence), only which physical blocks end up adjacent.",
+      "eighty_twenty": {
+        "focus": [
+          "Fixed-size blocks remove external fragmentation; only last-block (internal) waste remains.",
+          "Free list = deque of free ids; allocate is all-or-nothing.",
+          "Invariants: no double free, no foreign free, num_free + num_allocated == num_blocks."
+        ],
+        "skip": [
+          "Splitting, coalescing and fit strategies (§17.3) beyond understanding why Folio doesn't need them.",
+          "Buddy and slab allocators (§17.4).",
+          "Prefix-cache reference counts (Week 12)."
+        ]
+      },
+      "resource": {
+        "title": "Operating Systems: Three Easy Pieces, Chapter 17 \"Free-Space Management\"",
+        "author": "Remzi and Andrea Arpaci-Dusseau",
+        "type": "article",
+        "url": "https://pages.cs.wisc.edu/~remzi/OSTEP/vm-freespace.pdf",
+        "locator": "The chapter introduction and sections 17.1 \"Assumptions\", 17.2 \"Low-level Mechanisms\" (splitting, coalescing, the free list) and 17.3 \"Basic Strategies\".",
+        "minutes": 15,
+        "focus": [
+          "The definitions of external and internal fragmentation in the introduction.",
+          "How a free list is embedded and manipulated (17.2).",
+          "Why fixed-size units (mentioned around segregated lists / slab ideas) make allocation simple."
+        ],
+        "skip": [
+          "17.4 Other Approaches (segregated lists, buddy allocation) beyond a skim.",
+          "The code for embedding the list inside free memory."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Downloaded the chapter PDF from pages.cs.wisc.edu and extracted its section headings with pdftotext (17.1 Assumptions, 17.2 Low-level Mechanisms, 17.3 Basic Strategies, 17.4 Other Approaches, 17.5 Summary)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/block_allocator.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_block_allocator.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class OutOfBlocks(Exception): ...\n\nclass BlockAllocator:\n    def __init__(self, num_blocks: int) -> None: ...\n    def allocate(self, n: int) -> list[int]: ...          # all-or-nothing\n    def free(self, ids: list[int]) -> None: ...\n    @property\n    def num_free(self) -> int: ...\n    @property\n    def num_allocated(self) -> int: ...\n    def check(self) -> None: ...                           # conservation invariant",
+        "tasks": [
+          {
+            "id": "alloc",
+            "text": "Implement `BlockAllocator` (deque + allocated set; all-or-nothing allocate).",
+            "minutes": 10
+          },
+          {
+            "id": "guards",
+            "text": "Raise on double free and foreign free; implement `check()`.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below, including a random allocate/free storm with `check()` after every operation.",
+            "minutes": 15
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          },
+          {
+            "id": "notes",
+            "text": "Explain in your notes why Folio needs no coalescing.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/block_allocator.py",
+            "lang": "python",
+            "code": "\"\"\"Free-list allocator for fixed-size KV blocks.\"\"\"\n\nfrom __future__ import annotations\n\nfrom collections import deque\n\n\nclass OutOfBlocks(Exception):\n    pass\n\n\nclass BlockAllocator:\n    def __init__(self, num_blocks: int) -> None:\n        self.num_blocks = num_blocks\n        self._free: deque[int] = deque(range(num_blocks))\n        self._allocated: set[int] = set()\n\n    def allocate(self, n: int) -> list[int]:\n        if n > len(self._free):\n            raise OutOfBlocks(f\"need {n} blocks, {len(self._free)} free\")\n        # TODO: pop n ids from the left, add them to _allocated, return them\n        raise NotImplementedError\n\n    def free(self, ids: list[int]) -> None:\n        for b in ids:\n            # TODO: raise ValueError on double/foreign free; move b from _allocated back to _free\n            ...\n\n    @property\n    def num_free(self) -> int:\n        return len(self._free)\n\n    @property\n    def num_allocated(self) -> int:\n        return len(self._allocated)\n\n    def check(self) -> None:\n        assert self.num_free + self.num_allocated == self.num_blocks\n        assert not (set(self._free) & self._allocated)\n"
+          }
+        ],
+        "acceptance": [
+          "Allocating all blocks works; one more raises OutOfBlocks and allocates nothing.",
+          "Double free and foreign free raise; conservation holds after every operation of a 1,000-step random storm.",
+          "CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_allocate_all_then_out",
+            "cases": "10 blocks: allocate(10) ok; allocate(1) raises; num_free still 0."
+          },
+          {
+            "name": "test_all_or_nothing",
+            "cases": "3 free, allocate(4) raises and num_free stays 3."
+          },
+          {
+            "name": "test_double_free",
+            "cases": "free([b]) twice → ValueError."
+          },
+          {
+            "name": "test_foreign_free",
+            "cases": "free([999]) on a 10-block allocator → ValueError."
+          },
+          {
+            "name": "test_random_storm",
+            "cases": "Seeded: 1,000 random allocate/free operations; check() after each; no id ever held twice."
+          }
+        ],
+        "hints": [
+          "Keep the `allocated` set: it makes double-free detection O(1) and lets check() verify the free list and the set never overlap."
+        ]
+      },
+      "git": {
+        "branch": "b/w6d2-block-allocator",
+        "commits": [
+          "feat(engine): add free-list block allocator",
+          "test(engine): allocator invariants under a random storm"
+        ],
+        "pr_title": "feat(engine): block allocator (B-W6-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W6-D2 · feat(engine): block allocator",
+          "body": "Add folio/engine/block_allocator.py.\n\n- [ ] all-or-nothing\n- [ ] double/foreign free\n- [ ] random storm\n\nMilestone: Week 6 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which kind of fragmentation remains with fixed-size blocks?",
+          "a": "Internal fragmentation: unused slots in each sequence's last block (up to 15 tokens)."
+        },
+        {
+          "kind": "why",
+          "q": "Why must allocation be all-or-nothing?",
+          "a": "A sequence holding some blocks while waiting for more can't run and blocks others from using that memory. Partial allocations lead to leaks and deadlock-like states where several sequences each hold part of what they need."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens to the server if one finished request's blocks are never freed?",
+          "a": "Those blocks are lost until restart. Each leak shrinks capacity; over time the allocator runs out, and admission control rejects or delays every new request even though nothing is running."
+        },
+        {
+          "kind": "apply",
+          "q": "1,000 blocks; 600 allocated. A request needs 450. What happens?",
+          "a": "OutOfBlocks: 400 free < 450. Nothing is allocated; the scheduler must keep the request waiting (or preempt someone, from Week 7)."
+        }
+      ],
+      "feynman": "In `notes/b/W6D2.md`, explain external vs internal fragmentation and why Folio's allocator is so simple.",
+      "interview": [
+        {
+          "q": "How would you design the block allocator for a paged KV cache?",
+          "a": "A free list of fixed-size block ids (e.g. a deque) plus a set of allocated ids. Allocation is all-or-nothing; freeing checks for double and foreign frees; an invariant (free + allocated = total, disjoint) is asserted in tests after every operation. Fixed-size blocks remove external fragmentation, so no splitting or coalescing is needed."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W6-D1",
+            "note": "block arithmetic"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W6-D3",
+            "note": "block tables allocate through it"
+          }
+        ]
+      }
     },
     {
       "id": "B-W6-D3",
       "track": "B",
       "week": 6,
       "day": 3,
-      "title": "`BlockTable` per sequence; slot-mapping computation",
+      "title": "Block tables: each sequence's map of its KV memory",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The allocator hands out blocks; the block table records which ones belong to which sequence, in order, and grows as the sequence generates. Today you build it and connect it to slot mapping, the exact information Track A's paged runner reads every step.",
+      "explainer": "**vLLM's KV cache manager (§4.2).** vLLM keeps, for each request, a *block table* mapping logical KV blocks (0, 1, 2, … in token order) to physical blocks, plus how many slots of each block are filled. New physical blocks are allocated only when needed, as the request generates tokens. That's on-demand allocation: memory follows actual use.\n\n**Folio's BlockTable.**\n\n```\ntable.blocks      = [7, 2, 9]     # physical ids in logical order (stored on Sequence.block_table)\ntable.num_tokens  = 37            # tokens with K/V stored\ncapacity          = 3 × 16 = 48 slots\n```\n\nOperations:\n- `ensure_capacity(n, allocator)`: allocate blocks until capacity ≥ n tokens (all-or-nothing through the allocator). For a 37-token prompt: 3 blocks.\n- `blocks_needed(n)`: how many *new* blocks reaching n tokens would take (used by admission checks before allocating anything).\n- `slots(start, end)`: slots for positions start…end−1 (via B-W6-D1's `slot`). For a prefill: `slots(0, 37)`; for a decode at position 37: `slots(37, 38)` → `[149]`.\n- `release(allocator)`: return all blocks.\n\n**When does a decode step need a new block?** The token fed in a decode step sits at position `num_tokens − 1` (it was generated last step; its K/V is written this step). If that position equals the current capacity, a block is needed first. Positions run 0…n−1, so take the off-by-one slowly. At `num_tokens = 48` the fed token is at position 47, which fits (capacity 48). At `num_tokens = 49` it's at position 48, which needs block 4. So: **new block needed iff `num_tokens − 1 ≥ capacity`**, i.e. `num_tokens > capacity`.\n\n**Where the table lives.** The physical ids go in `Sequence.block_table` (the field from Week 1), so the runner sees them via `sched.seqs`. The table object adds bookkeeping; the list is the contract with Track A.",
+      "eighty_twenty": {
+        "focus": [
+          "Block table = physical ids in logical order; allocated on demand.",
+          "ensure_capacity / blocks_needed / slots / release.",
+          "A decode step needs a new block iff num_tokens > capacity."
+        ],
+        "skip": [
+          "Copy-on-write for shared prefixes (vLLM §4.4).",
+          "Swapping blocks to CPU.",
+          "Prefix hashing."
+        ]
+      },
+      "resource": {
+        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
+        "author": "Woosuk Kwon et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2309.06180",
+        "locator": "Section 4.2 \"KV Cache Manager\".",
+        "minutes": 10,
+        "focus": [
+          "The block table's columns: physical block number and number of filled positions.",
+          "Why blocks are allocated only as tokens are generated.",
+          "How the manager's design mirrors OS virtual memory."
+        ],
+        "skip": [
+          "The figures' multi-request examples beyond the first."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (3 Memory Challenges in LLM Serving, 3.1, 4.1 PagedAttention, 4.2 KV Cache Manager, 4.3 Decoding with PagedAttention and vLLM, 5.1 Kernel-level Optimization, 7.2 Impact of Block Size, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/block_table.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_block_table.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class BlockTable:\n    def __init__(self, block_size: int = 16) -> None: ...\n    blocks: list[int]\n    @property\n    def capacity(self) -> int: ...\n    def blocks_needed(self, num_tokens: int) -> int: ...\n    def ensure_capacity(self, num_tokens: int, allocator: BlockAllocator) -> None: ...\n    def slots(self, start: int, end: int) -> list[int]: ...\n    def release(self, allocator: BlockAllocator) -> None: ...",
+        "tasks": [
+          {
+            "id": "table",
+            "text": "Implement `BlockTable` (capacity, blocks_needed, ensure_capacity, slots, release).",
+            "minutes": 12
+          },
+          {
+            "id": "decode-rule",
+            "text": "Add `needs_block_for_decode(num_tokens)` implementing the rule from the explainer, with tests at 48 and 49 tokens.",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below with a real BlockAllocator (deterministic ids).",
+            "minutes": 14
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR; ask A to review the slot output.",
+            "minutes": 4
+          },
+          {
+            "id": "notes",
+            "text": "Walk through a sequence growing from 30 to 50 tokens in your notes: when are blocks added?",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/block_table.py",
+            "lang": "python",
+            "code": "\"\"\"Per-sequence map from logical KV blocks to physical blocks.\"\"\"\n\nfrom __future__ import annotations\n\nfrom folio.engine.block_allocator import BlockAllocator\nfrom folio.engine.blocks import num_blocks_for, slot\n\n\nclass BlockTable:\n    def __init__(self, block_size: int = 16) -> None:\n        self.block_size = block_size\n        self.blocks: list[int] = []\n\n    @property\n    def capacity(self) -> int:\n        return len(self.blocks) * self.block_size\n\n    def blocks_needed(self, num_tokens: int) -> int:\n        # TODO: max(0, num_blocks_for(num_tokens) - len(self.blocks))\n        raise NotImplementedError\n\n    def ensure_capacity(self, num_tokens: int, allocator: BlockAllocator) -> None:\n        n = self.blocks_needed(num_tokens)\n        if n:\n            self.blocks += allocator.allocate(n)        # all-or-nothing\n\n    def needs_block_for_decode(self, num_tokens: int) -> bool:\n        # TODO: the fed token is at position num_tokens - 1\n        raise NotImplementedError\n\n    def slots(self, start: int, end: int) -> list[int]:\n        return [slot(self.blocks, p, self.block_size) for p in range(start, end)]\n\n    def release(self, allocator: BlockAllocator) -> None:\n        allocator.free(self.blocks)\n        self.blocks = []\n"
+          }
+        ],
+        "acceptance": [
+          "A 37-token prompt gets 3 blocks; slots(0, 37) covers exactly those blocks' first 37 slots.",
+          "needs_block_for_decode is False at 48 tokens (3 blocks) and True at 49.",
+          "release returns every block (allocator conservation holds). CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_prompt_allocation",
+            "cases": "Fresh allocator (ids 0, 1, 2, …): ensure_capacity(37) → blocks [0, 1, 2]; capacity 48."
+          },
+          {
+            "name": "test_slots_with_table",
+            "cases": "blocks [7, 2, 9]: slots(37, 38) == [149]; slots(0, 3) == [112, 113, 114]."
+          },
+          {
+            "name": "test_decode_rule",
+            "cases": "3 blocks: needs_block_for_decode(48) False; (49) True."
+          },
+          {
+            "name": "test_growth",
+            "cases": "From 30 to 50 tokens one at a time: blocks added exactly when num_tokens reaches 33 and 49."
+          },
+          {
+            "name": "test_release",
+            "cases": "After release, allocator.num_free == num_blocks and table.blocks == []."
+          }
+        ],
+        "hints": [
+          "Write the growth test first: it forces you to settle the off-by-one in the decode rule."
+        ]
+      },
+      "git": {
+        "branch": "b/w6d3-block-table",
+        "commits": [
+          "feat(engine): add per-sequence block tables",
+          "test(engine): block table growth, slots and release"
+        ],
+        "pr_title": "feat(engine): block tables (B-W6-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W6-D3 · feat(engine): block tables",
+          "body": "Add folio/engine/block_table.py.\n\n- [ ] on-demand growth\n- [ ] decode rule at 48/49\n- [ ] slots match A's arithmetic\n\nMilestone: Week 6 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Where are a sequence's physical block ids stored for Track A to read?",
+          "a": "In Sequence.block_table (a list of ints), which travels to the runner inside SchedulerOutput.seqs."
+        },
+        {
+          "kind": "why",
+          "q": "Why allocate blocks on demand instead of reserving max_tokens' worth at admission?",
+          "a": "Most requests stop well before max_tokens. Reserving up front recreates the contiguous cache's waste; on-demand allocation means memory tracks real usage, so more sequences fit."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the decode rule were 'needs a block iff num_tokens >= capacity'?",
+          "a": "At 48 tokens with 48 slots it would allocate a block one step early: harmless for correctness but wasteful; the mirror mistake (num_tokens − 1 > capacity) would allocate a step late, leaving position 48 without a slot and crashing or corrupting the write."
+        },
+        {
+          "kind": "apply",
+          "q": "A sequence grows from 1 to 100 tokens. At which token counts are blocks added?",
+          "a": "At 1, 17, 33, 49, 65, 81 and 97 tokens: 7 blocks in total."
+        }
+      ],
+      "feynman": "In `notes/b/W6D3.md`, explain the block table to Track C as if they'll have to debug it alone.",
+      "interview": [
+        {
+          "q": "What does a KV cache manager track per request?",
+          "a": "A block table mapping the request's logical KV blocks (token order) to physical blocks in the shared pool, plus the number of filled slots. Blocks are allocated on demand as tokens are generated and all freed when the request finishes or is preempted. The runner turns the table into slot mappings (writes) and block-table tensors (reads)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W6-D2",
+            "note": "BlockAllocator"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W6-D4",
+            "note": "BlockManager wraps allocator + tables"
+          },
+          {
+            "id": "A-W6-D4",
+            "note": "slots come from these tables"
+          }
+        ]
+      }
     },
     {
       "id": "B-W6-D4",
       "track": "B",
       "week": 6,
       "day": 4,
-      "title": "Free on finish/abort; `can_allocate`/`can_append`; exhaustion tests",
+      "title": "The BlockManager: can_allocate, can_append and running out of memory",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The scheduler needs a single place to ask \"does this request fit?\" and \"can this sequence take one more token?\", and to clean up when a sequence leaves. Today you build that `BlockManager`, and test the uncomfortable case on purpose: what happens when memory runs out.",
+      "explainer": "**Why memory management is the problem (vLLM §3).** The paper's §3 explains why KV memory, not compute, limits serving: the KV cache grows and shrinks unpredictably with each request, and existing systems reserved a contiguous chunk per request sized for the maximum length. Its profiling found that only **20.4%–38.2%** of KV memory in those systems held actual token states; the rest was reserved-but-unused space and fragmentation. Paging plus on-demand allocation is the fix, and the BlockManager is where Folio applies it.\n\n**The BlockManager API (shape borrowed from nano-vllm):**\n\n```\ncan_allocate(seq) -> bool     # enough free blocks for all of seq's current tokens (+ watermark)?\nallocate(seq)                 # create its BlockTable, allocate, set seq.block_table\ncan_append(seq) -> bool       # if seq needs a new block for its next decode, is one free?\nmay_append(seq)               # allocate that block if needed (called before each decode step)\nfree(seq)                     # release all its blocks; clear seq.block_table\nnum_free_blocks, num_blocks\n```\n\n**The watermark.** Admitting a request that exactly fills memory means the very next decode step of *anyone* may find no free block. Keep a small reserve: `can_allocate` requires `free − needed ≥ watermark` (e.g. 1% of blocks, at least 1). It reduces how often Week 7's preemption must kick in.\n\n**Running out, on purpose.** What should happen when `can_append` is False for a running sequence? In Week 7 the answer is preemption. Today, make it explicit and safe: `may_append` raises `OutOfBlocks`, and nothing is half-updated. Tests drive a tiny pool (e.g. 6 blocks) into exhaustion and check that:\n- `can_allocate` refuses a request that doesn't fit;\n- `may_append` refuses cleanly when no block is free;\n- after `free`, capacity returns exactly;\n- allocator conservation (`check()`) holds after every operation.\n\n**Abort and finish.** Both must call `free(seq)`. The engine's `runner.free` hook (B-W4-D3) gets a sibling: `block_manager.free(seq)`. Tests count frees per request: exactly one, whatever the exit path.",
+      "eighty_twenty": {
+        "focus": [
+          "vLLM §3: reservation and fragmentation left only 20.4%–38.2% of KV memory holding real tokens.",
+          "can_allocate (with watermark), allocate, can_append, may_append, free.",
+          "Exhaustion is tested deliberately: refuse cleanly, never half-update, free restores capacity exactly."
+        ],
+        "skip": [
+          "Preemption (Week 7).",
+          "Prefix caching and hashing in nano-vllm's block manager.",
+          "Swapping."
+        ]
+      },
+      "resource": {
+        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
+        "author": "Woosuk Kwon et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2309.06180",
+        "locator": "Section 3 \"Memory Challenges in LLM Serving\" and 3.1 \"Memory Management in Existing Systems\" (including Figure 2).",
+        "minutes": 12,
+        "focus": [
+          "Why the KV cache's size is unknown in advance.",
+          "The three kinds of waste in existing systems: reserved, internal fragmentation, external fragmentation.",
+          "Figure 2: only 20.4%–38.2% of KV memory used for actual tokens."
+        ],
+        "skip": [
+          "The batching-technique background (2.3) already covered by Orca."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML; §3 and §3.1 present; text states \"only 20.4% - 38.2% of the KV cache memory is used to store the actual token states in the existing systems\" (Fig. 2)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/block_manager.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_block_manager.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class BlockManager:\n    def __init__(self, num_blocks: int, block_size: int = 16, watermark: float = 0.01) -> None: ...\n    def can_allocate(self, seq: Sequence) -> bool: ...\n    def allocate(self, seq: Sequence) -> None: ...\n    def can_append(self, seq: Sequence) -> bool: ...\n    def may_append(self, seq: Sequence) -> None: ...\n    def free(self, seq: Sequence) -> None: ...\n    @property\n    def num_free_blocks(self) -> int: ...",
+        "tasks": [
+          {
+            "id": "manager",
+            "text": "Implement `BlockManager` over `BlockAllocator` and `BlockTable` (tables keyed by request id; mirror ids into seq.block_table).",
+            "minutes": 13
+          },
+          {
+            "id": "watermark",
+            "text": "Implement the watermark in `can_allocate` (max(1, ceil(watermark × num_blocks)) blocks).",
+            "minutes": 4
+          },
+          {
+            "id": "exhaust",
+            "text": "Write exhaustion tests on a 6-block pool (can_allocate refuses; may_append raises cleanly; free restores).",
+            "minutes": 11
+          },
+          {
+            "id": "free-once",
+            "text": "Test free is idempotent-safe at the manager level (second free is a no-op) while the allocator still catches real double frees.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 6
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/block_manager.py",
+            "lang": "python",
+            "code": "\"\"\"Owns KV memory: which sequence holds which blocks.\"\"\"\n\nfrom __future__ import annotations\n\nimport math\n\nfrom folio.engine.block_allocator import BlockAllocator, OutOfBlocks\nfrom folio.engine.block_table import BlockTable\nfrom folio.interfaces import Sequence\n\n\nclass BlockManager:\n    def __init__(self, num_blocks: int, block_size: int = 16, watermark: float = 0.01) -> None:\n        self.allocator = BlockAllocator(num_blocks)\n        self.block_size = block_size\n        self.watermark_blocks = max(1, math.ceil(watermark * num_blocks))\n        self.tables: dict[str, BlockTable] = {}\n\n    def can_allocate(self, seq: Sequence) -> bool:\n        needed = BlockTable(self.block_size).blocks_needed(seq.num_tokens)\n        # TODO: return self.allocator.num_free - needed >= self.watermark_blocks\n        raise NotImplementedError\n\n    def allocate(self, seq: Sequence) -> None:\n        table = self.tables[seq.request_id] = BlockTable(self.block_size)\n        table.ensure_capacity(seq.num_tokens, self.allocator)\n        seq.block_table = list(table.blocks)\n\n    def can_append(self, seq: Sequence) -> bool:\n        table = self.tables[seq.request_id]\n        # TODO: not table.needs_block_for_decode(seq.num_tokens) or self.allocator.num_free >= 1\n        raise NotImplementedError\n\n    def may_append(self, seq: Sequence) -> None:\n        table = self.tables[seq.request_id]\n        if table.needs_block_for_decode(seq.num_tokens):\n            table.ensure_capacity(seq.num_tokens, self.allocator)   # raises OutOfBlocks if none free\n            seq.block_table = list(table.blocks)\n\n    def free(self, seq: Sequence) -> None:\n        table = self.tables.pop(seq.request_id, None)\n        if table is not None:\n            table.release(self.allocator)\n        seq.block_table = []\n\n    @property\n    def num_free_blocks(self) -> int:\n        return self.allocator.num_free\n"
+          }
+        ],
+        "acceptance": [
+          "On a 6-block pool, can_allocate refuses requests that would breach the watermark.",
+          "may_append raises OutOfBlocks without changing any table when the pool is empty; free restores exact capacity.",
+          "Conservation holds after every operation in all tests. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_can_allocate_with_watermark",
+            "cases": "6 blocks, watermark 1 block: a 80-token (5-block) request fits; a 81-token (6-block) one doesn't."
+          },
+          {
+            "name": "test_may_append_exhaustion",
+            "cases": "Fill the pool; a sequence at a block boundary → may_append raises OutOfBlocks; its block_table is unchanged."
+          },
+          {
+            "name": "test_free_restores",
+            "cases": "Allocate 3 sequences, free all → num_free_blocks == 6; check() passes."
+          },
+          {
+            "name": "test_free_twice_is_noop",
+            "cases": "manager.free(seq) twice → second does nothing; allocator.check() passes."
+          }
+        ],
+        "hints": [
+          "Make may_append compute everything before mutating: if the allocator raises, the table and seq.block_table must be exactly as before."
+        ]
+      },
+      "git": {
+        "branch": "b/w6d4-block-manager",
+        "commits": [
+          "feat(engine): add BlockManager with watermark admission",
+          "test(engine): block manager exhaustion and release"
+        ],
+        "pr_title": "feat(engine): BlockManager (B-W6-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W6-D4 · feat(engine): BlockManager",
+          "body": "Add folio/engine/block_manager.py.\n\n- [ ] watermark\n- [ ] clean exhaustion\n- [ ] free restores capacity\n\nMilestone: Week 6 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What fraction of KV memory held real tokens in the pre-vLLM systems the paper profiled?",
+          "a": "Only 20.4%–38.2%; the rest was reserved, internally fragmented or externally fragmented."
+        },
+        {
+          "kind": "why",
+          "q": "Why keep a watermark of free blocks when admitting requests?",
+          "a": "Running sequences need new blocks as they grow. If admission uses every free block, the next decode step of any sequence may find none and force a preemption immediately. A small reserve makes that rarer."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if may_append updates seq.block_table before the allocator succeeds?",
+          "a": "On OutOfBlocks, the sequence's table would claim a block it doesn't own (or have a wrong length). The runner could compute slots into blocks owned by others: memory corruption."
+        },
+        {
+          "kind": "apply",
+          "q": "Pool of 4,531 blocks, watermark 1%. How many blocks are reserved?",
+          "a": "ceil(45.31) = 46 blocks (≈ 9 MB at FP16)."
+        }
+      ],
+      "feynman": "In `notes/b/W6D4.md`, explain each BlockManager method and the exact failure behaviour when memory runs out.",
+      "interview": [
+        {
+          "q": "What happens in your engine when KV memory runs out?",
+          "a": "Admission control refuses to start requests that don't fit (with a free-block watermark for running sequences' growth). If a running sequence needs a new block and none is free, the block manager refuses cleanly without partial updates, and the scheduler preempts a sequence (Folio: recompute) to free blocks. Allocator invariants are asserted after every operation in tests."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W6-D3",
+            "note": "BlockTable"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W6-D5",
+            "note": "the scheduler uses the manager"
+          },
+          {
+            "id": "B-W7-D2",
+            "note": "admission control builds on can_allocate"
+          }
+        ]
+      }
     },
     {
       "id": "B-W6-D5",
       "track": "B",
       "week": 6,
       "day": 5,
-      "title": "`BlockManager` inside the scheduler (allocate on admit, append on decode) on the fake runner",
+      "title": "Putting the block manager inside the scheduler",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Today memory becomes part of scheduling: a request is admitted only if its blocks fit, every decode step reserves the next block first, and finished sequences give their blocks back. After today every SchedulerOutput carries valid block tables, ready for Track A's paged runner in Week 7.",
+      "explainer": "**What nano-vllm's BlockManager does** (today's reading): `can_allocate` / `allocate` at admission, `can_append` / `may_append` before each decode, `deallocate` when a sequence finishes. (It also hashes blocks for prefix caching; skip that part.) Folio's scheduler calls its manager at the same points.\n\n**The continuous scheduler, now memory-aware:**\n\n```\nadmission (prefill step):\n    while waiting and slots free:\n        seq = waiting[0]\n        if not block_manager.can_allocate(seq): break     # wait for memory, keep FIFO order\n        block_manager.allocate(seq); admit(seq)\n\ndecode step:\n    for seq in running:\n        if block_manager.can_append(seq): block_manager.may_append(seq)\n        else: ???                                          # Week 7: preempt. Today: raise.\n\nfinish/abort (engine):\n    block_manager.free(seq)                                # alongside runner.free(seq)\n```\n\n**Today's \"???\".** Until preemption lands, a decode that can't get a block raises a clear `OutOfBlocks`. Tests size pools so it doesn't happen except in one test that checks the error is raised cleanly. That keeps the failure visible instead of silently corrupting memory.\n\n**Block tables in every step.** Because `allocate` and `may_append` update `seq.block_table`, every `SchedulerOutput.seqs` entry carries a table covering every position the runner will write this step. Add a step invariant: for each scheduled sequence, `capacity ≥ num_tokens` (the tokens whose K/V exist after this step).\n\n**Make the fake runner check it.** Give `FakeModelRunner` an optional `check_tables=True` mode that asserts each sequence's table covers its positions, so the engine tests catch table bugs today, a week before the real paged runner exists.\n\n**End state test.** Drain workload_8 through a memory-aware engine with a pool large enough for everything: every request completes, and afterwards `num_free_blocks == num_blocks`. Then a pool sized so only 2 requests fit at once: the scheduler admits 2, the rest wait for memory, and everyone still completes.",
+      "eighty_twenty": {
+        "focus": [
+          "Admit only if can_allocate; reserve the next block with may_append before each decode; free on finish/abort.",
+          "Every scheduled sequence's table covers all positions written this step.",
+          "FakeModelRunner(check_tables=True) catches table bugs before the real paged runner arrives."
+        ],
+        "skip": [
+          "Preemption when can_append fails (Week 7).",
+          "nano-vllm's prefix hashing (compute_hash, hash_blocks).",
+          "Byte budgets (Week 7: blocks from bytes)."
+        ]
+      },
+      "resource": {
+        "title": "nano-vllm: engine/block_manager.py",
+        "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
+        "type": "code",
+        "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/block_manager.py#L26-L120",
+        "locator": "At commit bb823b3: `BlockManager` (lines 26–120): `__init__`, `_allocate_block`, `_deallocate_block`, `can_allocate`, `allocate`, `deallocate`, `can_append`, `may_append`. Skip `compute_hash` and `hash_blocks`.",
+        "minutes": 10,
+        "focus": [
+          "What `can_append` checks and when `may_append` allocates a new block.",
+          "How `deallocate` returns blocks (reference counts are for prefix sharing).",
+          "Where the scheduler calls each method (compare with scheduler.py from Week 3)."
+        ],
+        "skip": [
+          "Hashing and prefix-cache logic (Week 12 Stretch).",
+          "Block.update/reset details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched block_manager.py at bb823b3 (120 lines); BlockManager at line 26, can_allocate 58, allocate 75, deallocate 94, can_append 103, may_append 106."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "edit",
+            "note": "ContinuousScheduler(block_manager=...)"
+          },
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "block_manager.free on finish/abort"
+          },
+          {
+            "path": "folio/engine/fake_runner.py",
+            "action": "edit",
+            "note": "check_tables"
+          },
+          {
+            "path": "tests/engine/test_memory_aware.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class ContinuousScheduler:\n    def __init__(self, max_num_seqs=8, max_num_batched_tokens=4096, policy=\"prefill_first\", max_wait_steps=32,\n                 block_manager: BlockManager | None = None) -> None: ...",
+        "tasks": [
+          {
+            "id": "admit",
+            "text": "Gate admission on `can_allocate` and call `allocate` (keep FIFO: stop at the first request that doesn't fit).",
+            "minutes": 8
+          },
+          {
+            "id": "decode",
+            "text": "Call `may_append` for every running sequence before a decode step (raise OutOfBlocks if `can_append` is False).",
+            "minutes": 6
+          },
+          {
+            "id": "free",
+            "text": "Free blocks in the engine on finish and abort (next to `runner.free`).",
+            "minutes": 4
+          },
+          {
+            "id": "fake-check",
+            "text": "Add `check_tables` to FakeModelRunner.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below (big pool, 2-at-a-time pool, clean OutOfBlocks).",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR; tell A block tables are ready.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/engine/test_memory_aware.py",
+            "lang": "python",
+            "code": "from folio.engine.block_manager import BlockManager\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import ContinuousScheduler\n\n\ndef make_engine(num_blocks, max_num_seqs=8):\n    bm = BlockManager(num_blocks, block_size=16, watermark=0.0)\n    sched = ContinuousScheduler(max_num_seqs=max_num_seqs, block_manager=bm)\n    return LLMEngine(FakeModelRunner(vocab_size=256, check_tables=True), scheduler=sched), bm\n\n\ndef test_big_pool_all_complete_and_blocks_return(workload_8):\n    engine, bm = make_engine(num_blocks=200)\n    for rid, prompt, params in workload_8:\n        engine.add_request(rid, prompt, params)\n    while engine.has_unfinished():\n        engine.step()\n    # TODO: every request finished with its max_tokens; bm.num_free_blocks == 200; bm.allocator.check()\n"
+          }
+        ],
+        "acceptance": [
+          "With a big pool, workload_8 completes and all blocks return to the free list.",
+          "With a pool fitting only 2 requests, at most 2 run at once, the rest wait, and all complete.",
+          "FakeModelRunner(check_tables=True) never fires; a deliberately undersized decode raises OutOfBlocks cleanly. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_big_pool_all_complete_and_blocks_return",
+            "cases": "200 blocks: all 8 complete; num_free_blocks back to 200."
+          },
+          {
+            "name": "test_memory_limits_concurrency",
+            "cases": "Pool sized for 2 requests' full length: max concurrently running == 2 across the run; all complete."
+          },
+          {
+            "name": "test_tables_cover_positions",
+            "cases": "check_tables=True for every step of workload_8."
+          },
+          {
+            "name": "test_out_of_blocks_is_clean",
+            "cases": "Pool that runs dry mid-decode → OutOfBlocks raised; allocator.check() still passes."
+          }
+        ],
+        "hints": [
+          "Size the 2-at-a-time pool from the workload: blocks for two of the longest requests (prompt + max_tokens), with watermark 0, so a third can't be admitted until one finishes.",
+          "Keep the scheduler usable without a block manager (block_manager=None) so earlier tests stay unchanged."
+        ]
+      },
+      "git": {
+        "branch": "b/w6d5-memory-aware-scheduler",
+        "commits": [
+          "feat(engine): allocate KV blocks in the continuous scheduler",
+          "feat(engine): free blocks on finish and abort",
+          "test(engine): memory-aware scheduling and block conservation"
+        ],
+        "pr_title": "feat(engine): memory-aware continuous scheduler (B-W6-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W6-D5 · feat(engine): memory-aware continuous scheduler",
+          "body": "BlockManager inside the scheduler.\n\n- [ ] blocks return after drain\n- [ ] memory limits concurrency\n- [ ] tables cover positions\n\nMilestone: Week 6 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "At which three points does the scheduler/engine call the block manager?",
+          "a": "Admission (can_allocate + allocate), before each decode step (can_append + may_append), and finish/abort (free)."
+        },
+        {
+          "kind": "why",
+          "q": "Why stop admission at the first waiting request that doesn't fit, instead of skipping to smaller ones?",
+          "a": "Skipping would let small requests repeatedly overtake a large one, starving it. FIFO admission with a stop keeps fairness; smarter policies (SJF with aging) come in Week 10."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if blocks are freed on finish but not on abort?",
+          "a": "Every disconnected client leaks its blocks; under real traffic capacity shrinks steadily until admission blocks everyone."
+        },
+        {
+          "kind": "apply",
+          "q": "Pool of 10 blocks, watermark 0; requests need 4, 4 and 4 blocks over their lifetime. How many can run at once?",
+          "a": "Two (8 blocks); the third waits until one finishes and frees its 4."
+        }
+      ],
+      "feynman": "In `notes/b/W6D5.md`, describe a request's memory from admission to finish: every block it takes and returns.",
+      "interview": [
+        {
+          "q": "How does a continuous-batching scheduler integrate with a paged KV cache?",
+          "a": "Admission requires enough free blocks for the request's prompt (with a watermark); before every decode step, each running sequence reserves a new block if its next token crosses a block boundary; finished and aborted sequences free their blocks immediately. Block tables travel with the scheduled sequences so the runner can compute slot mappings. When a reservation fails, the scheduler preempts."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W6-D4",
+            "note": "BlockManager"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W7-D1",
+            "note": "the paged runner consumes these block tables"
+          },
+          {
+            "id": "B-W7-D1",
+            "note": "memory budget sets num_blocks"
+          }
+        ]
+      }
     },
     {
       "id": "B-W6-D6",
       "track": "B",
       "week": 6,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: paged = contiguous, allocator tested, benchmark protocol, tag v0.6",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 6 builds paged memory from both sides (Track A's tensors, Track B's allocator and tables) plus the benchmark discipline to measure it. They connect for real next week; today you check each half is solid and that the halves agree on the contract: block tables in, slots out.",
+      "resource": {
+        "title": "How to re-run failed tests and maintain state between test runs",
+        "author": "pytest documentation",
+        "type": "docs",
+        "url": "https://docs.pytest.org/en/stable/how-to/cache.html",
+        "locator": "Sections \"Usage\", \"Rerunning only failures or failures first\" and \"Stepwise\".",
+        "minutes": 7,
+        "focus": [
+          "`--lf` (last failed) and `--ff` (failed first).",
+          "`--sw` (stepwise): stop at the first failure and resume from it next time.",
+          "Where the cache lives (.pytest_cache) and why it's gitignored."
+        ],
+        "skip": [
+          "The config.cache API for plugins.",
+          "Inspecting and clearing cache content."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Usage, Rerunning only failures or failures first, …, Stepwise)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 6 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (use `pytest --lf` while fixing failures).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the allocator storm, block-table and memory-aware tests on main; confirm conservation everywhere.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review A's paged edge cases (A-W6-D5).",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the paged pool and slot mapping; scatter writes and gather reads; paged == contiguous and the edge cases (15/16/17, reuse).",
+          "**B (6 min):** the OS paging analogy; allocator invariants; block tables and the 48/49 decode rule; the memory-aware scheduler and clean OutOfBlocks.",
+          "**C (6 min):** the benchmark protocol; memory measurement; confidence intervals; the Colab notebook; goodput."
+        ],
+        "cross_review": "A reviews B's memory-aware scheduler, B reviews A's paged edge cases, C reviews A's PagedRunner. Agree in writing (in the PR thread) on the block-table contract before Week 7.",
+        "milestone": "**Week 6 milestone:** A's paged attention produces the same outputs as contiguous; B's block allocator and tables are fully tested (conservation, exhaustion, release); C's benchmark protocol is documented and reproducible on a T4. C tags **v0.6**."
+      },
+      "git": {
+        "branch": "b/w6d6-week6-wrap",
+        "commits": [
+          "docs(notes): add B-W6-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 6 summary (B-W6-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W6-D6 · docs(notes): Week 6 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 6 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What's the contract between Track B's block manager and Track A's paged runner?",
+          "a": "Every scheduled sequence's block_table lists physical blocks in logical order and covers all positions written this step; A computes slots and gathers from it and never allocates or frees."
+        },
+        {
+          "kind": "why",
+          "q": "Why does `pytest --lf` matter during integration weeks?",
+          "a": "After merging several PRs, a few tests may fail. --lf reruns only those, giving a fast loop while fixing, before the full suite confirms everything is green."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "If B's tables lag one token behind A's writes, which test catches it first?",
+          "a": "FakeModelRunner(check_tables=True) in B's tests, and in Week 7 the paged runner's slot computation (IndexError on a position beyond the table)."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Week 7 day first runs A's paged runner with B's real block tables?",
+          "a": "A-W7-D1 (with B-W6-D5's memory-aware scheduler), followed by the end-to-end token-match test on A-W7-D2."
+        }
+      ],
+      "feynman": "In `notes/b/W6D6.md`, explain paged memory end to end, including the half your track didn't build.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W6-D5",
+            "note": "paged edge cases"
+          },
+          {
+            "id": "B-W6-D5",
+            "note": "memory-aware scheduler"
+          },
+          {
+            "id": "C-W6-D5",
+            "note": "goodput"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W7-D1",
+            "note": "Week 7 starts from v0.6"
+          }
+        ]
+      }
     },
     {
       "id": "B-W7-D1",

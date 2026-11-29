@@ -5533,60 +5533,1078 @@
       "track": "C",
       "week": 6,
       "day": 1,
-      "title": "Benchmark methodology: warmup, repeats, variance",
+      "title": "Benchmark methodology: active benchmarking and a written protocol",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Folio's results only matter if someone else could reproduce them and get the same answer. Today you write down the benchmark protocol (what must be fixed, recorded and repeated) and learn to watch a benchmark while it runs, so you know what you're actually measuring.",
+      "explainer": "**Passive vs active benchmarking** (Brendan Gregg). A *passive* benchmark is fire-and-forget: run the tool, copy the number. The problem: you don't know what limited it. Maybe the client was the bottleneck, maybe the machine was swapping, maybe a background update ate the CPU. *Active* benchmarking means watching the system during the run (CPU and GPU utilization, memory, the engine's own stats) and explaining the result before you believe it.\n\n**For Folio, active means:**\n- watch `/v1/engine/stats` (batch size, waiting queue) and `nvidia-smi` or Activity Monitor during the run;\n- check the load generator isn't the bottleneck (its CPU should be low; requests should go out on schedule);\n- sanity-check results against expectations: tokens/s ≈ batch size ÷ step time; TTFT ≈ queueing + prefill time.\n\n**The protocol (`docs/benchmarking.md`)**, every official run must follow it:\n1. **Hardware fixed**: official numbers on one GPU type (Colab/Kaggle T4); laptop numbers are labelled as such.\n2. **Software pinned**: commit hash, torch and transformers versions recorded (environment capture does this).\n3. **Workload fixed**: dataset, sample size n, seed, max-tokens cap, arrival process and rate.\n4. **Warm-up**: ≥ 3 requests (or 30 s) before measuring; not recorded.\n5. **Idle machine**: no other heavy processes; server idle between runs (C-W5-D2's `wait_idle`).\n6. **Sample size**: n ≥ 200 for any p99 claim; smaller runs report p50/p90 only.\n7. **Repeats**: ≥ 3 repeats per configuration; report mean and spread (C-W6-D3).\n8. **One change at a time**: every comparison changes exactly one variable.\n9. **Everything recorded**: config, server config, environment, workload stats, raw records.\n10. **Sanity checks**: zero failed requests (or explained); results consistent with the active observations.\n\n**Today's code.** `bench.run` gains `--repeats` (run the same configuration N times, each with its own results file plus an aggregate, C-W6-D3 adds the statistics) and makes `--warmup 3` the default. Gregg's \"Problem Checklist\" becomes the protocol's checklist section.",
+      "eighty_twenty": {
+        "focus": [
+          "Active benchmarking: watch the system during the run and explain the number.",
+          "The 10-point protocol: fixed hardware/software/workload, warm-up, idle, n ≥ 200 for p99, ≥ 3 repeats, one change at a time, record everything, sanity checks.",
+          "bench.run gains --repeats and a default warm-up."
+        ],
+        "skip": [
+          "Statistical tests between configurations (beyond confidence intervals).",
+          "Profiling tools (Track A, Week 7).",
+          "Multi-machine benchmarks."
+        ]
+      },
+      "resource": {
+        "title": "Active Benchmarking",
+        "author": "Brendan Gregg",
+        "type": "article",
+        "url": "https://www.brendangregg.com/activebenchmarking.html",
+        "locator": "Sections \"Summary\", \"Passive Benchmarking\", \"Active Benchmarking\" and \"Problem Checklist\".",
+        "minutes": 8,
+        "focus": [
+          "The list of things that go wrong with passive benchmarks.",
+          "What active benchmarking asks you to do during the run.",
+          "The problem checklist: reuse it as Folio's protocol checklist."
+        ],
+        "skip": [
+          "The Examples section's specific tools beyond the idea.",
+          "Statistical Analysis (C-W6-D3 covers it)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page (~1,060 words); sections Summary, Passive Benchmarking, Active Benchmarking, Examples, Problem Checklist, Statistical Analysis."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "docs/benchmarking.md",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/run.py",
+            "action": "edit",
+            "note": "--repeats, default --warmup 3, git commit in config"
+          }
+        ],
+        "signatures": "def git_commit() -> str | None:\n    \"\"\"Current commit hash (and '-dirty' if there are uncommitted changes), or None outside a repo.\"\"\"",
+        "tasks": [
+          {
+            "id": "protocol",
+            "text": "Write `docs/benchmarking.md`: the 10-point protocol and a pre-run checklist.",
+            "minutes": 14
+          },
+          {
+            "id": "repeats",
+            "text": "Add `--repeats N` to bench.run (files `<name>-r1.json` …) and make `--warmup 3` the default.",
+            "minutes": 10
+          },
+          {
+            "id": "commit",
+            "text": "Record the git commit (with -dirty) in every results file's config.",
+            "minutes": 5
+          },
+          {
+            "id": "active",
+            "text": "Run one benchmark while watching stats and system monitors; write what you observed in the protocol's example section.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR (reviewers: A and B, so the whole team agrees on the protocol).",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "docs/benchmarking.md (skeleton)",
+            "lang": "markdown",
+            "code": "# Folio benchmark protocol\n\nOfficial numbers follow every rule below. Anything else is labelled \"informal\".\n\n## Rules\n1. Hardware: ...\n2. Software: ...\n<!-- TODO: all 10 rules from the roadmap, each with the exact command or flag that enforces it -->\n\n## Pre-run checklist\n- [ ] Machine idle (no other GPU/CPU-heavy processes)\n- [ ] Server started with the intended flags; `GET /v1/engine/config` checked\n- [ ] Warm-up done\n<!-- TODO: the rest, adapted from Brendan Gregg's problem checklist -->\n\n## Watching a run (active benchmarking)\n<!-- TODO: what to watch (engine stats, GPU/CPU utilization, load-generator CPU) and what each tells you -->\n"
+          }
+        ],
+        "acceptance": [
+          "`docs/benchmarking.md` contains the 10 rules, a pre-run checklist and an active-benchmarking section, approved by A and B.",
+          "`bench.run --repeats 3` writes three results files; warm-up runs by default.",
+          "Every results file records the git commit. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_repeats_write_files",
+            "cases": "In-process fake app, --repeats 3 --n 5 → files -r1, -r2, -r3 exist."
+          },
+          {
+            "name": "test_git_commit_recorded",
+            "cases": "Results config contains a 40-character hash (or ends with -dirty) when run inside the repo."
+          }
+        ],
+        "hints": [
+          "`git rev-parse HEAD` gives the hash; `git status --porcelain` being non-empty means dirty. Use subprocess with a timeout and return None on any error."
+        ]
+      },
+      "git": {
+        "branch": "c/w6d1-bench-protocol",
+        "commits": [
+          "docs(bench): write the benchmark protocol",
+          "feat(bench): add repeats, default warm-up and git commit capture"
+        ],
+        "pr_title": "docs(bench): benchmark protocol and repeats (C-W6-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W6-D1 · docs(bench): benchmark protocol and repeats",
+          "body": "Protocol + --repeats.\n\n- [ ] 10 rules + checklist\n- [ ] repeats\n- [ ] commit recorded\n\nMilestone: Week 6 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Name four things the protocol fixes for every official run.",
+          "a": "Hardware (one GPU type), software versions (commit, torch, transformers), workload (dataset, n, seed, cap, arrivals, rate) and procedure (warm-up, idle machine, repeats)."
+        },
+        {
+          "kind": "why",
+          "q": "Why watch the system during a benchmark instead of just reading the final numbers?",
+          "a": "The number alone doesn't say what limited it. Watching reveals whether the server, the GPU, the client or something unrelated was the bottleneck, so you can trust (or reject) the result and explain it."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if results don't record the git commit?",
+          "a": "Numbers can't be tied to the code that produced them; after later changes nobody knows whether a regression is real or from a different version."
+        },
+        {
+          "kind": "apply",
+          "q": "A run reports 400 tokens/s, but engine stats showed batch size 1 and step time 25 ms. Plausible?",
+          "a": "No: batch 1 at 25 ms/step gives about 40 tokens/s. Something's wrong (token counting, the time window, or which server was measured); investigate before using the number."
+        }
+      ],
+      "feynman": "In `notes/c/W6D1.md`, explain passive vs active benchmarking with an example of a passive result that would have fooled you.",
+      "interview": [
+        {
+          "q": "How do you make performance measurements trustworthy?",
+          "a": "Follow a written protocol: fixed hardware and pinned software, a fixed workload and seed, warm-up, an idle machine, enough samples for the percentiles you report, repeats with variance, one change at a time, and full configuration recorded with results. Benchmark actively: observe the system during runs and sanity-check numbers against expectations before believing them."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W5-D2",
+            "note": "sweeps and wait_idle"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W6-D3",
+            "note": "statistics across repeats"
+          }
+        ]
+      }
     },
     {
       "id": "C-W6-D2",
       "track": "C",
       "week": 6,
       "day": 2,
-      "title": "Memory tracking: CUDA stats, MPS, psutil RSS",
+      "title": "Measuring memory: CUDA, MPS and process RSS",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Folio's central claims are about memory: how many users fit under a cap, how much paging and INT8 save. Those claims need measured memory, not estimates. Today you add a memory monitor to the server and record peak memory in every results file.",
+      "explainer": "**Three kinds of memory, three tools.**\n- **CUDA GPU memory (Colab/Kaggle):** PyTorch's caching allocator tracks what it hands out. `torch.cuda.memory_allocated()` is memory held by live tensors; `torch.cuda.memory_reserved()` is what the allocator has taken from the GPU (allocated + cached free space); `torch.cuda.max_memory_allocated()` is the peak since the last `torch.cuda.reset_peak_memory_stats()`. `nvidia-smi` shows more than `reserved`: it includes the CUDA context (often a few hundred MB) that PyTorch doesn't count.\n- **Apple MPS:** `torch.mps.current_allocated_memory()` and `torch.mps.driver_allocated_memory()`.\n- **CPU:** the process's resident set size (RSS), from `psutil.Process().memory_info().rss`. It includes the Python interpreter, libraries and the model weights when running on CPU.\n\n**Which number answers Folio's questions?** For \"does the engine stay under the cap?\", use what PyTorch allocates (`max_memory_allocated` on CUDA): that's what Folio's budget controls (weights + KV pool + activations). Report the CUDA context and `reserved` separately so readers see the full picture.\n\n**Sampling peaks.** Peak counters exist on CUDA; elsewhere you sample. A small background thread samples every 50 ms and keeps the maximum. The server owns the monitor (it measures the *server's* memory, not the benchmark client's):\n\n```\nPOST /v1/engine/memory/reset   → resets peaks (called by bench.run at the start)\nGET  /v1/engine/memory         → {\"device\": \"cuda\", \"allocated\": …, \"reserved\": …,\n                                   \"peak_allocated\": …, \"rss\": …, \"peak_rss\": …}\n```\n\nbench.run fetches it at the end of a run and stores it under `memory` in the results file.\n\n**Known pitfalls.** `torch.cuda.memory_allocated()` only counts the current device; RSS can include memory the OS hasn't reclaimed; the first CUDA call creates the context, so measure after warm-up. psutil's README (today's reading) shows the basic process-memory calls.",
+      "eighty_twenty": {
+        "focus": [
+          "CUDA: allocated vs reserved vs peak (reset_peak_memory_stats); nvidia-smi also counts the context.",
+          "MPS: current/driver allocated; CPU: process RSS via psutil.",
+          "The server samples its own memory; bench.run resets and records it per run."
+        ],
+        "skip": [
+          "torch.cuda.memory_snapshot visualizations.",
+          "Unified-memory details on Apple Silicon.",
+          "GPU power (Week 10)."
+        ]
+      },
+      "resource": {
+        "title": "psutil: README",
+        "author": "Giampaolo Rodola (GitHub)",
+        "type": "docs",
+        "url": "https://github.com/giampaolo/psutil#example-usages",
+        "locator": "Section \"Example usages\" (the CPU, memory and process-management examples, including `Process.memory_info()`).",
+        "minutes": 5,
+        "focus": [
+          "`psutil.virtual_memory()` for the whole machine.",
+          "`Process().memory_info()` and the `rss` field for one process.",
+          "Getting the current process with `psutil.Process()`."
+        ],
+        "skip": [
+          "Disks, network and sensors examples."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched README.rst from GitHub (~470 words); the 'Example usages' section includes `p.memory_info()`. (The readthedocs API page currently returns 404.)"
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/memory.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/app.py",
+            "action": "edit",
+            "note": "memory endpoints; monitor started in lifespan"
+          },
+          {
+            "path": "folio/bench/run.py",
+            "action": "edit",
+            "note": "reset + record memory"
+          },
+          {
+            "path": "tests/bench/test_memory.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class MemoryMonitor:\n    def __init__(self, interval_s: float = 0.05) -> None: ...\n    def start(self) -> None: ...\n    def stop(self) -> None: ...\n    def reset(self) -> None: ...\n    def snapshot(self) -> dict[str, int | str | None]: ...",
+        "tasks": [
+          {
+            "id": "monitor",
+            "text": "Implement `MemoryMonitor` (device detection, background sampling thread, peaks; use CUDA's own peak counter when available).",
+            "minutes": 13
+          },
+          {
+            "id": "endpoints",
+            "text": "Start it in the server lifespan; add GET /v1/engine/memory and POST /v1/engine/memory/reset.",
+            "minutes": 8
+          },
+          {
+            "id": "record",
+            "text": "bench.run: reset at start, fetch at end, store under `memory` in results.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Test on CPU: allocating a 100 MB tensor raises peak_rss by ≥ ~90 MB; reset lowers the peak.",
+            "minutes": 9
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/memory.py",
+            "lang": "python",
+            "code": "\"\"\"Sample the server process's memory (CUDA, MPS or CPU RSS) and keep peaks.\"\"\"\n\nfrom __future__ import annotations\n\nimport threading\n\nimport psutil\nimport torch\n\n\nclass MemoryMonitor:\n    def __init__(self, interval_s: float = 0.05) -> None:\n        self.interval_s = interval_s\n        self.proc = psutil.Process()\n        self.device = \"cuda\" if torch.cuda.is_available() else \"mps\" if torch.backends.mps.is_available() else \"cpu\"\n        self._peak_rss = 0\n        self._stop = threading.Event()\n        self._thread: threading.Thread | None = None\n\n    def _sample(self) -> None:\n        self._peak_rss = max(self._peak_rss, self.proc.memory_info().rss)\n\n    def _run(self) -> None:\n        while not self._stop.wait(self.interval_s):\n            self._sample()\n\n    def start(self) -> None:\n        self._thread = threading.Thread(target=self._run, daemon=True)\n        self._thread.start()\n\n    def stop(self) -> None:\n        self._stop.set()\n\n    def reset(self) -> None:\n        self._peak_rss = self.proc.memory_info().rss\n        if self.device == \"cuda\":\n            torch.cuda.reset_peak_memory_stats()\n\n    def snapshot(self) -> dict:\n        self._sample()\n        out = {\"device\": self.device, \"rss\": self.proc.memory_info().rss, \"peak_rss\": self._peak_rss}\n        # TODO: cuda -> allocated, reserved, peak_allocated (torch.cuda.max_memory_allocated())\n        # TODO: mps  -> allocated (torch.mps.current_allocated_memory()), driver (driver_allocated_memory())\n        return out\n"
+          }
+        ],
+        "acceptance": [
+          "GET /v1/engine/memory returns device-appropriate fields; reset lowers peaks.",
+          "Every bench.run results file contains a `memory` section from the server.",
+          "The CPU allocation test passes in CI. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_peak_rss_rises",
+            "cases": "Allocate a 100 MB tensor (torch.ones(25_000_000) float32) while the monitor runs → peak_rss rises ≥ 90 MB."
+          },
+          {
+            "name": "test_reset_lowers_peak",
+            "cases": "After freeing the tensor and reset(), peak_rss is below the previous peak."
+          },
+          {
+            "name": "test_memory_endpoint",
+            "cases": "In-process app: GET /v1/engine/memory → 200 with device and peak_rss."
+          },
+          {
+            "name": "test_results_have_memory",
+            "cases": "bench.run against the in-process app → results['memory']['peak_rss'] > 0."
+          }
+        ],
+        "hints": [
+          "RSS doesn't always drop when Python frees memory (the allocator may keep it). That's why reset sets the peak to the *current* RSS rather than zero."
+        ]
+      },
+      "git": {
+        "branch": "c/w6d2-memory-monitor",
+        "commits": [
+          "feat(bench): add server memory monitor",
+          "feat(server): expose memory stats and reset endpoints",
+          "feat(bench): record server memory in results"
+        ],
+        "pr_title": "feat(bench): memory measurement (C-W6-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W6-D2 · feat(bench): memory measurement",
+          "body": "MemoryMonitor + endpoints + results.\n\n- [ ] CUDA/MPS/CPU fields\n- [ ] reset\n- [ ] memory in results\n\nMilestone: Week 6 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Difference between torch.cuda.memory_allocated and memory_reserved?",
+          "a": "allocated: memory held by live tensors; reserved: what PyTorch's caching allocator has taken from the GPU, including cached free blocks (≥ allocated)."
+        },
+        {
+          "kind": "why",
+          "q": "Why must the server, not the benchmark client, measure memory?",
+          "a": "Folio's claims are about the engine's memory (weights, KV pool, activations) in the server process. The client's memory is unrelated and would measure the wrong process."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if peaks aren't reset between runs?",
+          "a": "The peak from an earlier, larger run carries over, so later runs report the wrong (too high) peak and memory comparisons become meaningless."
+        },
+        {
+          "kind": "apply",
+          "q": "nvidia-smi shows 2.6 GB; torch reports 2.1 GB reserved. Where's the rest?",
+          "a": "Mostly the CUDA context (driver and kernels), which PyTorch's allocator doesn't track, plus other processes on the GPU if any."
+        }
+      ],
+      "feynman": "In `notes/c/W6D2.md`, explain which memory number answers \"does Folio stay under its cap?\" and why.",
+      "interview": [
+        {
+          "q": "How do you measure GPU memory usage of a PyTorch service accurately?",
+          "a": "Use PyTorch's allocator stats: memory_allocated (live tensors), memory_reserved (allocator cache) and max_memory_allocated with reset_peak_memory_stats between runs; note that nvidia-smi also includes the CUDA context. Measure inside the serving process after warm-up, sample or use peak counters, and record results alongside performance numbers."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W3-D3",
+            "note": "lifespan"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W7-D1",
+            "note": "memory-cap experiment uses measured peaks"
+          },
+          {
+            "id": "B-W7-D4",
+            "note": "cap invariant checked against measured memory"
+          }
+        ]
+      }
     },
     {
       "id": "C-W6-D3",
       "track": "C",
       "week": 6,
       "day": 3,
-      "title": "Repeats + confidence intervals; environment capture",
+      "title": "Repeats, variance and confidence intervals",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Run the same benchmark twice and you get two different numbers. Before claiming continuous batching is 2.5× better, you need to know how much numbers wobble on their own. Today you aggregate repeats into means with confidence intervals and flag runs that are too noisy to trust.",
+      "explainer": "**Run-to-run variation.** Even with identical settings, results vary: CPU frequency scaling, background processes, thermal throttling, Python's garbage collector, network jitter. A single run can't tell a real 5% improvement from noise.\n\n**Summarize repeats.** For a metric measured in *n* repeats (e.g. TTFT p50 from each of 3 runs):\n- **mean** x̄ = Σxᵢ / n (`statistics.fmean`);\n- **sample standard deviation** s (`statistics.stdev`, which divides by n − 1);\n- **coefficient of variation** CV = s / x̄: noise relative to size.\n\n**A 95% confidence interval** for the mean: `x̄ ± t × s / √n`, where *t* comes from Student's t-distribution with n − 1 degrees of freedom. With few repeats, t is large:\n\n| repeats n | t (95%) |\n|---|---|\n| 3 | 4.303 |\n| 5 | 2.776 |\n| 10 | 2.262 |\n\nExample: TTFT p50 over 3 runs = 0.82, 0.88, 0.85 s → x̄ = 0.850, s = 0.030, CI = 0.850 ± 4.303 × 0.030 / √3 = 0.850 ± **0.075** s. With 3 repeats the interval is wide; that's honest. (Folio hard-codes the small t table instead of adding SciPy as a dependency.)\n\n**Comparing two configurations.** If the 95% intervals don't overlap, the difference is very likely real. If they overlap, run more repeats before claiming anything. (Non-overlap is a conservative rule of thumb, not a formal test; it's what Folio's charts will use.)\n\n**A noise gate.** The protocol (C-W6-D1) adds: if any headline metric's CV across repeats exceeds 10%, the configuration is flagged `noisy` in the aggregate and its numbers aren't used for claims until investigated (active benchmarking: what was the machine doing?).\n\n**Aggregate file.** Alongside `<name>-r1.json … -rN.json`, write `<name>.json` with `schema: folio.results/v1`, `repeats: [paths]` and `aggregate: {metric: {mean, stdev, cv, ci95, n}}`. Charts read aggregates and draw error bars.",
+      "eighty_twenty": {
+        "focus": [
+          "Mean, sample stdev (n − 1), CV = s / mean across repeats.",
+          "95% CI = mean ± t·s/√n; t = 4.303 for 3 repeats (0.85 ± 0.075 s example).",
+          "Non-overlapping CIs → likely real; CV > 10% → flag as noisy."
+        ],
+        "skip": [
+          "Formal hypothesis tests (Welch's t-test).",
+          "Bootstrap intervals.",
+          "Bayesian methods."
+        ]
+      },
+      "resource": {
+        "title": "statistics: Mathematical statistics functions",
+        "author": "Python documentation",
+        "type": "docs",
+        "url": "https://docs.python.org/3/library/statistics.html",
+        "locator": "Sections \"Averages and measures of central location\" and \"Measures of spread\" (the summary tables), then the Function details entries for `fmean`, `stdev` and `variance`.",
+        "minutes": 8,
+        "focus": [
+          "The difference between `stdev` (sample) and `pstdev` (population).",
+          "`fmean` vs `mean` (speed and float handling).",
+          "Which function to use for a small number of repeats (sample statistics)."
+        ],
+        "skip": [
+          "Relations between two inputs, NormalDist recipes and the probability examples."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Averages and measures of central location, Measures of spread, Statistics for relations between two inputs, Function details, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/stats.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/run.py",
+            "action": "edit",
+            "note": "write aggregate after repeats"
+          },
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "error bars from aggregates"
+          },
+          {
+            "path": "tests/bench/test_stats.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "T95 = {2: 12.706, 3: 4.303, 4: 3.182, 5: 2.776, 6: 2.571, 7: 2.447, 8: 2.365, 9: 2.306, 10: 2.262}   # keyed by n (repeats)\n\ndef summarize_repeats(values: list[float]) -> dict[str, float | int | None]: ...   # mean, stdev, cv, ci95, n\ndef aggregate(results: list[dict], metrics: list[str]) -> dict: ...\ndef intervals_overlap(a: dict, b: dict) -> bool: ...",
+        "tasks": [
+          {
+            "id": "stats",
+            "text": "Implement `summarize_repeats` with the t table (n ≥ 2; n = 1 → no CI).",
+            "minutes": 8
+          },
+          {
+            "id": "aggregate",
+            "text": "Implement `aggregate` over results files for the headline metrics (tokens/s, TTFT p50/p99, TPOT p50) and the noisy flag.",
+            "minutes": 10
+          },
+          {
+            "id": "run",
+            "text": "Make `bench.run --repeats N` write the aggregate file.",
+            "minutes": 6
+          },
+          {
+            "id": "plots",
+            "text": "Draw error bars (ci95) in the progression chart when aggregates are given.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below, including the 0.85 ± 0.075 example.",
+            "minutes": 10
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/stats.py",
+            "lang": "python",
+            "code": "\"\"\"Summaries across benchmark repeats: mean, spread and 95% confidence intervals.\"\"\"\n\nfrom __future__ import annotations\n\nimport math\nimport statistics\n\nT95 = {2: 12.706, 3: 4.303, 4: 3.182, 5: 2.776, 6: 2.571, 7: 2.447, 8: 2.365, 9: 2.306, 10: 2.262}\n\n\ndef summarize_repeats(values: list[float]) -> dict:\n    n = len(values)\n    if n == 0:\n        return {\"n\": 0, \"mean\": None, \"stdev\": None, \"cv\": None, \"ci95\": None}\n    mean = statistics.fmean(values)\n    if n == 1:\n        return {\"n\": 1, \"mean\": mean, \"stdev\": None, \"cv\": None, \"ci95\": None}\n    s = statistics.stdev(values)\n    # TODO: t = T95.get(n, 1.96) for n > 10; ci95 = t * s / sqrt(n); cv = s / mean (None if mean == 0)\n    raise NotImplementedError\n\n\ndef intervals_overlap(a: dict, b: dict) -> bool:\n    # TODO: [a.mean - a.ci95, a.mean + a.ci95] overlaps [b.mean - b.ci95, b.mean + b.ci95]\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "summarize_repeats([0.82, 0.88, 0.85]) → mean 0.850, stdev 0.030, ci95 ≈ 0.0745.",
+          "`bench.run --repeats 3` writes an aggregate with mean/stdev/cv/ci95 for headline metrics and a noisy flag.",
+          "The progression chart shows error bars from aggregates. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_ci_example",
+            "cases": "[0.82, 0.88, 0.85] → mean 0.85; stdev 0.03; ci95 4.303 × 0.03 / √3 ≈ 0.0745 (approx 1e-4)."
+          },
+          {
+            "name": "test_single_value",
+            "cases": "[1.0] → n 1, ci95 None."
+          },
+          {
+            "name": "test_noisy_flag",
+            "cases": "Values [1.0, 1.5, 0.6] → cv > 0.10 → aggregate marks noisy."
+          },
+          {
+            "name": "test_overlap",
+            "cases": "(1.0 ± 0.1) vs (1.15 ± 0.1) overlap; (1.0 ± 0.1) vs (1.3 ± 0.1) don't."
+          }
+        ],
+        "hints": [
+          "For n > 10 the t value approaches 1.96; using 1.96 for large n is fine for Folio's purposes."
+        ]
+      },
+      "git": {
+        "branch": "c/w6d3-repeat-stats",
+        "commits": [
+          "feat(bench): aggregate repeats with confidence intervals",
+          "feat(bench): draw error bars from aggregates"
+        ],
+        "pr_title": "feat(bench): repeats and confidence intervals (C-W6-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W6-D3 · feat(bench): repeats and confidence intervals",
+          "body": "Add folio/bench/stats.py.\n\n- [ ] CI example\n- [ ] noisy flag\n- [ ] error bars\n\nMilestone: Week 6 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which t value does Folio use for a 95% CI with 3 repeats?",
+          "a": "4.303 (2 degrees of freedom)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is the confidence interval with 3 repeats so wide?",
+          "a": "With few samples, both the mean and the spread are uncertain; Student's t accounts for that with a large multiplier (4.303 vs 1.96 for many samples). More repeats shrink both t and s/√n."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if you use population stdev (pstdev) for 3 repeats?",
+          "a": "It divides by n instead of n − 1, underestimating the spread, so confidence intervals are too narrow and noise looks like a real difference."
+        },
+        {
+          "kind": "apply",
+          "q": "Config A: 120 ± 8 tokens/s; config B: 131 ± 6. Claim B is faster?",
+          "a": "Intervals [112, 128] and [125, 137] overlap, so not yet. Run more repeats (or reduce noise) before claiming it."
+        }
+      ],
+      "feynman": "In `notes/c/W6D3.md`, explain to a teammate why \"B was 9% faster in one run\" isn't a result, and what would make it one.",
+      "interview": [
+        {
+          "q": "How do you decide whether a benchmark difference is real?",
+          "a": "Repeat each configuration several times under a fixed protocol, compute the mean and sample standard deviation per metric, and form confidence intervals (mean ± t·s/√n). If intervals overlap or the coefficient of variation is high, gather more data or remove noise sources before claiming a difference; report error bars on charts."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W6-D1",
+            "note": "--repeats"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W6-D4",
+            "note": "Colab runs use repeats"
+          }
+        ]
+      }
     },
     {
       "id": "C-W6-D4",
       "track": "C",
       "week": 6,
       "day": 4,
-      "title": "Colab/Kaggle runner notebook; `docs/benchmarking.md` protocol",
+      "title": "Official runs on Colab/Kaggle: the benchmark notebook",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Laptops differ; Folio's official numbers come from one GPU type everyone can access: the T4 on Colab or Kaggle. Today you build the notebook that turns a fresh Colab session into a benchmark run following the protocol, and finalize `docs/benchmarking.md` around it.",
+      "explainer": "**Why Colab/Kaggle.** Free T4 GPUs (16 GB, ~320 GB/s) give every teammate identical hardware for official runs, the most important control in the protocol. The trade-offs, from Colab's FAQ: resources aren't guaranteed, usage limits fluctuate, GPU types can vary, and idle or long sessions get disconnected. Plan for interruptions.\n\n**Design for disconnection.**\n- Each configuration writes its results file as soon as it finishes; a sweep never holds results only in memory.\n- Copy `results/` to Google Drive (or download a zip) after every configuration, not at the end.\n- Make sweeps resumable: skip configurations whose results file already exists (`--skip-existing`).\n\n**The notebook, cell by cell** (kept in the repo as a percent-format script, `notebooks/colab_benchmark.py`, convertible to `.ipynb` with jupytext):\n1. Check the GPU: `!nvidia-smi`; assert the name contains \"T4\" (record it; abort if not, unless deliberately overridden).\n2. Clone the repo at a given commit or tag; `pip install -e .`.\n3. Download the model and data: `bash scripts/download_data.sh --model`, then `python scripts/preprocess_data.py`. On Colab, bandwidth is high, so this takes a minute or two.\n4. Start the server in the background with the configuration under test; wait for `/health`.\n5. Run the sweep or repeats with `--skip-existing`; copy results to Drive after each.\n6. Capture `nvidia-smi` and `/v1/engine/memory` at the end.\n7. Stop the server.\n\n**GPU-specific settings.** On CUDA, run the model in FP16 (or BF16 where supported; the T4 lacks fast BF16, so FP16 is the right choice). Record the dtype in the server config. Remember `torch.cuda.synchronize()` is already handled inside the engine's timing (A-W1-D5's lesson).\n\n**Finalize the protocol.** `docs/benchmarking.md` gets an \"Official runs\" section: the notebook, the exact commands, where results go, and how to label laptop (informal) vs T4 (official) results.",
+      "eighty_twenty": {
+        "focus": [
+          "Official numbers: one GPU type (T4), recorded and asserted.",
+          "Assume disconnects: write per-configuration, copy to Drive often, resumable with --skip-existing.",
+          "A percent-format notebook script in the repo (jupytext converts it); FP16 on T4."
+        ],
+        "skip": [
+          "Paid Colab tiers.",
+          "Multi-GPU Kaggle sessions.",
+          "TPUs."
+        ]
+      },
+      "resource": {
+        "title": "Colab FAQ",
+        "author": "Google Research (Colaboratory)",
+        "type": "docs",
+        "url": "https://research.google.com/colaboratory/faq.html#resource-limits",
+        "locator": "Entries under the resource sections: \"resource-limits\", \"usage-limits\", \"gpu-availability\", \"idle-timeouts\" and \"available-memory\" (page anchors).",
+        "minutes": 7,
+        "focus": [
+          "Why resources aren't guaranteed and limits fluctuate.",
+          "Idle timeouts and maximum session lifetimes.",
+          "Which GPU types may be assigned."
+        ],
+        "skip": [
+          "Drive troubleshooting entries.",
+          "Sharing and storage entries."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the FAQ page and listed its anchors (resource-limits, usage-limits, gpu-availability, idle-timeouts, available-memory, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "notebooks/colab_benchmark.py",
+            "action": "create",
+            "note": "jupytext percent format"
+          },
+          {
+            "path": "folio/bench/sweep.py",
+            "action": "edit",
+            "note": "--skip-existing"
+          },
+          {
+            "path": "docs/benchmarking.md",
+            "action": "edit",
+            "note": "Official runs section"
+          }
+        ],
+        "signatures": "# sweep: --skip-existing  → do not rerun a rate whose results file exists\n# notebook cells: gpu check, clone/install, data, server, sweep, capture, stop",
+        "tasks": [
+          {
+            "id": "skip",
+            "text": "Add `--skip-existing` to the sweep (and repeats).",
+            "minutes": 5
+          },
+          {
+            "id": "notebook",
+            "text": "Write `notebooks/colab_benchmark.py` with the 7 cells (parameters at the top: commit, server flags, rates, n, repeats).",
+            "minutes": 16
+          },
+          {
+            "id": "colab",
+            "text": "Run it once on Colab with a tiny configuration (n 20, 2 rates); confirm results land in Drive.",
+            "minutes": 12
+          },
+          {
+            "id": "docs",
+            "text": "Write the Official runs section in `docs/benchmarking.md`.",
+            "minutes": 5
+          },
+          {
+            "id": "ship",
+            "text": "Commit the notebook script and the T4 results; push; open the PR.",
+            "minutes": 2
+          }
+        ],
+        "starter": [
+          {
+            "path": "notebooks/colab_benchmark.py",
+            "lang": "python",
+            "code": "# %% [markdown]\n# # Folio official benchmark run (Colab / Kaggle T4)\n# Follows docs/benchmarking.md. Convert with: `jupytext --to ipynb notebooks/colab_benchmark.py`\n\n# %% Parameters\nCOMMIT = \"main\"            # tag or commit to benchmark, e.g. \"v0.6\"\nSERVER_FLAGS = \"--runner batched --scheduler continuous --max-num-seqs 16 --dtype float16\"\nRATES = \"0.5,1,2,4\"\nN, REPEATS, TAG = 200, 3, \"continuous-t4\"\n\n# %% 1. GPU check\nimport subprocess\ngpu = subprocess.run([\"nvidia-smi\", \"--query-gpu=name,memory.total,driver_version\", \"--format=csv,noheader\"],\n                     capture_output=True, text=True).stdout.strip()\nprint(gpu)\nassert \"T4\" in gpu, f\"Official runs need a T4, got: {gpu}\"\n\n# %% 2. Clone and install\n# TODO: !git clone https://github.com/sdukea/folio && cd folio && git checkout {COMMIT} && pip install -e .\n\n# %% 3. Model and data\n# TODO: !bash scripts/download_data.sh --model && python scripts/preprocess_data.py\n\n# %% 4. Start the server in the background and wait for /health\n# TODO: subprocess.Popen(...) ; poll http://localhost:8000/health\n\n# %% 5. Run the sweep (resumable) and copy results to Drive after each rate\n# TODO: from google.colab import drive; drive.mount(\"/content/drive\")\n# TODO: python -m folio.bench.sweep --tag {TAG} --rates {RATES} --n {N} --skip-existing ...\n\n# %% 6. Capture nvidia-smi and /v1/engine/memory into results/\n\n# %% 7. Stop the server\n"
+          }
+        ],
+        "acceptance": [
+          "The notebook runs end to end on a Colab T4 for a tiny configuration; results land in Drive and in the repo.",
+          "Sweeps resume after a disconnect with --skip-existing.",
+          "`docs/benchmarking.md` has an Official runs section. **Week 6 milestone (C): documented, reproducible benchmark protocol.**"
+        ],
+        "tests": [
+          {
+            "name": "test_skip_existing",
+            "cases": "In-process fake app: second sweep with --skip-existing doesn't rewrite existing rate files (mtime unchanged)."
+          },
+          {
+            "name": "manual check",
+            "cases": "The committed T4 results files show the GPU name 'Tesla T4' in environment.device_name."
+          }
+        ],
+        "hints": [
+          "On Colab, run shell commands with `!` or `subprocess`; keep the server's stdout in a log file in results/ so it's copied with the results."
+        ]
+      },
+      "git": {
+        "branch": "c/w6d4-colab-notebook",
+        "commits": [
+          "feat(bench): add resumable sweeps",
+          "docs(bench): add Colab benchmark notebook and official-run protocol",
+          "bench: first official T4 results"
+        ],
+        "pr_title": "docs(bench): official T4 benchmark notebook (C-W6-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W6-D4 · docs(bench): official T4 benchmark notebook",
+          "body": "Colab notebook + Official runs docs.\n\n- [ ] end-to-end on T4\n- [ ] resumable\n- [ ] protocol finalized\n\nMilestone: Week 6 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why does the notebook assert the GPU is a T4?",
+          "a": "Official numbers must come from one fixed GPU type; Colab may assign different GPUs, and mixing them would make results incomparable."
+        },
+        {
+          "kind": "why",
+          "q": "Why copy results to Drive after every configuration rather than at the end?",
+          "a": "Colab sessions can disconnect at any time (idle timeouts, usage limits). Copying incrementally means a disconnect loses at most the configuration in progress."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the model runs in BF16 on a T4?",
+          "a": "The T4 (Turing) has no fast BF16 support, so BF16 runs are much slower (or emulated), making results unrepresentative. FP16 is the right dtype there."
+        },
+        {
+          "kind": "apply",
+          "q": "A sweep of 4 rates × 3 repeats disconnects after 7 files. What happens on rerun with --skip-existing?",
+          "a": "The 7 completed configurations are skipped; only the remaining 5 run."
+        }
+      ],
+      "feynman": "In `notes/c/W6D4.md`, explain the official-run workflow to a new teammate, including what to do when Colab disconnects.",
+      "interview": [
+        {
+          "q": "How did you get reproducible GPU benchmarks without dedicated hardware?",
+          "a": "We standardized on one free GPU type (T4 on Colab/Kaggle), asserted it in the notebook, pinned the commit and library versions, followed a written protocol with warm-up and repeats, and made runs resumable and incremental (results saved per configuration to Drive) because free sessions disconnect. Every results file records the environment."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W6-D3",
+            "note": "repeats and aggregates"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W7-D3",
+            "note": "memory-cap experiment runs on the T4"
+          }
+        ]
+      }
     },
     {
       "id": "C-W6-D5",
       "track": "C",
       "week": 6,
       "day": 5,
-      "title": "Goodput + TTFT-SLO attainment computation",
+      "title": "Goodput and SLO attainment",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Throughput counts every token, even ones that arrived too late to be useful. Real services care about requests that met their latency targets. Today you add SLO attainment and goodput, the metrics Track B's scheduling policies (Week 10) will be judged by.",
+      "explainer": "**Service-level objectives.** An [[slo|SLO]] states what \"fast enough\" means, per request, e.g.:\n- TTFT ≤ 2 s (the answer starts promptly), and\n- TPOT ≤ 100 ms (it streams at ≥ 10 tokens/s, faster than reading speed).\n\nA request **attains** its SLO if it meets both. **SLO attainment** of a run = attained requests ÷ all requests (failed requests count as not attained).\n\n**Goodput, as DistServe defines it.** DistServe argues serving systems should maximize *goodput*, \"defined as the maximum request rate that can be served adhering to the SLO attainment goal (say, 90%)\". It's a property of a *sweep*, not one run: increase the rate until attainment drops below the goal; the highest rate that still meets it is the goodput. Throughput can keep rising past that point while users' experience collapses; goodput can't.\n\n**Folio reports both:**\n- per run: `slo_attainment` and `attained_rps` = attained requests ÷ duration (useful within one run);\n- per sweep: `goodput_rps` = the highest tested rate whose attainment ≥ the goal (90% by default), interpolating between the two bracketing rates for a finer estimate.\n\n**Why it matters for Folio's research question.** Memory caps, INT8 and scheduling policies all trade throughput against latency. A configuration that serves 30% more tokens/s but blows TTFT targets under bursts is worse for users. Goodput turns that judgement into one number per configuration, the fairest way to compare them in Week 11's grid.\n\n**SLO values are configuration, not code.** Pass them per run (`--ttft-slo 2 --tpot-slo 0.1`) and record them in the results, because the right targets depend on the use case (a chat UI vs a batch summarizer). DistServe's §2.3 shows why prefill-heavy and decode-heavy applications need different targets, and that prefill and decode phases interfere when they share a GPU: one reason Folio's token budget and policies exist.",
+      "eighty_twenty": {
+        "focus": [
+          "SLO = per-request targets (e.g. TTFT ≤ 2 s and TPOT ≤ 100 ms); attainment = fraction meeting both.",
+          "DistServe goodput = max request rate with attainment ≥ the goal (e.g. 90%): a property of a sweep.",
+          "SLOs are recorded configuration; failures count as not attained."
+        ],
+        "skip": [
+          "DistServe's disaggregated placement algorithms (§4).",
+          "Per-GPU normalization (Folio has one device).",
+          "SLO-aware scheduling (Week 10/12)."
+        ]
+      },
+      "resource": {
+        "title": "DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving (OSDI '24)",
+        "author": "Yinmin Zhong et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2401.09670",
+        "locator": "Section 1 \"Introduction\" (the goodput definition and motivation) and Section 2.3 \"Problems and Opportunities\".",
+        "minutes": 12,
+        "focus": [
+          "The definition of goodput and why it tracks cost per query better than throughput.",
+          "TTFT and TPOT as separate SLOs and how applications weight them.",
+          "Prefill-decode interference when both phases share a GPU."
+        ],
+        "skip": [
+          "Sections 3–4 (placement analysis and algorithms).",
+          "The evaluation."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML; the introduction defines per-GPU goodput as \"the maximum request rate that can be served adhering to the SLO attainment goal (say, 90%)\"; §2.3 Problems and Opportunities present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/slo.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/metrics.py",
+            "action": "edit",
+            "note": "summarize includes SLO fields when SLOs are given"
+          },
+          {
+            "path": "folio/bench/sweep.py",
+            "action": "edit",
+            "note": "goodput in index"
+          },
+          {
+            "path": "tests/bench/test_slo.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def attains(r: RequestRecord, ttft_slo_s: float, tpot_slo_s: float) -> bool: ...\ndef slo_attainment(records: list[RequestRecord], ttft_slo_s: float, tpot_slo_s: float) -> float: ...\ndef goodput_from_sweep(points: list[tuple[float, float]], goal: float = 0.9) -> float | None:\n    \"\"\"points: (rate, attainment) sorted by rate. Highest rate meeting the goal, linearly interpolated at the crossing.\"\"\"",
+        "tasks": [
+          {
+            "id": "attain",
+            "text": "Implement `attains` (TPOT None counts as attained if TTFT does: single-token replies) and `slo_attainment`.",
+            "minutes": 8
+          },
+          {
+            "id": "goodput",
+            "text": "Implement `goodput_from_sweep` with interpolation between the last passing and first failing rate.",
+            "minutes": 9
+          },
+          {
+            "id": "wire",
+            "text": "Add `--ttft-slo/--tpot-slo` to bench.run and sweep; include attainment in summaries and goodput in the sweep index.",
+            "minutes": 10
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below.",
+            "minutes": 9
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR; tell B the metric is ready for B-W10-D4.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/slo.py",
+            "lang": "python",
+            "code": "\"\"\"SLO attainment and DistServe-style goodput.\"\"\"\n\nfrom __future__ import annotations\n\nfrom folio.bench.metrics import RequestRecord, tpot, ttft\n\n\ndef attains(r: RequestRecord, ttft_slo_s: float, tpot_slo_s: float) -> bool:\n    t1, t2 = ttft(r), tpot(r)\n    if t1 is None:                      # failed or produced nothing\n        return False\n    # TODO: t1 <= ttft_slo_s and (t2 is None or t2 <= tpot_slo_s)\n    raise NotImplementedError\n\n\ndef goodput_from_sweep(points, goal=0.9):\n    passing = [r for r, a in points if a >= goal]\n    if not passing:\n        return None\n    # TODO: find the last passing point and the next (failing) point; linearly interpolate the rate\n    #       where attainment crosses `goal`; if no failing point follows, return the last passing rate\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "Attainment counts failures as misses and single-token replies by TTFT only.",
+          "goodput_from_sweep([(0.5, 0.99), (1, 0.95), (2, 0.70)], 0.9) == 1.2 (interpolated).",
+          "Sweep indexes include goodput when SLOs are set. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_attains",
+            "cases": "TTFT 1.5 / TPOT 0.08 with SLOs 2 / 0.1 → True; TTFT 2.5 → False; failed → False."
+          },
+          {
+            "name": "test_attainment_fraction",
+            "cases": "4 records, 3 attaining → 0.75."
+          },
+          {
+            "name": "test_goodput_interpolated",
+            "cases": "[(0.5, 0.99), (1, 0.95), (2, 0.70)], goal 0.9 → 1 + (0.95 − 0.9) / (0.95 − 0.70) × 1 = 1.2."
+          },
+          {
+            "name": "test_goodput_none",
+            "cases": "All points below the goal → None."
+          },
+          {
+            "name": "test_goodput_all_pass",
+            "cases": "All pass → the highest tested rate (lower bound; note it in the index)."
+          }
+        ],
+        "hints": [
+          "Linear interpolation between (r1, a1) passing and (r2, a2) failing: r = r1 + (a1 − goal) / (a1 − a2) × (r2 − r1)."
+        ]
+      },
+      "git": {
+        "branch": "c/w6d5-goodput",
+        "commits": [
+          "feat(bench): add SLO attainment and DistServe goodput",
+          "test(bench): cover attainment and goodput interpolation"
+        ],
+        "pr_title": "feat(bench): SLO attainment and goodput (C-W6-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W6-D5 · feat(bench): SLO attainment and goodput",
+          "body": "Add folio/bench/slo.py.\n\n- [ ] attainment\n- [ ] goodput interpolation\n- [ ] sweep index\n\nMilestone: Week 6 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How does DistServe define goodput?",
+          "a": "The maximum request rate that can be served while meeting the SLO attainment goal (e.g. 90% of requests within their TTFT and TPOT targets)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is goodput a better comparison metric than throughput for Folio's experiments?",
+          "a": "Throughput keeps rising past the point where requests miss their latency targets, rewarding configurations that serve many tokens too slowly. Goodput only counts load that users experience as acceptable, which is what memory caps, INT8 and scheduling are ultimately for."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if failed requests are excluded from the attainment denominator?",
+          "a": "A configuration that fails many requests under load would look better (only its successes are counted), hiding the worst outcome of all."
+        },
+        {
+          "kind": "apply",
+          "q": "Points (1, 0.97), (2, 0.91), (3, 0.60), goal 0.9. Goodput?",
+          "a": "Crossing between 2 and 3: 2 + (0.91 − 0.9)/(0.91 − 0.60) × 1 ≈ 2.03 req/s."
+        }
+      ],
+      "feynman": "In `notes/c/W6D5.md`, explain goodput to a product manager and why a higher throughput can still be worse.",
+      "interview": [
+        {
+          "q": "What is goodput in LLM serving, and why use it?",
+          "a": "Goodput (as defined by DistServe) is the highest request rate a system can sustain while a target fraction of requests (e.g. 90%) meets both TTFT and TPOT SLOs. Unlike throughput, it ignores work delivered too slowly to be useful, so it reflects user-perceived capacity and cost per acceptable query. It's measured by sweeping request rate and finding where SLO attainment drops below the goal."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W5-D2",
+            "note": "sweeps"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W10-D4",
+            "note": "SLO attainment runs"
+          },
+          {
+            "id": "C-W11-D5",
+            "note": "goodput across the grid"
+          }
+        ]
+      }
     },
     {
       "id": "C-W6-D6",
       "track": "C",
       "week": 6,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: paged = contiguous, allocator tested, benchmark protocol, tag v0.6",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 6 builds paged memory from both sides (Track A's tensors, Track B's allocator and tables) plus the benchmark discipline to measure it. They connect for real next week; today you check each half is solid and that the halves agree on the contract: block tables in, slots out.",
+      "resource": {
+        "title": "How to re-run failed tests and maintain state between test runs",
+        "author": "pytest documentation",
+        "type": "docs",
+        "url": "https://docs.pytest.org/en/stable/how-to/cache.html",
+        "locator": "Sections \"Usage\", \"Rerunning only failures or failures first\" and \"Stepwise\".",
+        "minutes": 7,
+        "focus": [
+          "`--lf` (last failed) and `--ff` (failed first).",
+          "`--sw` (stepwise): stop at the first failure and resume from it next time.",
+          "Where the cache lives (.pytest_cache) and why it's gitignored."
+        ],
+        "skip": [
+          "The config.cache API for plugins.",
+          "Inspecting and clearing cache content."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Usage, Rerunning only failures or failures first, …, Stepwise)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 6 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (use `pytest --lf` while fixing failures).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Tag `v0.6` with the first official T4 results and the protocol link in the release note.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review A's PagedRunner (A-W6-D4) against the conformance suite output.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the paged pool and slot mapping; scatter writes and gather reads; paged == contiguous and the edge cases (15/16/17, reuse).",
+          "**B (6 min):** the OS paging analogy; allocator invariants; block tables and the 48/49 decode rule; the memory-aware scheduler and clean OutOfBlocks.",
+          "**C (6 min):** the benchmark protocol; memory measurement; confidence intervals; the Colab notebook; goodput."
+        ],
+        "cross_review": "A reviews B's memory-aware scheduler, B reviews A's paged edge cases, C reviews A's PagedRunner. Agree in writing (in the PR thread) on the block-table contract before Week 7.",
+        "milestone": "**Week 6 milestone:** A's paged attention produces the same outputs as contiguous; B's block allocator and tables are fully tested (conservation, exhaustion, release); C's benchmark protocol is documented and reproducible on a T4. C tags **v0.6**."
+      },
+      "git": {
+        "branch": "c/w6d6-week6-wrap",
+        "commits": [
+          "docs(notes): add C-W6-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 6 summary (C-W6-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W6-D6 · docs(notes): Week 6 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 6 · Labels: integration"
+        },
+        "tag": "v0.6"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What's the contract between Track B's block manager and Track A's paged runner?",
+          "a": "Every scheduled sequence's block_table lists physical blocks in logical order and covers all positions written this step; A computes slots and gathers from it and never allocates or frees."
+        },
+        {
+          "kind": "why",
+          "q": "Why does `pytest --lf` matter during integration weeks?",
+          "a": "After merging several PRs, a few tests may fail. --lf reruns only those, giving a fast loop while fixing, before the full suite confirms everything is green."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "If B's tables lag one token behind A's writes, which test catches it first?",
+          "a": "FakeModelRunner(check_tables=True) in B's tests, and in Week 7 the paged runner's slot computation (IndexError on a position beyond the table)."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Week 7 day first runs A's paged runner with B's real block tables?",
+          "a": "A-W7-D1 (with B-W6-D5's memory-aware scheduler), followed by the end-to-end token-match test on A-W7-D2."
+        }
+      ],
+      "feynman": "In `notes/c/W6D6.md`, explain paged memory end to end, including the half your track didn't build.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W6-D5",
+            "note": "paged edge cases"
+          },
+          {
+            "id": "B-W6-D5",
+            "note": "memory-aware scheduler"
+          },
+          {
+            "id": "C-W6-D5",
+            "note": "goodput"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W7-D1",
+            "note": "Week 7 starts from v0.6"
+          }
+        ]
+      }
     },
     {
       "id": "C-W7-D1",
