@@ -9439,8 +9439,8 @@
         ],
         "unblocks": [
           {
-            "id": "C-W13-D2",
-            "note": "final design.md"
+            "id": "C-W13-D3",
+            "note": "final README and design.md"
           }
         ]
       }
@@ -11488,7 +11488,7 @@
         ],
         "unblocks": [
           {
-            "id": "C-W13-D1",
+            "id": "C-W13-D2",
             "note": "final charts"
           }
         ]
@@ -12481,7 +12481,7 @@
         "unblocks": [
           {
             "id": "C-W13-D1",
-            "note": "final charts"
+            "note": "final runs include it"
           }
         ]
       }
@@ -12652,7 +12652,7 @@
         "unblocks": [
           {
             "id": "C-W13-D1",
-            "note": "final charts"
+            "note": "final runs include it"
           }
         ]
       }
@@ -12790,7 +12790,157 @@
       "title": "Final runs on the benchmark GPU",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Today the release candidate is tagged and every official benchmark is rerun at it: progression, memory cap, latency, the grid and goodput, energy. Tomorrow's final charts and the README are built only from these results.",
+      "explainer": "**Week 13 rule: no new features.** Only fixes, final runs, documentation and rehearsal. Anything not on main by Day 1 is described as future work, not squeezed in.\n\n**Tag the RC first.** After confirming main is green, C tags `v1.0-rc1` and announces it. From now on, every final result records that commit.\n\n**The final suite** is the full-suite notebook (C-W9-D5) plus the grid harness (C-W11-D1), split across the three developers' sessions:\n- progression (naive → paged), memory cap (FP16/INT8/INT4 at 3 caps), latency sweep;\n- the grid (precision × users × cap) and the goodput grid;\n- energy vs users (if it survived the cut list);\n- second workloads only if they're part of the final claims.\n\n**Manifest.** `results/final/MANIFEST.md` lists every final results directory, its experiment file, commit, runtime, GPU, who ran it, and any reruns with reasons. The README links to it.\n\n**Reproducibility checklist** (today's reading). Go through Pineau's checklist for every reported experiment: settings, number of runs, statistics definitions, infrastructure, code. Each item is either satisfied in `docs/benchmarking.md` / the results files, or marked not applicable with a reason.\n\n**Freeze.** Once the manifest is complete, results are frozen: changing a number later requires a new RC and rerunning the affected experiment.",
+      "eighty_twenty": {
+        "focus": [
+          "Tag v1.0-rc1; all final results record it.",
+          "Final suite split across sessions; MANIFEST.md lists every result, commit, GPU and rerun.",
+          "Tick the reproducibility checklist; freeze results."
+        ],
+        "skip": [
+          "New experiments not already in the plan.",
+          "Optimizations.",
+          "Stretch features left on branches."
+        ]
+      },
+      "resource": {
+        "title": "The Machine Learning Reproducibility Checklist (v2.0)",
+        "author": "Joelle Pineau",
+        "type": "paper",
+        "url": "https://www.cs.mcgill.ca/~jpineau/ReproducibilityChecklist.pdf",
+        "locator": "The whole 2-page checklist, focusing on \"For all reported experimental results\" and \"For all shared code\".",
+        "minutes": 6,
+        "focus": [
+          "What a reader needs to reproduce a number.",
+          "Statistics and number of runs.",
+          "Shared code and data specifications."
+        ],
+        "skip": [
+          "Theoretical claims."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Downloaded the 2-page PDF (v2.0, Apr. 7 2020) and extracted its text with pdftotext; it lists checks for models and algorithms, theoretical claims, datasets, shared code, and reported experimental results."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/final/",
+            "action": "create"
+          },
+          {
+            "path": "results/final/MANIFEST.md",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "tag",
+            "text": "Confirm main is green; tag v1.0-rc1; announce.",
+            "minutes": 4
+          },
+          {
+            "id": "runs",
+            "text": "Launch the final suite across sessions (with A and B).",
+            "minutes": 16
+          },
+          {
+            "id": "manifest",
+            "text": "Write MANIFEST.md as runs complete.",
+            "minutes": 10
+          },
+          {
+            "id": "checklist",
+            "text": "Go through the checklist for every experiment; fix gaps; freeze.",
+            "minutes": 10
+          }
+        ],
+        "acceptance": [
+          "v1.0-rc1 is tagged; every official experiment has final results at it.",
+          "results/final/MANIFEST.md lists all of them with commit, GPU, runner and reruns.",
+          "The reproducibility checklist is satisfied for every reported experiment."
+        ],
+        "tests": [
+          {
+            "name": "manifest check",
+            "cases": "Script: every directory in MANIFEST.md exists and every results file records the RC commit."
+          },
+          {
+            "name": "spec inputs",
+            "cases": "results/charts/spec.json points only at results/final/ inputs."
+          }
+        ],
+        "hints": [
+          "Point the chart spec at results/final/ today, so tomorrow's charts can't accidentally use older results."
+        ]
+      },
+      "git": {
+        "branch": "c/w13d1-final-runs",
+        "commits": [
+          "chore(release): tag v1.0-rc1",
+          "bench: final official runs and manifest"
+        ],
+        "pr_title": "bench: final official runs (C-W13-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W13-D1 · bench: final official runs",
+          "body": "Final C runs at the release candidate commit.\n\n- [ ] runs complete\n- [ ] env recorded\n- [ ] checklist ticked\n\nMilestone: Week 13 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does MANIFEST.md record for each final result?",
+          "a": "Its directory, experiment file, commit, runtime, GPU, who ran it, and any reruns with reasons."
+        },
+        {
+          "kind": "why",
+          "q": "Why freeze results after the manifest is complete?",
+          "a": "So charts, README and design doc all describe the same frozen data; any change after that must go through a new RC and reruns, visibly."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if the chart spec still references Week 11 results?",
+          "a": "Final charts would mix old and new numbers, contradicting the README table and the manifest."
+        },
+        {
+          "kind": "apply",
+          "q": "A bug fix lands after rc1 and affects INT8 latency only. What's rerun?",
+          "a": "Tag rc2 and rerun the experiments involving INT8 latency (latency sweep, grid INT8 cells, goodput INT8), recording rc2 in the manifest; FP16-only results can stay at rc1 if the fix doesn't touch their code path, stated explicitly."
+        }
+      ],
+      "feynman": "In `notes/c/W13D1.md`, list every final number your track owns and where its results file is.",
+      "interview": [
+        {
+          "q": "How did you produce your final results?",
+          "a": "We tagged a release candidate, reran every official experiment at that commit on the target GPU from fresh environments, recorded commit, GPU and settings in each results file and a manifest, checked every reported experiment against an ML reproducibility checklist, and froze the results before generating charts and the README from them."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W12-D6",
+            "note": "v0.12"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D2",
+            "note": "final charts"
+          }
+        ]
+      }
     },
     {
       "id": "C-W13-D2",
@@ -12800,7 +12950,167 @@
       "title": "Final charts",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "The charts are what most readers will actually look at. Today every chart is regenerated from the frozen final results, checked against figure rules, and pared down to the set the README and design doc need: each with one message and an honest caption.",
+      "explainer": "**Week 13 rule: no new features.** Only fixes, final runs, documentation and rehearsal. Anything not on main by Day 1 is described as future work, not squeezed in.\n\n**Proportional ink** (today's reading). Wilke's principle: when a shaded area represents a value, its size must be proportional to that value. Bars must start at zero on a linear axis (a bar from 50 to 70 visually claims a huge difference); on log axes, bars are misleading because there's no zero, so use points instead. Folio's memory chart (bars of users) starts at zero; the latency chart (log scale) uses points and lines.\n\n**The final chart set** (decide with A and B; fewer is better):\n1. Progression: throughput from naive to paged (the engineering story).\n2. Memory: max users per cap and precision (the research headline).\n3. Latency vs rate with goodput (user experience).\n4. Research trade-off summary (users vs tokens/J vs perplexity Δ).\n5. Quality vs memory (A).\n6. Policy comparison (B).\n7. Energy vs users (if kept).\n\n**For each chart:** regenerate from `results/final/` via the spec; check it against the figure checklist (message in title, caption says what bars mean and the source, units on axes, zero baselines for bars, consistent dtype colours, readable at README width); render PNG for the README and SVG for the docs.\n\n**Run the charts workflow** (C-W8-D3) on main after merging, and compare its artifact to the committed charts: they must be identical.",
+      "eighty_twenty": {
+        "focus": [
+          "Proportional ink: bars start at zero; no bars on log axes.",
+          "A small final set (≈ 7 charts), each one message, from results/final/.",
+          "Figure checklist per chart; the charts workflow reproduces them exactly."
+        ],
+        "skip": [
+          "New chart types.",
+          "Animated or interactive charts.",
+          "Slides (C-W13-D4)."
+        ]
+      },
+      "resource": {
+        "title": "Fundamentals of Data Visualization, Chapter 17 \"The principle of proportional ink\"",
+        "author": "Claus O. Wilke",
+        "type": "article",
+        "url": "https://clauswilke.com/dataviz/proportional-ink.html",
+        "locator": "Sections 17.1 \"Visualizations along linear axes\" and 17.2 \"Visualizations along logarithmic axes\".",
+        "minutes": 8,
+        "focus": [
+          "Why bars must start at zero.",
+          "When to use points instead of bars.",
+          "The problem with bars on log scales."
+        ],
+        "skip": [
+          "17.3 direct area visualizations."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the chapter; headings 17.1 Visualizations along linear axes, 17.2 Visualizations along logarithmic axes, 17.3 Direct area visualizations."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/charts/spec.json",
+            "action": "edit",
+            "note": "final set, results/final inputs"
+          },
+          {
+            "path": "results/charts/",
+            "action": "edit",
+            "note": "regenerated PNG/SVG"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "select",
+            "text": "Agree on the final chart set with A and B; prune the spec.",
+            "minutes": 5
+          },
+          {
+            "id": "regen",
+            "text": "Regenerate every chart from results/final/.",
+            "minutes": 8
+          },
+          {
+            "id": "review",
+            "text": "Check each chart against the checklist (proportional ink, captions, units, colours); fix plot code.",
+            "minutes": 17
+          },
+          {
+            "id": "workflow",
+            "text": "Merge, run the charts workflow, compare its artifact with committed charts.",
+            "minutes": 10
+          }
+        ],
+        "acceptance": [
+          "The final chart set is generated from results/final/ via the spec.",
+          "Each chart passes the checklist (bars at zero, captions with CI meaning and source, consistent colours).",
+          "The charts workflow's artifact matches the committed charts."
+        ],
+        "tests": [
+          {
+            "name": "test_spec_final_inputs",
+            "cases": "Every spec input path starts with results/final/."
+          },
+          {
+            "name": "test_bars_zero",
+            "cases": "Bar charts in plots.py set ylim bottom to 0 (helper returns the figure)."
+          }
+        ],
+        "hints": [
+          "Look at each chart at the width it will appear in the README (about 800 px); shrink-test catches tiny fonts."
+        ]
+      },
+      "git": {
+        "branch": "c/w13d2-final-charts",
+        "commits": [
+          "feat(bench): final chart set from frozen results",
+          "docs(bench): final chart captions"
+        ],
+        "pr_title": "feat(bench): final charts (C-W13-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W13-D2 · feat(bench): final charts",
+          "body": "Final charts.\n\n- [ ] final set\n- [ ] checklist\n- [ ] workflow matches\n\nMilestone: Week 13 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "State the principle of proportional ink.",
+          "a": "When a shaded area represents a value, its size must be proportional to that value; bars on linear axes must start at zero."
+        },
+        {
+          "kind": "why",
+          "q": "Why use points rather than bars on a log-scale latency chart?",
+          "a": "A log axis has no zero, so bar lengths aren't proportional to values and mislead; points and lines don't imply an area."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What does a bar chart of users starting at 30 do to a 70 vs 137 comparison?",
+          "a": "Bars of 40 and 107 visual units exaggerate the ratio (2.7× instead of 1.96×)."
+        },
+        {
+          "kind": "apply",
+          "q": "Which final chart carries the research headline?",
+          "a": "The memory chart: max simultaneous users per cap and precision."
+        }
+      ],
+      "feynman": "In `notes/c/W13D2.md`, explain the message of each final chart in one sentence.",
+      "interview": [
+        {
+          "q": "How did you make your charts trustworthy?",
+          "a": "Every chart is generated by code from frozen, versioned results files through a declarative spec, reproduced by a CI workflow, with captions stating what uncertainty marks mean and the data source, bars starting at zero, points on log scales, and consistent colours per configuration across all charts."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W13-D1",
+            "note": "final results"
+          },
+          {
+            "id": "A-W13-D1",
+            "note": "final quality"
+          },
+          {
+            "id": "B-W13-D1",
+            "note": "final policy runs"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D3",
+            "note": "README embeds them"
+          }
+        ]
+      }
     },
     {
       "id": "C-W13-D3",
@@ -12810,27 +13120,476 @@
       "title": "README with charts",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "The README is the project's front door for recruiters and reviewers. Today it gets its final form: the problem and result in the first screen, the final charts, a generated results table, architecture, reproduction steps and an honest limitations section.",
+      "explainer": "**Week 13 rule: no new features.** Only fixes, final runs, documentation and rehearsal. Anything not on main by Day 1 is described as future work, not squeezed in.\n\n**How GitHub shows a README** (today's reading). GitHub renders the README on the repository's front page, generates a table of contents from headings automatically, supports **relative links and image paths** (so `results/charts/memory.png` works on every branch and fork), and gives every heading an anchor for section links.\n\n**The final README structure** (first screen matters most):\n1. **Title + one-line description** + badges (CI, license).\n2. **The result, first:** one sentence with the headline numbers (users served at 2 GiB for FP16 vs INT8 vs INT4, goodput gain, perplexity Δ), and the memory chart directly under it.\n3. **What Folio is:** 3–4 sentences: an LLM inference server for edge-sized GPUs built from scratch (model, paged KV cache, scheduler, OpenAI-compatible API, benchmarks), and the research question.\n4. **Results:** the final charts with one-sentence takeaways; the generated results table (C-W8-D4) from final results; link to results/final/MANIFEST.md.\n5. **Architecture:** the context diagram and a short tour, linking to docs/design.md.\n6. **Quickstart and Reproduce:** exact commands; the Colab notebook link.\n7. **Limitations:** one model, one GPU type, synthetic fixed-concurrency workloads for capacity, GPU-only energy.\n8. **Team and acknowledgements** (resources that taught you: link the roadmap).\n\n**Recruiter test.** Ask someone outside the team to read only the first screen for 30 seconds, then tell you what Folio does and its main result. If they can't, rewrite the top.",
+      "eighty_twenty": {
+        "focus": [
+          "Result first: headline numbers and the memory chart in the first screen.",
+          "Relative image paths and links; generated results table from results/final/.",
+          "Architecture, reproduce, limitations; the 30-second recruiter test."
+        ],
+        "skip": [
+          "Badges beyond CI and license.",
+          "A separate website.",
+          "The blog post (tomorrow's outline)."
+        ]
+      },
+      "resource": {
+        "title": "About the repository README file",
+        "author": "GitHub Docs",
+        "type": "docs",
+        "url": "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-readmes",
+        "locator": "Sections \"About READMEs\", \"Auto-generated table of contents for markdown files\", \"Section links in markdown files and blob pages\" and \"Relative links and image paths in markdown files\".",
+        "minutes": 6,
+        "focus": [
+          "Where GitHub looks for the README.",
+          "Relative links and images that work on every branch.",
+          "Section anchors and the automatic table of contents."
+        ],
+        "skip": [
+          "Wikis."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings About READMEs, Auto-generated table of contents for markdown files, Section links in markdown files and blob pages, Relative links and image paths in markdown files, Wikis."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "README.md",
+            "action": "edit",
+            "note": "final structure"
+          },
+          {
+            "path": "docs/diagrams/context.svg",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "top",
+            "text": "Write the title, headline-result sentence and memory chart (first screen).",
+            "minutes": 8
+          },
+          {
+            "id": "body",
+            "text": "Results (charts + takeaways + generated table), architecture with context diagram, reproduce, limitations.",
+            "minutes": 18
+          },
+          {
+            "id": "table",
+            "text": "Regenerate the results table from results/final/; drift test passes.",
+            "minutes": 4
+          },
+          {
+            "id": "test",
+            "text": "30-second recruiter test with someone outside the team; fix the top.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR (A and B review).",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "The README's first screen states what Folio is and its headline result, with the memory chart.",
+          "All final charts appear with takeaways; the results table is generated from results/final/ (drift test green).",
+          "Reproduce and limitations sections are complete; an outsider passed the 30-second test."
+        ],
+        "tests": [
+          {
+            "name": "test_readme_in_sync",
+            "cases": "README results table equals the generated table from results/final/."
+          },
+          {
+            "name": "link check",
+            "cases": "Every relative link and image path in README.md exists."
+          }
+        ],
+        "hints": [
+          "Keep the headline sentence under 35 words and put the numbers in it; adjectives go."
+        ]
+      },
+      "git": {
+        "branch": "c/w13d3-readme-final",
+        "commits": [
+          "docs: final README with results, charts and reproduction"
+        ],
+        "pr_title": "docs: final README (C-W13-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W13-D3 · docs: final README",
+          "body": "Final README.\n\n- [ ] result first\n- [ ] generated table\n- [ ] recruiter test\n\nMilestone: Week 13 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What must the README's first screen contain?",
+          "a": "What Folio is in one line, the headline result with numbers, and the memory chart."
+        },
+        {
+          "kind": "why",
+          "q": "Why use relative image paths in the README?",
+          "a": "They resolve on every branch and fork on GitHub, so charts don't break when the repo is viewed elsewhere."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if the README's table is edited by hand after generation?",
+          "a": "The drift test fails in CI, or worse (without it) the README silently disagrees with the results."
+        },
+        {
+          "kind": "apply",
+          "q": "Draft the headline sentence with placeholders.",
+          "a": "\"On a 16 GB T4 capped at 2 GiB, Folio's INT8 KV cache serves N vs M simultaneous users (FP16) with X% higher goodput and a Y% perplexity increase.\""
+        }
+      ],
+      "feynman": "In `notes/c/W13D3.md`, write the 30-second spoken version of the README's first screen.",
+      "interview": [
+        {
+          "q": "Tell me about this project in 30 seconds.",
+          "a": "Folio is an LLM inference server we built from scratch for edge-sized GPUs: our own Qwen2.5 forward pass, a paged and quantized KV cache, a continuous-batching scheduler with memory-aware admission, an OpenAI-compatible API and a reproducible benchmark suite. Under a 2 GiB memory cap on a T4, INT8 KV serves about twice as many simultaneous users as FP16 at a small quality cost (quote final numbers)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W13-D2",
+            "note": "final charts"
+          },
+          {
+            "id": "C-W9-D4",
+            "note": "ADRs"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D4",
+            "note": "demo uses the README story"
+          }
+        ]
+      }
     },
     {
       "id": "C-W13-D4",
       "track": "C",
       "week": 13,
       "day": 4,
-      "title": "Demo video script + blog outline",
+      "title": "Demo video script and blog outline",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Recruiters and reviewers will spend three minutes on Folio, not three hours. Today you write the script for a three-minute demo video and the outline of a blog post: both built around one memorable idea and one live example.",
+      "explainer": "**What to say** (today's reading). Peyton Jones, Hughes and Launchbury's advice for research talks: decide **who the audience is** and **what one thing they should remember**, and tell them that thing explicitly; **use examples** (the most important single point in their paper); and **prune**: say enough to convey the idea without overwhelming, going deep on one part rather than shallow on everything.\n\n**The one thing:** \"Under a fixed memory cap, the KV cache decides how many people an edge GPU can serve, and quantizing it nearly doubles that number at a small quality cost.\"\n\n**The 3-minute demo script** (`docs/demo/script.md`, with timings):\n- 0:00–0:20: the problem: an edge GPU with limited memory, many users; the question.\n- 0:20–1:20: **live example:** start Folio with `--memory 2GiB --kv-dtype fp16`, fire the burst generator at 80 users, show 429s and the memory gauge at the cap; restart with `--kv-dtype int8`, same burst, all served. Terminal plus `/v1/engine/memory` on screen.\n- 1:20–2:20: the charts: memory (users per precision), latency/goodput, quality cost.\n- 2:20–2:50: how it's built (one diagram), from scratch, tested against HF.\n- 2:50–3:00: the one thing, again, and the repo link.\n\n**Blog outline** (`docs/demo/blog-outline.md`): title; the hook (the live example as a story); what we built in five short sections (model, paged cache, scheduler, quantization, benchmarking); the results with three charts; what surprised us; limitations; what we'd do next. Bullet points only today; the post itself is optional after the project.\n\n**Record a rough take** of the live example section to check timing; the polished video can wait until after v1.0.",
+      "eighty_twenty": {
+        "focus": [
+          "One audience, one memorable idea, stated explicitly.",
+          "Examples beat abstractions: a live FP16 vs INT8 burst at the cap.",
+          "A timed 3-minute script and a bullet-point blog outline; prune."
+        ],
+        "skip": [
+          "Video editing.",
+          "Writing the full blog post.",
+          "Slides beyond the final charts."
+        ]
+      },
+      "resource": {
+        "title": "How to give a good research talk",
+        "author": "Simon Peyton Jones, John Hughes, John Launchbury (SIGPLAN Notices, 1993)",
+        "type": "paper",
+        "url": "https://simon.peytonjones.org/assets/pdfs/giving-a-talk.pdf",
+        "locator": "Section 2 \"What to say\", including 2.1 \"Using examples\" and 2.2 \"Pruning: saying enough without saying too much\".",
+        "minutes": 8,
+        "focus": [
+          "The audience and the one-thing questions.",
+          "Why examples matter most.",
+          "Non-uniform depth: deep on one part, light on the rest."
+        ],
+        "skip": [
+          "Section 3 on overhead projectors (dated advice)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Downloaded the 4-page PDF (SIGPLAN Notices 28(11), 1993) and extracted its text; sections include 2 What to say, 2.1 Using examples, 2.2 Pruning: saying enough without saying too much, 3 Visual aids."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "docs/demo/script.md",
+            "action": "create"
+          },
+          {
+            "path": "docs/demo/blog-outline.md",
+            "action": "create"
+          },
+          {
+            "path": "scripts/demo_burst.sh",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "script",
+            "text": "Write the timed 3-minute script around the one thing.",
+            "minutes": 12
+          },
+          {
+            "id": "demo",
+            "text": "Write scripts/demo_burst.sh (start server per dtype, fire the 80-user burst, show memory).",
+            "minutes": 10
+          },
+          {
+            "id": "take",
+            "text": "Record a rough take of the live section on the T4; adjust timings.",
+            "minutes": 8
+          },
+          {
+            "id": "outline",
+            "text": "Write the blog outline; commit, push, open the PR.",
+            "minutes": 10
+          }
+        ],
+        "acceptance": [
+          "docs/demo/script.md is a timed 3-minute script with a live FP16 vs INT8 example and one stated takeaway.",
+          "scripts/demo_burst.sh reproduces the live example in one command per dtype.",
+          "docs/demo/blog-outline.md outlines the post."
+        ],
+        "tests": [
+          {
+            "name": "demo dry run",
+            "cases": "demo_burst.sh fp16 shows refusals at 80 users under 2 GiB; int8 serves all 80."
+          },
+          {
+            "name": "timing",
+            "cases": "Rough take of the live section ≤ 60 s."
+          }
+        ],
+        "hints": [
+          "Choose the burst size between the FP16 and INT8 capacities (70 and 137 at 1,024 tokens), so the contrast is unmistakable: 80–100 users works."
+        ]
+      },
+      "git": {
+        "branch": "c/w13d4-demo-script",
+        "commits": [
+          "docs(demo): three-minute demo script and blog outline",
+          "chore(demo): one-command FP16 vs INT8 burst demo"
+        ],
+        "pr_title": "docs(demo): demo script and blog outline (C-W13-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W13-D4 · docs(demo): demo script and blog outline",
+          "body": "Demo script + blog outline.\n\n- [ ] timed script\n- [ ] demo_burst.sh\n- [ ] outline\n\nMilestone: Week 13 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What two questions should you answer before writing a talk?",
+          "a": "Who is my primary audience, and if they remember only one thing, what should it be?"
+        },
+        {
+          "kind": "why",
+          "q": "Why choose a burst of 80 users for the demo?",
+          "a": "It's above FP16's capacity (70) and below INT8's (137) at 2 GiB, so FP16 visibly refuses users while INT8 serves them all."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with a demo that walks through every component equally?",
+          "a": "It's shallow everywhere and memorable nowhere; pruning to one live example and one idea makes it stick."
+        },
+        {
+          "kind": "apply",
+          "q": "Write the demo's final sentence.",
+          "a": "\"Quantizing the KV cache nearly doubles how many people an edge GPU can serve under a fixed memory cap, at a small quality cost. The code and every number are in the repo.\""
+        }
+      ],
+      "feynman": "In `notes/c/W13D4.md`, deliver the 3-minute demo aloud once and note where you ran over.",
+      "interview": [
+        {
+          "q": "If you had three minutes to demo the project, what would you show?",
+          "a": "One live contrast: the same 80-user burst against Folio under a 2 GiB cap with an FP16 KV cache (users refused at the cap) and then INT8 (all served), followed by the memory, goodput and quality charts and a one-line architecture summary, ending with the single takeaway."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W13-D3",
+            "note": "README story"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D5",
+            "note": "rehearsal"
+          }
+        ]
+      }
     },
     {
       "id": "C-W13-D5",
       "track": "C",
       "week": 13,
       "day": 5,
-      "title": "Q&A rehearsal + resume bullet",
+      "title": "Q&A rehearsal and resume bullets",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Today you rehearse Track C's interview questions aloud with a teammate as interviewer, then write your resume bullets from the final results, so both the story and the numbers are ready for v1.0.",
+      "explainer": "**Retrieval practice** (today's reading). Pulling information out of memory (answering questions without looking) strengthens learning far more than re-reading. That's why the roadmap has had check questions every day, and why today is a rehearsal, not a review.\n\n**The format** (with one teammate as interviewer, 40 minutes):\n1. **10 questions from the Q&A bank** for your track, chosen at random by the interviewer, answered aloud without notes, 2 minutes each. The interviewer scores each: clear / partly / missed.\n2. **Follow-ups:** for each answer, the interviewer asks one \"why?\" or \"what if?\" from the day cards' check questions.\n3. **Debrief:** for every partly/missed answer, find the day card, reread its explainer, and write a better answer in your notes.\n\n**Topics to make sure you can explain for Track C:** the OpenAI-compatible API and SSE; the async bridge and to_thread; metric definitions (TTFT, TPOT, ITL, E2E); arrival processes and trace replay; percentiles, CIs and the benchmark protocol; SLO attainment and goodput; energy and tokens per joule; the experiment grid and its results.\n\n**Then the resume part (last 10 minutes, shortened rehearsal):** write 3 bullets with numbers from results/final/ (e.g. \"Designed a reproducible benchmark and experiment harness (YAML grid, CIs, energy via NVML) that measured a 1.96× gain in concurrent users and X% goodput gain for INT8 KV under a 2 GiB cap on a T4\"), a project line and a 60-second pitch, in `notes/c/resume.md`.\n\n**Numbers you must know cold:** model shape (24 layers, 14/2 heads, head_dim 64), bytes per token (12,288 / 6,336 / 3,264), block size and bytes per block, max users at 2 GiB per precision, perplexity Δ, goodput, and your track's headline result.",
+      "eighty_twenty": {
+        "focus": [
+          "Retrieval practice: answer without notes, then fix the gaps.",
+          "10 random Q&A-bank questions + follow-ups, scored, then debriefed.",
+          "Know the key numbers cold."
+        ],
+        "skip": [
+          "Memorizing answers word for word.",
+          "Questions from other tracks (tomorrow).",
+          "New material."
+        ]
+      },
+      "resource": {
+        "title": "Why retrieval practice works",
+        "author": "retrievalpractice.org (Pooja K. Agarwal)",
+        "type": "article",
+        "url": "https://www.retrievalpractice.org/why-it-works",
+        "locator": "The page's introduction (\"What is retrieval practice?\") and its summary of the research.",
+        "minutes": 6,
+        "focus": [
+          "What retrieval practice is.",
+          "Why recalling beats re-reading.",
+          "How to use it in a rehearsal."
+        ],
+        "skip": [
+          "Classroom-specific material."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; it introduces retrieval practice (\"What is retrieval practice?\") and the research on why recalling information strengthens learning."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "notes/c/qa-rehearsal.md",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "pick",
+            "text": "Interviewer picks 10 random questions for your track from the Q&A bank.",
+            "minutes": 3
+          },
+          {
+            "id": "answer",
+            "text": "Answer aloud, 2 minutes each, with one follow-up each; interviewer scores.",
+            "minutes": 25
+          },
+          {
+            "id": "debrief",
+            "text": "For every partly/missed answer, reread the day card and write a better answer.",
+            "minutes": 12
+          }
+        ],
+        "acceptance": [
+          "10 questions answered aloud with scores recorded in qa-rehearsal.md.",
+          "Every partly/missed answer has a rewritten answer with the day card it came from.",
+          "Key numbers listed from memory and checked."
+        ],
+        "tests": [
+          {
+            "name": "rehearsal record",
+            "cases": "qa-rehearsal.md lists questions, scores and rewritten answers."
+          }
+        ],
+        "hints": [
+          "Answer in the shape 'what it is → how Folio does it → why → the number'. It keeps answers to two minutes."
+        ]
+      },
+      "git": {
+        "branch": "c/w13d5-qa-rehearsal",
+        "commits": [
+          "docs(notes): Track C Q&A rehearsal record"
+        ],
+        "pr_title": "docs(notes): Track C Q&A rehearsal (C-W13-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W13-D5 · docs(notes): Track C Q&A rehearsal",
+          "body": "Q&A rehearsal.\n\n- [ ] 10 questions scored\n- [ ] gaps rewritten\n\nMilestone: Week 13 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What is retrieval practice?",
+          "a": "Learning by recalling information from memory (answering without looking), which strengthens memory more than re-reading."
+        },
+        {
+          "kind": "why",
+          "q": "Why have someone else pick the questions at random?",
+          "a": "You'd unconsciously pick the ones you know; random selection exposes real gaps, as an interviewer would."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with rehearsing by reading your notes aloud?",
+          "a": "It's recognition, not recall: it feels fluent but doesn't test whether you can produce the answer under pressure."
+        },
+        {
+          "kind": "apply",
+          "q": "State the bytes per token for FP16, INT8 and INT4 KV in Qwen2.5-0.5B.",
+          "a": "12,288, 6,336 and 3,264."
+        }
+      ],
+      "feynman": "In `notes/c/W13D5.md`, write the answer you were least happy with, rewritten until it's clear.",
+      "interview": [
+        {
+          "q": "Explain your part of the project in two minutes.",
+          "a": "Use the rehearsed shape: what Track C built, how it works, the key design decision and its evidence, and the headline number, finishing with one limitation and what you'd do next."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W13-D4",
+            "note": "demo script"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D6",
+            "note": "v1.0"
+          }
+        ]
+      }
     },
     {
       "id": "C-W13-D6",
@@ -12840,7 +13599,117 @@
       "title": "Final integration: v1.0",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "The last day. Everything is merged, every number traces to frozen results, the README and design doc are final, the demo works and every developer can explain the whole system. Today you check it all one last time and release v1.0.",
+      "resource": {
+        "title": "Managing releases in a repository",
+        "author": "GitHub Docs",
+        "type": "docs",
+        "url": "https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository",
+        "locator": "Sections \"About release management\" and \"Creating a release\" (web UI and GitHub CLI).",
+        "minutes": 6,
+        "focus": [
+          "How a release relates to a tag.",
+          "Release notes and attached assets.",
+          "Creating a release with `gh release create`."
+        ],
+        "skip": [
+          "Editing and deleting releases."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings About release management, Creating a release, Editing a release, Deleting a release."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge the last Week 13 PRs (docs and fixes only).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, fresh install, `pytest -q && ruff check .` and `pytest -m model`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Tag `v1.0` and create the GitHub release with notes, the manifest link and the charts.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Final review (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Read A's final design sections as an outsider.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Final review, 20 min:** run the demo once more (3 min); each developer gives their 60-second pitch (3 min); walk the Must and Should lists in PLAN.md and tick each with its evidence link (8 min); agree on the release notes (6 min).",
+          "**A:** final quality numbers and the design sections. **B:** final scheduling numbers, SLO verdicts and the design sections.",
+          "**C:** the manifest, final charts, README and demo; creates the v1.0 release."
+        ],
+        "cross_review": "A reads B's design sections, B reads C's README, C reads A's design sections, each as an outsider seeing them for the first time: anything unclear gets fixed before the tag.",
+        "milestone": "**Project complete: v1.0.** Folio serves OpenAI-compatible requests from a from-scratch Qwen2.5-0.5B with a paged, quantized KV cache and a memory-aware continuous-batching scheduler; every result is reproducible from results/final/; the README, design doc and demo tell the story; and all three developers can answer questions about every part. C creates the **v1.0** GitHub release."
+      },
+      "git": {
+        "branch": "c/w13d6-week13-wrap",
+        "commits": [
+          "docs(notes): add C-W13-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 13 summary (C-W13-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W13-D6 · docs(notes): Week 13 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 13 · Labels: integration"
+        },
+        "tag": "v1.0"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does a GitHub release add on top of a git tag?",
+          "a": "Release notes, attached assets and a page on GitHub, created from an existing or new tag."
+        },
+        {
+          "kind": "why",
+          "q": "Why does v1.0 mark this commit and not v0.12?",
+          "a": "It's the finished, documented, reproducible project with stable interfaces, which is what 1.0.0 signals under semantic versioning."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What should happen if a number mismatch is found during today's check?",
+          "a": "Fix the document (or rerun at a new rc if the results are wrong) before tagging; never release with a known mismatch."
+        },
+        {
+          "kind": "apply",
+          "q": "Write the first line of the release notes.",
+          "a": "\"Folio v1.0: a from-scratch LLM inference server for edge GPUs with paged INT8/INT4 KV caching; INT8 serves ~2× the users of FP16 under a 2 GiB cap (see results/final/MANIFEST.md).\""
+        }
+      ],
+      "feynman": "In `notes/c/W13D6.md`, write what you learned in these 13 weeks and what you'd build next with Folio.",
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W13-D5",
+            "note": "rehearsal and resume"
+          }
+        ],
+        "unblocks": []
+      }
     }
   ]
 }

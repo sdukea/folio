@@ -12663,7 +12663,161 @@
       "title": "Final scheduling runs",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Track B's final claims (policy results, preemption cost, the chosen scheduler defaults, overload behaviour) must be re-measured at the release-candidate commit. Today you rerun them with the final defaults and check each against the SLOs Folio promises.",
+      "explainer": "**Week 13 rule: no new features.** Only fixes, final runs, documentation and rehearsal. Anything not on main by Day 1 is described as future work, not squeezed in.\n\n**What \"final defaults\" means.** The server's default flags at the RC (policy, max_num_seqs, token budget, max_waiting, timeouts, chunked prefill and prefix caching off unless the team decided otherwise) are what every final number describes. List them in `docs/benchmarking.md` → \"Final configuration\".\n\n**SLOs as a contract** (today's reading). Google's SRE chapter distinguishes **SLIs** (what you measure: e.g. TTFT), **SLOs** (the target: TTFT ≤ 2 s for 90% of requests) and **SLAs** (promises with consequences). It recommends few, user-centred SLOs, percentiles rather than averages, and targets you can actually meet. Folio's README states its SLOs; today's runs check the final configuration against them.\n\n**Track B's final runs** (fresh T4, RC commit, step logs on):\n1. FCFS vs the chosen policy at goodput ± 20%, 3 repeats (the policy chart's final version).\n2. Preemption cost at 1.5 GiB (waste ratio, victim delay).\n3. Overload test at 3× goodput: all pass criteria.\n4. The state machine with 1,000 examples on the RC (correctness, not performance).\n\n**SLO verdict table** in `docs/benchmarking.md`: for each SLO (TTFT p90 ≤ 2 s, TPOT p90 ≤ 0.1 s at the stated rate and cap): measured value, CI, met or not. If an SLO isn't met at the advertised rate, change the advertised rate, not the SLO.",
+      "eighty_twenty": {
+        "focus": [
+          "Final numbers describe the RC's default configuration; list it.",
+          "SLI vs SLO vs SLA; few, user-centred, percentile-based targets.",
+          "Final policy, preemption and overload runs; an SLO verdict table."
+        ],
+        "skip": [
+          "New experiments not already in the plan.",
+          "Optimizations.",
+          "Stretch features left on branches."
+        ]
+      },
+      "resource": {
+        "title": "Site Reliability Engineering, Chapter 4 \"Service Level Objectives\"",
+        "author": "Google (sre.google)",
+        "type": "article",
+        "url": "https://sre.google/sre-book/service-level-objectives/",
+        "locator": "Sections \"Service Level Terminology\" (Indicators, Objectives, Agreements), \"Indicators in Practice\" (Aggregation) and \"Objectives in Practice\" (Defining Objectives, Choosing Targets).",
+        "minutes": 8,
+        "focus": [
+          "SLI, SLO and SLA definitions.",
+          "Why percentiles beat averages for latency SLIs.",
+          "Choosing targets you can meet and defend."
+        ],
+        "skip": [
+          "Control measures and agreements in practice."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the chapter; headings Service Level Terminology, Indicators, Objectives, Agreements, Indicators in Practice, Aggregation, Objectives in Practice, Defining Objectives, Choosing Targets, …"
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/final/",
+            "action": "create"
+          },
+          {
+            "path": "results/final/MANIFEST.md",
+            "action": "edit"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "config",
+            "text": "Write the Final configuration section (every default flag).",
+            "minutes": 5
+          },
+          {
+            "id": "runs",
+            "text": "Run policy, preemption and overload suites at the RC on a fresh T4; state machine 1,000 examples.",
+            "minutes": 22
+          },
+          {
+            "id": "verdict",
+            "text": "Write the SLO verdict table.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit results and docs; push; open the PR.",
+            "minutes": 5
+          }
+        ],
+        "acceptance": [
+          "Track B's final runs exist at the RC commit with step logs and env.",
+          "docs/benchmarking.md lists the final configuration and an SLO verdict table.",
+          "The overload test passes and the state machine passes 1,000 examples on the RC."
+        ],
+        "tests": [
+          {
+            "name": "state machine (1,000 examples)",
+            "cases": "All invariants hold at the RC."
+          },
+          {
+            "name": "overload criteria",
+            "cases": "check_overload returns [] at the RC."
+          }
+        ],
+        "hints": [
+          "Run the overload test last in the session: it heats the GPU, which would skew the policy runs."
+        ]
+      },
+      "git": {
+        "branch": "b/w13d1-final-runs",
+        "commits": [
+          "bench: final scheduling runs at v1.0-rc1",
+          "docs(bench): final configuration and SLO verdicts"
+        ],
+        "pr_title": "bench: final scheduling runs (B-W13-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W13-D1 · bench: final scheduling runs",
+          "body": "Final B runs at the release candidate commit.\n\n- [ ] runs complete\n- [ ] env recorded\n- [ ] checklist ticked\n\nMilestone: Week 13 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Define SLI, SLO and SLA.",
+          "a": "SLI: a measured indicator (e.g. TTFT); SLO: a target for it (e.g. p90 ≤ 2 s); SLA: an agreement with consequences if the SLO is missed."
+        },
+        {
+          "kind": "why",
+          "q": "Why change the advertised rate rather than the SLO if the SLO is missed?",
+          "a": "The SLO reflects what users need; lowering it to look good hides the problem. Advertising a lower sustainable rate is honest."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with final numbers measured with flags that aren't the defaults?",
+          "a": "Users running Folio out of the box would get different behaviour than the README claims."
+        },
+        {
+          "kind": "apply",
+          "q": "TTFT p90 measured 1.7 s (CI 1.5–1.9) at 2.0 req/s; SLO p90 ≤ 2 s. Verdict?",
+          "a": "Met: the whole CI is below 2 s."
+        }
+      ],
+      "feynman": "In `notes/b/W13D1.md`, list every final number your track owns and where its results file is.",
+      "interview": [
+        {
+          "q": "What SLOs does your server meet?",
+          "a": "We define latency SLOs as percentiles (TTFT p90 ≤ 2 s, TPOT p90 ≤ 0.1 s) and report, for the final default configuration on a T4 under a 2 GiB cap, the request rate at which they're met with confidence intervals, plus the overload behaviour beyond it."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W12-D6",
+            "note": "v0.12"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W13-D2",
+            "note": "final design numbers"
+          },
+          {
+            "id": "C-W13-D2",
+            "note": "final policy chart"
+          }
+        ]
+      }
     },
     {
       "id": "B-W13-D2",
@@ -12673,7 +12827,161 @@
       "title": "Final `docs/design.md` B sections",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "The scheduler is where most of Folio's interesting trade-offs live. Today you finish Track B's design-doc sections: the engine loop, scheduling and admission, memory budget and preemption, robustness, with a diagram, final numbers and rejected alternatives.",
+      "explainer": "**Week 13 rule: no new features.** Only fixes, final runs, documentation and rehearsal. Anything not on main by Day 1 is described as future work, not squeezed in.\n\n**Who reads it, and what they need** (today's reading). Google's technical writing course says to state a document's **scope** and **audience** up front, summarize key points at the start, and organize the document around the audience's needs. `docs/design.md` has three audiences: a reviewer or interviewer (wants decisions and evidence), a new contributor (wants how it works), and the team in six months (wants why).\n\n**Structure of the final design doc** (each track owns its sections):\n1. Summary (one paragraph, shared): what Folio is and its headline results.\n2. Architecture overview (shared, C writes it): one diagram of the system's parts and data flow.\n6. Engine loop and scheduling (B): continuous batching, prefill/decode steps, policies.\n7. Memory budget, admission and preemption (B): block manager, budget math, recompute.\n8. Robustness (B): aborts, limits, backpressure, overload behaviour.\nN. Results (from Week 11, updated with final numbers).\nN+1. Limitations and future work.\n\n**Diagrams.** The C4 model's idea of levels (system context → containers → components) is a useful frame: one context diagram (client → Folio server → GPU), one component diagram per track. Draw them as SVG or Mermaid in the repo, generated or hand-drawn but committed as source.\n\n**Final pass rules:** every ADR's Status is current (superseded ones linked to their replacements); every number cites a results file in `results/final/`; \"rejected alternatives\" are stated for every major decision; no TODOs.",
+      "eighty_twenty": {
+        "focus": [
+          "Scope, audience and summary first.",
+          "Engine loop, memory budget/preemption and robustness sections with a component diagram.",
+          "Current ADRs, final numbers, rejected alternatives, no TODOs."
+        ],
+        "skip": [
+          "Policy experiments' raw tables (link them).",
+          "New experiments.",
+          "The README."
+        ]
+      },
+      "resource": {
+        "title": "Technical Writing One: Documents",
+        "author": "Google for Developers",
+        "type": "docs",
+        "url": "https://developers.google.com/tech-writing/one/documents",
+        "locator": "Sections \"State your audience\", \"Summarize key points at the start\" and \"Organize the document to meet your audience's needs\".",
+        "minutes": 8,
+        "focus": [
+          "Audience statements.",
+          "Leading with a summary.",
+          "Organizing around readers' needs."
+        ],
+        "skip": [
+          "The exercises."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings State your document's scope, State your audience, Summarize key points at the start, …, Organize the document to meet your audience's needs."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "sections 6–8"
+          },
+          {
+            "path": "docs/diagrams/track-b.svg",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "diagram",
+            "text": "Draw the Track B component diagram (engine loop, scheduler, policy, block manager, step log).",
+            "minutes": 8
+          },
+          {
+            "id": "sections",
+            "text": "Write sections 6–8 from the ADRs and final results.",
+            "minutes": 20
+          },
+          {
+            "id": "alts",
+            "text": "Rejected alternatives: swap, LIFO, unbounded queue, per-request reservation, chunked prefill default.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Check links and numbers; commit, push, open the PR.",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "Sections 6–8 are complete with a component diagram.",
+          "Every number cites results/final/; ADR statuses current; rejected alternatives stated.",
+          "No TODOs in B's sections."
+        ],
+        "tests": [
+          {
+            "name": "docs link check",
+            "cases": "Every results/ path cited in sections 6–8 is under results/final/ and exists."
+          },
+          {
+            "name": "no TODO",
+            "cases": "grep finds no TODO/TBD in B's sections."
+          }
+        ],
+        "hints": [
+          "Include one worked step (a small batch through schedule → step → outputs) in section 6; examples beat abstractions."
+        ]
+      },
+      "git": {
+        "branch": "b/w13d2-design-final",
+        "commits": [
+          "docs(design): final engine, memory and robustness sections"
+        ],
+        "pr_title": "docs(design): final Track B sections (B-W13-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W13-D2 · docs(design): final Track B sections",
+          "body": "Final B sections.\n\n- [ ] diagram\n- [ ] final numbers\n- [ ] rejected alternatives\n\nMilestone: Week 13 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three sections does Track B own?",
+          "a": "Engine loop and scheduling; memory budget, admission and preemption; robustness."
+        },
+        {
+          "kind": "why",
+          "q": "Why include a worked step example in the engine section?",
+          "a": "Concrete examples make the abstract loop understandable; readers can check their understanding against it."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's the risk of citing a Week 10 policy number in the final doc?",
+          "a": "It may differ from the final runs at the RC, contradicting the README and manifest."
+        },
+        {
+          "kind": "apply",
+          "q": "Write the rejected-alternative sentence for an unbounded waiting queue.",
+          "a": "\"We considered an unbounded waiting queue; we chose max_waiting with 429 responses because under overload unbounded queues make every request's latency grow without limit (overload test: results/final/…).\""
+        }
+      ],
+      "feynman": "In `notes/b/W13D2.md`, explain Track B's design to someone who has read only the README.",
+      "interview": [
+        {
+          "q": "Walk me through your scheduler's design.",
+          "a": "An engine loop with iteration-level batching; separate prefill and decode steps; a pluggable waiting-queue policy (FCFS, shortest-prompt-first with aging); a block manager enforcing a byte budget derived from the memory cap, admitting by free blocks and preempting the newest sequence by recompute; bounded queues, timeouts and 429 backpressure for overload; per-step logs for analysis. Rejected alternatives (swap, unbounded queues, max-length reservation) are documented with evidence."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W13-D1",
+            "note": "final numbers"
+          },
+          {
+            "id": "B-W11-D5",
+            "note": "results section"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W13-D3",
+            "note": "Q&A rehearsal uses the doc"
+          }
+        ]
+      }
     },
     {
       "id": "B-W13-D3",
@@ -12683,27 +12991,444 @@
       "title": "Q&A rehearsal I: own track",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Today you rehearse Track B's interview questions aloud with a teammate as interviewer: continuous batching, scheduling, memory budgets, preemption and robustness, and repair every weak answer before the demo.",
+      "explainer": "**Retrieval practice** (today's reading). Pulling information out of memory (answering questions without looking) strengthens learning far more than re-reading. That's why the roadmap has had check questions every day, and why today is a rehearsal, not a review.\n\n**The format** (with one teammate as interviewer, 40 minutes):\n1. **10 questions from the Q&A bank** for your track, chosen at random by the interviewer, answered aloud without notes, 2 minutes each. The interviewer scores each: clear / partly / missed.\n2. **Follow-ups:** for each answer, the interviewer asks one \"why?\" or \"what if?\" from the day cards' check questions.\n3. **Debrief:** for every partly/missed answer, find the day card, reread its explainer, and write a better answer in your notes.\n\n**Topics to make sure you can explain for Track B:** continuous (iteration-level) batching vs static; the engine step; FCFS vs SJF and aging; Little's law; the block allocator and memory budget; admission control and preemption by recompute; aborts, timeouts, 429 backpressure; fairness and the overload test.\n\n**Use the Q&A bank** filtered to Track B and shared questions; add any missing topic you built to `roadmap/data/qa.json`.\n\n**Numbers you must know cold:** model shape (24 layers, 14/2 heads, head_dim 64), bytes per token (12,288 / 6,336 / 3,264), block size and bytes per block, max users at 2 GiB per precision, perplexity Δ, goodput, and your track's headline result.",
+      "eighty_twenty": {
+        "focus": [
+          "Retrieval practice: answer without notes, then fix the gaps.",
+          "10 random Q&A-bank questions + follow-ups, scored, then debriefed.",
+          "Know the key numbers cold."
+        ],
+        "skip": [
+          "Memorizing answers word for word.",
+          "Questions from other tracks (tomorrow).",
+          "New material."
+        ]
+      },
+      "resource": {
+        "title": "Why retrieval practice works",
+        "author": "retrievalpractice.org (Pooja K. Agarwal)",
+        "type": "article",
+        "url": "https://www.retrievalpractice.org/why-it-works",
+        "locator": "The page's introduction (\"What is retrieval practice?\") and its summary of the research.",
+        "minutes": 6,
+        "focus": [
+          "What retrieval practice is.",
+          "Why recalling beats re-reading.",
+          "How to use it in a rehearsal."
+        ],
+        "skip": [
+          "Classroom-specific material."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; it introduces retrieval practice (\"What is retrieval practice?\") and the research on why recalling information strengthens learning."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "notes/b/qa-rehearsal.md",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "pick",
+            "text": "Interviewer picks 10 random questions for your track from the Q&A bank.",
+            "minutes": 3
+          },
+          {
+            "id": "answer",
+            "text": "Answer aloud, 2 minutes each, with one follow-up each; interviewer scores.",
+            "minutes": 25
+          },
+          {
+            "id": "debrief",
+            "text": "For every partly/missed answer, reread the day card and write a better answer.",
+            "minutes": 12
+          }
+        ],
+        "acceptance": [
+          "10 questions answered aloud with scores recorded in qa-rehearsal.md.",
+          "Every partly/missed answer has a rewritten answer with the day card it came from.",
+          "Key numbers listed from memory and checked."
+        ],
+        "tests": [
+          {
+            "name": "rehearsal record",
+            "cases": "qa-rehearsal.md lists questions, scores and rewritten answers."
+          }
+        ],
+        "hints": [
+          "Answer in the shape 'what it is → how Folio does it → why → the number'. It keeps answers to two minutes."
+        ]
+      },
+      "git": {
+        "branch": "b/w13d3-qa-rehearsal",
+        "commits": [
+          "docs(notes): Track B Q&A rehearsal record"
+        ],
+        "pr_title": "docs(notes): Track B Q&A rehearsal (B-W13-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W13-D3 · docs(notes): Track B Q&A rehearsal",
+          "body": "Q&A rehearsal.\n\n- [ ] 10 questions scored\n- [ ] gaps rewritten\n\nMilestone: Week 13 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What is retrieval practice?",
+          "a": "Learning by recalling information from memory (answering without looking), which strengthens memory more than re-reading."
+        },
+        {
+          "kind": "why",
+          "q": "Why have someone else pick the questions at random?",
+          "a": "You'd unconsciously pick the ones you know; random selection exposes real gaps, as an interviewer would."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with rehearsing by reading your notes aloud?",
+          "a": "It's recognition, not recall: it feels fluent but doesn't test whether you can produce the answer under pressure."
+        },
+        {
+          "kind": "apply",
+          "q": "State the bytes per token for FP16, INT8 and INT4 KV in Qwen2.5-0.5B.",
+          "a": "12,288, 6,336 and 3,264."
+        }
+      ],
+      "feynman": "In `notes/b/W13D3.md`, write the answer you were least happy with, rewritten until it's clear.",
+      "interview": [
+        {
+          "q": "Explain your part of the project in two minutes.",
+          "a": "Use the rehearsed shape: what Track B built, how it works, the key design decision and its evidence, and the headline number, finishing with one limitation and what you'd do next."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W13-D2",
+            "note": "final design sections"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W13-D4",
+            "note": "cross-teach"
+          }
+        ]
+      }
     },
     {
       "id": "B-W13-D4",
       "track": "B",
       "week": 13,
       "day": 4,
-      "title": "Cross-teach: explain A's paged attention/quant and C's bridge",
+      "title": "Cross-teach: explain A's paged attention and quantization, and C's bridge back to the team",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Today you explain Track A's paged attention and quantization and Track C's async bridge to their owners, who correct you, so you can answer questions about every part of Folio.",
+      "explainer": "**The Feynman technique** (today's reading): pick a concept, explain it in plain language as if to a newcomer, notice where you get stuck or reach for jargon, go back to the source to fill the gap, and simplify again. Not being able to explain something simply means you don't understand it yet.\n\n**Today's format.** You teach the parts you *didn't* build, and their owners listen and correct:\n- prepare a 10-minute explanation of each topic below (whiteboard or one diagram, no slides), using the final design doc and code;\n- deliver it to the owners; they interrupt only for errors, then ask 3 questions each;\n- record every correction and every question you couldn't answer, and fix them in your notes.\n\n**Topics for you:** (1) **A's paged attention and quantization:** the pool layout, slot mapping and gather, INT8 scales and granularity, quality metrics and the dequantization cost. (2) **C's bridge:** the loop task, to_thread, request streams, SSE, disconnects and error responses.\n\n**Why this matters.** In interviews you'll be asked about the whole system. Saying \"my teammate did that part\" is a weak answer; explaining it accurately, and saying what you'd have done differently, is a strong one.",
+      "eighty_twenty": {
+        "focus": [
+          "Feynman: explain simply, find the gaps, go back to the source, simplify again.",
+          "Teach A's paged attention and quantization, and C's bridge to their owners; they correct and question.",
+          "Record corrections and unanswered questions; fix them in your notes."
+        ],
+        "skip": [
+          "Slides.",
+          "Your own track (rehearsed yesterday).",
+          "Implementation trivia."
+        ]
+      },
+      "resource": {
+        "title": "The Feynman Learning Technique",
+        "author": "Farnam Street",
+        "type": "article",
+        "url": "https://fs.blog/feynman-learning-technique/",
+        "locator": "Sections \"The Feynman Technique\" (the steps), \"What does it mean to 'know?'\" and \"Discover What You're Missing\".",
+        "minutes": 6,
+        "focus": [
+          "The steps of the technique.",
+          "Knowing the name of something vs understanding it.",
+          "Using gaps in your explanation to guide study."
+        ],
+        "skip": [
+          "The newsletter sign-up."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the article; headings The Feynman Technique, What does it mean to “know?”, Discover What You’re Missing."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "notes/b/cross-teach.md",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "prepare",
+            "text": "Prepare the two 10-minute explanations (one diagram each).",
+            "minutes": 12
+          },
+          {
+            "id": "teach",
+            "text": "Teach both to their owners; take corrections and 3 questions each.",
+            "minutes": 20
+          },
+          {
+            "id": "fix",
+            "text": "Fix every correction and unanswered question in cross-teach.md.",
+            "minutes": 8
+          }
+        ],
+        "acceptance": [
+          "Both explanations delivered to the owners.",
+          "cross-teach.md records corrections and unanswered questions with fixed answers.",
+          "Owners confirm the explanations were accurate after corrections."
+        ],
+        "tests": [
+          {
+            "name": "teaching record",
+            "cases": "cross-teach.md has corrections and fixed answers for both topics."
+          }
+        ],
+        "hints": [
+          "Start each explanation with the problem the component solves, then how, then one number; owners notice when you skip the 'why'."
+        ]
+      },
+      "git": {
+        "branch": "b/w13d4-cross-teach",
+        "commits": [
+          "docs(notes): cross-teach record"
+        ],
+        "pr_title": "docs(notes): Track B cross-teach (B-W13-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W13-D4 · docs(notes): Track B cross-teach",
+          "body": "Cross-teach.\n\n- [ ] two explanations\n- [ ] corrections fixed\n\nMilestone: Week 13 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What are the steps of the Feynman technique?",
+          "a": "Choose a concept, explain it simply as to a newcomer, identify gaps where you get stuck, go back to the source, then simplify and refine."
+        },
+        {
+          "kind": "why",
+          "q": "Why teach to the owners rather than to each other?",
+          "a": "Owners can spot inaccuracies immediately, so errors get corrected instead of spreading."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What does reaching for jargon mid-explanation signal?",
+          "a": "A gap: you know the name of the thing but can't yet say what it does in plain terms."
+        },
+        {
+          "kind": "apply",
+          "q": "Give a one-sentence plain-language explanation of goodput.",
+          "a": "The busiest request rate at which nine out of ten users still get their first word and their stream of words fast enough."
+        }
+      ],
+      "feynman": "In `notes/b/W13D4.md`, write the plain-language version of the topic you found hardest to teach.",
+      "interview": [
+        {
+          "q": "Explain a part of the system you didn't build.",
+          "a": "Answer with the rehearsed cross-teach explanation: the problem it solves, how it works in Folio, the key design decision and its evidence, and what you'd change."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W13-D3",
+            "note": "own-track rehearsal"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W13-D5",
+            "note": "demo rehearsal"
+          }
+        ]
+      }
     },
     {
       "id": "B-W13-D5",
       "track": "B",
       "week": 13,
       "day": 5,
-      "title": "Demo rehearsal + resume bullet",
+      "title": "Demo rehearsal and resume bullets",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Today you rehearse the team demo and write Track B's resume bullets: the scheduler, memory budget and robustness work, told with final, defensible numbers.",
+      "explainer": "**Resume bullets that work** (today's reading). Good bullets lead with what *you* did, are specific about the technology, and end with a **measurable result**. A common pattern: *accomplished X, measured by Y, by doing Z*. Every number must be one you can defend from Folio's results files, because interviewers will ask.\n\n**Write 3 bullets for your part of Folio**, each under 2 lines, with real numbers from `results/final/`. Track B hint: e.g. \"Built a continuous-batching scheduler with memory-aware admission and preemption that kept a T4 server under a 2 GiB cap at 3× capacity with zero 5xx errors and bounded latency (p99 TTFT X s for accepted requests).\"\n\n**Also write:** a one-line project description for the resume's Projects section, and a 60-second spoken version (\"tell me about a project you're proud of\").\n\n**Demo rehearsal (with the team, 20 minutes).** Run C's 3-minute demo end to end on the T4 twice: once as written, once with the team asking interruptions. Your part: running the live burst and explaining why FP16 refuses users at the cap. Fix anything that breaks (commands, timing, unclear sentences).\n\n**Behavioural angle.** Prepare one STAR story (Situation, Task, Action, Result) from the project: a hard bug, a design disagreement or a schedule slip, with a real result.",
+      "eighty_twenty": {
+        "focus": [
+          "Bullets: what you did, specific tech, measurable result you can defend.",
+          "3 bullets + one-line description + 60-second spoken version.",
+          "Rehearse the demo twice; prepare one STAR story."
+        ],
+        "skip": [
+          "Full resume formatting.",
+          "LinkedIn.",
+          "Numbers not in results/final/."
+        ]
+      },
+      "resource": {
+        "title": "Practical guide to writing FAANG-ready software engineer resumes",
+        "author": "Tech Interview Handbook",
+        "type": "article",
+        "url": "https://www.techinterviewhandbook.org/resume/",
+        "locator": "Sections \"How to write good Software Engineer resume content\" and \"How to write projects for a Software Engineer\".",
+        "minutes": 8,
+        "focus": [
+          "Accomplishment-focused bullets with measurable results.",
+          "How to present a project.",
+          "Concise, specific wording."
+        ],
+        "skip": [
+          "ATS formatting and contact details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings include How to write good Software Engineer resume content, How to write work experience for a Software Engineer, How to write projects for a Software Engineer."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "notes/b/resume.md",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "bullets",
+            "text": "Write 3 resume bullets with final numbers, a project line and a 60-second pitch.",
+            "minutes": 12
+          },
+          {
+            "id": "check",
+            "text": "A teammate checks every number against results/final/.",
+            "minutes": 5
+          },
+          {
+            "id": "demo",
+            "text": "Rehearse the demo twice with the team; fix what breaks.",
+            "minutes": 18
+          },
+          {
+            "id": "star",
+            "text": "Write one STAR story from the project.",
+            "minutes": 5
+          }
+        ],
+        "acceptance": [
+          "resume.md has 3 bullets, a project line, a 60-second pitch and a STAR story.",
+          "Every number in the bullets is verified against results/final/.",
+          "The demo ran end to end twice with your part working."
+        ],
+        "tests": [
+          {
+            "name": "number check",
+            "cases": "Each bullet's numbers cite a results file."
+          }
+        ],
+        "hints": [
+          "Read each bullet and ask 'so what?'; if the answer isn't in the bullet, add the result."
+        ]
+      },
+      "git": {
+        "branch": "b/w13d5-resume",
+        "commits": [
+          "docs(notes): resume bullets, pitch and STAR story"
+        ],
+        "pr_title": "docs(notes): Track B resume bullets (B-W13-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W13-D5 · docs(notes): Track B resume bullets",
+          "body": "Resume + demo rehearsal.\n\n- [ ] 3 bullets with real numbers\n- [ ] demo rehearsed\n\nMilestone: Week 13 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What three parts does a strong resume bullet have?",
+          "a": "What you did, how (specific technology), and a measurable result."
+        },
+        {
+          "kind": "why",
+          "q": "Why only use numbers from results/final/?",
+          "a": "Interviewers probe numbers; you must be able to defend each one with its source and method, and earlier numbers may differ from the final ones."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's weak about 'Worked on an LLM inference server'?",
+          "a": "No action, no specifics, no result: it says nothing about what you did or achieved."
+        },
+        {
+          "kind": "apply",
+          "q": "Name the four parts of a STAR story.",
+          "a": "Situation, Task, Action, Result."
+        }
+      ],
+      "feynman": "In `notes/b/W13D5.md`, say your 60-second project pitch aloud three times and write the final version.",
+      "interview": [
+        {
+          "q": "Tell me about a project you're proud of.",
+          "a": "Give the rehearsed 60-second pitch: the problem (serving many users on a memory-limited edge GPU), what Track B built, the hardest part and how you solved it, and the measured result, then offer to go deeper on any part."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W13-D4",
+            "note": "cross-teach"
+          },
+          {
+            "id": "C-W13-D4",
+            "note": "demo script"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W13-D6",
+            "note": "v1.0"
+          }
+        ]
+      }
     },
     {
       "id": "B-W13-D6",
@@ -12713,7 +13438,116 @@
       "title": "Final integration: v1.0",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "The last day. Everything is merged, every number traces to frozen results, the README and design doc are final, the demo works and every developer can explain the whole system. Today you check it all one last time and release v1.0.",
+      "resource": {
+        "title": "Managing releases in a repository",
+        "author": "GitHub Docs",
+        "type": "docs",
+        "url": "https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository",
+        "locator": "Sections \"About release management\" and \"Creating a release\" (web UI and GitHub CLI).",
+        "minutes": 6,
+        "focus": [
+          "How a release relates to a tag.",
+          "Release notes and attached assets.",
+          "Creating a release with `gh release create`."
+        ],
+        "skip": [
+          "Editing and deleting releases."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings About release management, Creating a release, Editing a release, Deleting a release."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge the last Week 13 PRs (docs and fixes only).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, fresh install, `pytest -q && ruff check .` and `pytest -m model`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the full test suite and the state machine on the release commit.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Final review (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Read C's README as an outsider (30-second test).",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Final review, 20 min:** run the demo once more (3 min); each developer gives their 60-second pitch (3 min); walk the Must and Should lists in PLAN.md and tick each with its evidence link (8 min); agree on the release notes (6 min).",
+          "**A:** final quality numbers and the design sections. **B:** final scheduling numbers, SLO verdicts and the design sections.",
+          "**C:** the manifest, final charts, README and demo; creates the v1.0 release."
+        ],
+        "cross_review": "A reads B's design sections, B reads C's README, C reads A's design sections, each as an outsider seeing them for the first time: anything unclear gets fixed before the tag.",
+        "milestone": "**Project complete: v1.0.** Folio serves OpenAI-compatible requests from a from-scratch Qwen2.5-0.5B with a paged, quantized KV cache and a memory-aware continuous-batching scheduler; every result is reproducible from results/final/; the README, design doc and demo tell the story; and all three developers can answer questions about every part. C creates the **v1.0** GitHub release."
+      },
+      "git": {
+        "branch": "b/w13d6-week13-wrap",
+        "commits": [
+          "docs(notes): add B-W13-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 13 summary (B-W13-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W13-D6 · docs(notes): Week 13 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 13 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does a GitHub release add on top of a git tag?",
+          "a": "Release notes, attached assets and a page on GitHub, created from an existing or new tag."
+        },
+        {
+          "kind": "why",
+          "q": "Why does v1.0 mark this commit and not v0.12?",
+          "a": "It's the finished, documented, reproducible project with stable interfaces, which is what 1.0.0 signals under semantic versioning."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What should happen if a number mismatch is found during today's check?",
+          "a": "Fix the document (or rerun at a new rc if the results are wrong) before tagging; never release with a known mismatch."
+        },
+        {
+          "kind": "apply",
+          "q": "Write the first line of the release notes.",
+          "a": "\"Folio v1.0: a from-scratch LLM inference server for edge GPUs with paged INT8/INT4 KV caching; INT8 serves ~2× the users of FP16 under a 2 GiB cap (see results/final/MANIFEST.md).\""
+        }
+      ],
+      "feynman": "In `notes/b/W13D6.md`, write what you learned in these 13 weeks and what you'd build next with Folio.",
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W13-D5",
+            "note": "rehearsal and resume"
+          }
+        ],
+        "unblocks": []
+      }
     }
   ]
 }
