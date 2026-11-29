@@ -8693,120 +8693,2000 @@
       "track": "B",
       "week": 9,
       "day": 1,
-      "title": "Cross-read Track A: paged attention + INT8 cache, alongside vLLM paper §4; write 5 questions for A",
+      "title": "Cross-read Track A: paged attention and the INT8 cache",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Your block tables feed Track A's paged attention, and your memory budget depends on A's bytes-per-block. Today you read A's paged and INT8 cache code next to the vLLM paper's description of PagedAttention, so you can explain the whole memory path.",
+      "explainer": "**What to trace.** From the runner's inputs (your block tables and slot mapping) to attention:\n1. `PagedRunner.step` builds the packed batch and calls the model with a cache store;\n2. each attention layer **writes** the new K/V into the pool at the slot mapping (`slot = table[p // 16] · 16 + p % 16`), quantizing for INT8;\n3. it **gathers** each sequence's K/V by block table, trims to `seq_len`, dequantizes for INT8, and runs attention.\n\n**Compare with vLLM** (today's reading, §4.1–4.3). vLLM's PagedAttention kernel reads K/V blocks *directly* during attention, fetching each block from its physical location, so there's no gathered copy. Folio gathers into a contiguous temporary, then calls standard attention. Same results (A's paged = contiguous tests prove it), but Folio copies all cached K/V every step. That's a deliberate simplicity trade (A's ADR); you should be able to explain it and its cost.\n\n**The memory contract you rely on.** Your budget math (B-W7-D1) uses `pool.bytes_per_block` from A: 196,608 B at FP16 and 101,376 B at INT8. Check in A's code that the pool's actual tensor allocations match those numbers exactly (`sum(t.numel() * t.element_size())`), including the scales. Today's test pins it.\n\n**Questions for A** might cover: what happens to the gather's temporary memory at large batch sizes (is it counted in the activation reserve)? Where are positions for RoPE computed for a resumed (preempted) sequence? Why per-token-per-head scales rather than per-block?",
+      "eighty_twenty": {
+        "focus": [
+          "Runner → write at slot mapping (quantize) → gather by block table (dequantize) → attention.",
+          "vLLM reads blocks inside the kernel; Folio gathers a contiguous copy first (simpler, more memory traffic).",
+          "Pin the contract: pool allocations equal bytes_per_block × num_blocks."
+        ],
+        "skip": [
+          "Model layers other than attention.",
+          "Perplexity code.",
+          "vLLM's CUDA kernel details (§5.1)."
+        ]
+      },
+      "resource": {
+        "title": "Efficient Memory Management for LLM Serving with PagedAttention (SOSP '23)",
+        "author": "Woosuk Kwon et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2309.06180",
+        "locator": "Sections 4.1 \"PagedAttention\", 4.2 \"KV Cache Manager\" and 4.3 \"Decoding with PagedAttention and vLLM\".",
+        "minutes": 12,
+        "focus": [
+          "How the kernel fetches K/V blocks during attention.",
+          "Logical vs physical blocks and the block table.",
+          "The worked decoding example with block allocation."
+        ],
+        "skip": [
+          "4.4 onward (beam search, sharing, distributed)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (4.1 PagedAttention, 4.2 KV Cache Manager, 4.3 Decoding with PagedAttention and vLLM, 4.5 Scheduling and Preemption, 7.2 Impact of Block Size, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/cache/paged.py",
+            "action": "read"
+          },
+          {
+            "path": "folio/cache/quant_paged.py",
+            "action": "read"
+          },
+          {
+            "path": "folio/engine/paged_runner.py",
+            "action": "read"
+          },
+          {
+            "path": "folio/model/attention.py",
+            "action": "read"
+          },
+          {
+            "path": "notes/b/W9D1-cross-read-A.md",
+            "action": "create"
+          },
+          {
+            "path": "tests/cache/test_crossread_b_bytes.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "read",
+            "text": "Read the code listed in Files alongside today's resource; sketch the call graph in `notes/b/W9D1-cross-read-A.md`.",
+            "minutes": 12
+          },
+          {
+            "id": "questions",
+            "text": "Write 5 questions for A (file:line for each) and post them on the cross-read issue.",
+            "minutes": 8
+          },
+          {
+            "id": "test",
+            "text": "A test that allocates FP16 and INT8 pools with real dims on the meta device and asserts the summed tensor bytes equal bytes_per_block × num_blocks (196,608 and 101,376 per block).",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit the notes and the test; push; open the PR with the owner as reviewer.",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "`notes/b/W9D1-cross-read-A.md` has a call graph and an explanation of the code in your own words.",
+          "5 questions for A are posted with file:line references; the owner answers them before D6.",
+          "The new test passes on main and fails if the behaviour it pins is broken (check by temporarily breaking it)."
+        ],
+        "tests": [
+          {
+            "name": "test_crossread_b_bytes",
+            "cases": "A test that allocates FP16 and INT8 pools with real dims on the meta device and asserts the summed tensor bytes equal bytes_per_block × num_blocks (196,608 and 101,376 per block)."
+          }
+        ],
+        "hints": [
+          "Good questions are ones you can't answer by reading the docstring: 'what happens if…', 'why not…', 'where is X guaranteed?'. Each one should point to a file and line."
+        ]
+      },
+      "git": {
+        "branch": "b/w9d1-crossread-a",
+        "commits": [
+          "docs(notes): cross-read notes for A's code",
+          "test: pin a behaviour found while cross-reading"
+        ],
+        "pr_title": "docs(notes): cross-read of A's track (B-W9-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W9-D1 · docs(notes): cross-read of A's track",
+          "body": "Cross-read of A's code.\n\n- [ ] call graph\n- [ ] 5 questions posted\n- [ ] one pinning test\n\nMilestone: Week 9 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write Folio's slot formula.",
+          "a": "slot = block_table[p // 16] × 16 + p % 16."
+        },
+        {
+          "kind": "why",
+          "q": "Why does Folio gather K/V into a contiguous tensor instead of reading blocks inside attention like vLLM?",
+          "a": "It lets Folio use standard PyTorch attention without writing a custom kernel; the cost is copying every sequence's K/V each step, which is acceptable for a 0.5B model on a T4 and documented as a trade-off."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks in B's budget if the INT8 pool's real allocation is larger than bytes_per_block says?",
+          "a": "The block count is computed from the smaller number, so the pool allocates more memory than budgeted and the server can exceed its cap."
+        },
+        {
+          "kind": "apply",
+          "q": "A sequence of 50 tokens with block table [7, 2, 9, 4]. Slot of position 35?",
+          "a": "35 // 16 = 2 → block 9; 9 × 16 + 35 % 16 = 144 + 3 = 147."
+        }
+      ],
+      "feynman": "In `notes/b/W9D1-cross-read-A.md`, explain the code you read today to an imaginary new teammate in under 300 words, without looking at it.",
+      "interview": [
+        {
+          "q": "How does PagedAttention work, and how does your implementation differ?",
+          "a": "KV memory is split into fixed-size blocks; each sequence has a block table mapping logical blocks to physical ones, so memory is allocated on demand without fragmentation. vLLM's kernel reads blocks directly during attention. Ours writes new K/V by slot mapping and gathers each sequence's blocks into a contiguous tensor before standard attention: exactly equal outputs, simpler code, extra memory traffic."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D6",
+            "note": "v0.8 cache code"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W9-D6",
+            "note": "questions answered at the review"
+          }
+        ]
+      }
     },
     {
       "id": "B-W9-D2",
       "track": "B",
       "week": 9,
       "day": 2,
-      "title": "Cross-read Track C: metrics + load generator; recompute one TTFT by hand from a results JSON",
+      "title": "Cross-read Track C: metrics and the load generator",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Your scheduler is judged by Track C's numbers. Today you read how those numbers are produced (arrivals, timestamps, percentiles, confidence intervals) and recompute one TTFT by hand from a results file, so you trust and can defend every chart.",
+      "explainer": "**From arrival to percentile.** Read in this order:\n1. `folio/bench/arrivals.py`: Poisson inter-arrival times (exponential with mean 1/rate) or gamma for burstiness, seeded;\n2. `folio/bench/loadgen.py`: sends each request at its scheduled time, streams the response, records send time and each token's arrival time;\n3. `folio/bench/metrics.py`: TTFT = first token − send; ITL = gaps between tokens; TPOT = (last − first) / (n − 1); E2E = last − send;\n4. aggregation: per-run percentiles, then mean and 95% CI across repeats (`folio.results/v1`).\n\n**Recompute by hand.** Open one results JSON from `results/sweep-paged-t4/`. Pick a request, compute its TTFT and TPOT from the raw timestamps with a calculator, and check them against the stored per-request metrics. Then recompute p50 TTFT for that run with `numpy.percentile` and compare. If anything differs, you've found a bug (or an undocumented convention).\n\n**Your engine's side of the same story** (today's reading, the BurstGPT README). BurstGPT records real request and response token counts with timestamps from a production LLM service; C replays it. Read its schema so you know what your scheduler is being fed: request tokens, response tokens, timestamps, and failures (response tokens 0).\n\n**Questions for C** might cover: is the send time recorded before or after the HTTP connection is open? How are failed requests counted in percentiles? Does the replay preserve BurstGPT's bursts when it rescales the rate?",
+      "eighty_twenty": {
+        "focus": [
+          "Arrivals (Poisson/gamma, seeded) → timestamps → per-request metrics → percentiles → CIs across repeats.",
+          "Recompute one TTFT, TPOT and p50 by hand from a results file.",
+          "Know BurstGPT's schema: request/response tokens, timestamps, failures."
+        ],
+        "skip": [
+          "Chart styling.",
+          "Energy (Week 10).",
+          "The SLO-attainment curve internals (B-W10-D4 uses it)."
+        ]
+      },
+      "resource": {
+        "title": "BurstGPT: README",
+        "author": "HPMLL (BurstGPT repository)",
+        "type": "code",
+        "url": "https://github.com/HPMLL/BurstGPT",
+        "locator": "README sections \"Main characteristics\", \"Data\" and \"Schema\".",
+        "minutes": 8,
+        "focus": [
+          "What the trace records and from which service.",
+          "The columns: timestamp, model, request tokens, response tokens, total tokens, log type.",
+          "How failures appear (response tokens 0)."
+        ],
+        "skip": [
+          "The \"Usage\" scripts and paper citation."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Read README.md from the main branch; headings: Main characteristics, Data, Schema, Usage, Paper."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/arrivals.py",
+            "action": "read"
+          },
+          {
+            "path": "folio/bench/loadgen.py",
+            "action": "read"
+          },
+          {
+            "path": "folio/bench/metrics.py",
+            "action": "read"
+          },
+          {
+            "path": "folio/bench/results.py",
+            "action": "read"
+          },
+          {
+            "path": "notes/b/W9D2-cross-read-C.md",
+            "action": "create"
+          },
+          {
+            "path": "tests/bench/test_crossread_b_percentiles.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "read",
+            "text": "Read the code listed in Files alongside today's resource; sketch the call graph in `notes/b/W9D2-cross-read-C.md`.",
+            "minutes": 12
+          },
+          {
+            "id": "questions",
+            "text": "Write 5 questions for C (file:line for each) and post them on the cross-read issue.",
+            "minutes": 8
+          },
+          {
+            "id": "test",
+            "text": "A test that recomputes one stored run's TTFT p50 and p99 from its per-request records and asserts they equal the stored aggregate (to 1e-9).",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit the notes and the test; push; open the PR with the owner as reviewer.",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "`notes/b/W9D2-cross-read-C.md` has a call graph and an explanation of the code in your own words.",
+          "5 questions for C are posted with file:line references; the owner answers them before D6.",
+          "The new test passes on main and fails if the behaviour it pins is broken (check by temporarily breaking it)."
+        ],
+        "tests": [
+          {
+            "name": "test_crossread_b_percentiles",
+            "cases": "A test that recomputes one stored run's TTFT p50 and p99 from its per-request records and asserts they equal the stored aggregate (to 1e-9)."
+          }
+        ],
+        "hints": [
+          "Good questions are ones you can't answer by reading the docstring: 'what happens if…', 'why not…', 'where is X guaranteed?'. Each one should point to a file and line."
+        ]
+      },
+      "git": {
+        "branch": "b/w9d2-crossread-c",
+        "commits": [
+          "docs(notes): cross-read notes for C's code",
+          "test: pin a behaviour found while cross-reading"
+        ],
+        "pr_title": "docs(notes): cross-read of C's track (B-W9-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W9-D2 · docs(notes): cross-read of C's track",
+          "body": "Cross-read of C's code.\n\n- [ ] call graph\n- [ ] 5 questions posted\n- [ ] one pinning test\n\nMilestone: Week 9 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "How are Poisson arrivals generated?",
+          "a": "Inter-arrival times are drawn from an exponential distribution with mean 1/rate (seeded), and send times are their cumulative sum."
+        },
+        {
+          "kind": "why",
+          "q": "Why recompute a metric by hand from raw records?",
+          "a": "It checks the whole measurement pipeline end to end (timestamps, conventions, percentile method), so you can trust and defend the charts your scheduler is judged by."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens to TTFT percentiles if failed requests are silently dropped?",
+          "a": "They look better than reality: the requests that failed (often under overload) are exactly the slow ones, so dropping them hides the tail. Failures must be counted separately and reported."
+        },
+        {
+          "kind": "apply",
+          "q": "Rate 4 req/s Poisson. Mean gap between requests?",
+          "a": "0.25 s."
+        }
+      ],
+      "feynman": "In `notes/b/W9D2-cross-read-C.md`, explain the code you read today to an imaginary new teammate in under 300 words, without looking at it.",
+      "interview": [
+        {
+          "q": "How do you know your benchmark numbers are right?",
+          "a": "Understand and verify the pipeline: seeded arrival processes, raw per-token timestamps recorded by the client, metrics computed afterwards with documented definitions, percentiles per run and confidence intervals across repeats. Spot-check by recomputing metrics by hand from raw records, and pin those checks as tests."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W8-D6",
+            "note": "v0.8 bench code"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W10-D4",
+            "note": "SLO runs use C's tools"
+          }
+        ]
+      }
     },
     {
       "id": "B-W9-D3",
       "track": "B",
       "week": 9,
       "day": 3,
-      "title": "Property-based tests (Hypothesis) for allocator and scheduler invariants",
+      "title": "Stateful property tests for the allocator and scheduler",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Your randomized invariant test (B-W7-D4) shuffles operations with a seed. Hypothesis's stateful testing does the same thing better: it generates sequences of operations, checks invariants after each one and shrinks a failure to the shortest sequence that triggers it. Today you rewrite the harness as a rule-based state machine.",
+      "explainer": "**Rule-based state machines** (today's reading). You define:\n- **rules**: operations Hypothesis may call in any order (`add_request`, `step`, `abort`, `advance_clock`), each with generated arguments;\n- **preconditions**: when a rule is allowed (e.g. `abort` only if some request exists);\n- **invariants**: checked after *every* rule;\n- **bundles** (optional): values produced by one rule and consumed by another (request ids from `add_request` used by `abort`).\n\nHypothesis explores many sequences, and when an invariant fails it shrinks to the shortest sequence of rules that breaks it: often 3–5 steps instead of the 400 random operations your seeded test would report.\n\n**Folio's invariants** (from B-W7-D4, now checked after every rule):\n1. **conservation**: free blocks + blocks held by running sequences == num_blocks;\n2. **no sharing**: no block id appears in two block tables;\n3. **coverage**: every running sequence's table has ⌈len/16⌉ blocks;\n4. **queue sanity**: every live request is in exactly one of waiting / running; finished ones in neither;\n5. **outputs**: each finished or aborted request produced exactly one final output;\n6. **cap**: `allocator.check()` passes; num_running ≤ max_num_seqs.\n\n**Rules to include:** add a request with random prompt/output lengths (bounded so some exceed the pool and must be rejected with RequestTooLarge), step, abort a random known id (including finished ones), advance the fake clock past the timeout. Use the fake runner and a tiny pool (8 blocks of 4 tokens) so preemption happens constantly.\n\n**Keep the old test** as a quick smoke test, or delete it once the state machine covers everything; say which in the PR.",
+      "eighty_twenty": {
+        "focus": [
+          "Rules + preconditions + invariants (+ bundles); Hypothesis shrinks to the shortest failing sequence.",
+          "Six invariants checked after every rule.",
+          "Tiny pool and fake runner so preemption, rejection and timeouts happen constantly."
+        ],
+        "skip": [
+          "Targeted search and coverage-guided options.",
+          "Testing the real model statefully.",
+          "Concurrency (the bridge serializes access)."
+        ]
+      },
+      "resource": {
+        "title": "Hypothesis: Stateful tests",
+        "author": "Hypothesis documentation",
+        "type": "docs",
+        "url": "https://hypothesis.readthedocs.io/en/latest/stateful.html",
+        "locator": "Sections \"You may not need stateful tests\", \"Rule-based state machines\" (Rules, Initializes, Preconditions, Invariants).",
+        "minutes": 12,
+        "focus": [
+          "When stateful tests are worth it.",
+          "Rules and bundles.",
+          "Preconditions and invariants.",
+          "How failures are reported as a sequence of steps."
+        ],
+        "skip": [
+          "\"More fine grained control\"."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (You may not need stateful tests, Rule-based state machines, Rules, Initializes, Preconditions, Invariants, More fine grained control)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "tests/engine/test_engine_state_machine.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class EngineMachine(RuleBasedStateMachine):\n    requests = Bundle(\"requests\")\n    @rule(target=requests, prompt_len=st.integers(1, 40), max_tokens=st.integers(1, 20)) def add(...): ...\n    @rule() def step(self): ...\n    @rule(rid=requests) def abort(self, rid): ...\n    @rule(dt=st.floats(0, 5)) def advance_clock(self, dt): ...\n    @invariant() def conservation(self): ...",
+        "tasks": [
+          {
+            "id": "machine",
+            "text": "Write `EngineMachine` with the four rules on a tiny pool and the fake runner/clock.",
+            "minutes": 14
+          },
+          {
+            "id": "invariants",
+            "text": "Implement the six invariants.",
+            "minutes": 12
+          },
+          {
+            "id": "run",
+            "text": "Run with max_examples 100 and stateful_step_count 50; fix anything it finds (keep the shrunk sequence as a regression test).",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Decide the fate of the old seeded test; commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "tests/engine/test_engine_state_machine.py",
+            "lang": "python",
+            "code": "from hypothesis import settings, strategies as st\nfrom hypothesis.stateful import Bundle, RuleBasedStateMachine, invariant, rule\n\nfrom folio.engine.engine import LLMEngine, RequestTooLarge\nfrom tests.engine.fakes import FakeClock, FakeRunner, tiny_engine\n\n\nclass EngineMachine(RuleBasedStateMachine):\n    requests = Bundle(\"requests\")\n\n    def __init__(self):\n        super().__init__()\n        self.clock = FakeClock()\n        self.engine = tiny_engine(num_blocks=8, block_size=4, clock=self.clock, request_timeout_s=30)\n        self.n = 0\n        self.final_outputs = {}\n\n    @rule(target=requests, prompt_len=st.integers(1, 40), max_tokens=st.integers(1, 20))\n    def add(self, prompt_len, max_tokens):\n        rid = f\"r{self.n}\"; self.n += 1\n        try:\n            self.engine.add_request(rid, list(range(prompt_len)), max_tokens=max_tokens)\n        except RequestTooLarge:\n            pass\n        return rid\n\n    @rule()\n    def step(self):\n        for out in self.engine.step():\n            if out.finished:\n                self.final_outputs[out.request_id] = self.final_outputs.get(out.request_id, 0) + 1\n\n    # TODO: abort, advance_clock rules; six invariants\n\n\nTestEngine = EngineMachine.TestCase\nTestEngine.settings = settings(max_examples=100, stateful_step_count=50, deadline=None)\n"
+          }
+        ],
+        "acceptance": [
+          "The state machine runs 100 examples × 50 steps with all six invariants checked after every rule.",
+          "Anything it found is fixed and pinned by a regression test.",
+          "CI green; runtime under 30 s (otherwise mark a larger version slow)."
+        ],
+        "tests": [
+          {
+            "name": "TestEngine",
+            "cases": "All invariants hold over generated rule sequences."
+          },
+          {
+            "name": "mutation check",
+            "cases": "Temporarily skip freeing blocks on abort → Hypothesis reports a short failing sequence (add, step, abort)."
+          }
+        ],
+        "hints": [
+          "Bundles only hand out ids returned by `add`, so `abort` may target finished or rejected ids: that's deliberate, since abort must be a no-op for them."
+        ]
+      },
+      "git": {
+        "branch": "b/w9d3-state-machine",
+        "commits": [
+          "test(engine): stateful Hypothesis tests for scheduler and allocator"
+        ],
+        "pr_title": "test(engine): stateful property tests (B-W9-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W9-D3 · test(engine): stateful property tests",
+          "body": "Rule-based state machine.\n\n- [ ] 4 rules\n- [ ] 6 invariants\n- [ ] mutation check\n\nMilestone: Week 9 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What are the parts of a Hypothesis rule-based state machine?",
+          "a": "Rules (operations), preconditions (when rules apply), invariants (checked after each rule), and optional bundles for values passed between rules."
+        },
+        {
+          "kind": "why",
+          "q": "Why is a shrunk 4-step failure more useful than a failing 400-step seeded run?",
+          "a": "You can read and reason about 4 steps (add, step, abort, step) and see the bug; 400 random operations hide the cause among irrelevant ones."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "Which invariant catches a block freed twice?",
+          "a": "Conservation (free + held would exceed num_blocks) and allocator.check() (a duplicate in the free list)."
+        },
+        {
+          "kind": "apply",
+          "q": "Tiny pool 8 blocks × 4 tokens. Can a request with prompt 30 and max_tokens 5 ever run?",
+          "a": "It needs ⌈35/4⌉ = 9 blocks > 8, so it's rejected with RequestTooLarge."
+        }
+      ],
+      "feynman": "In `notes/b/W9D3.md`, explain stateful property testing and show the shortest failing sequence you found (or the mutation-check one).",
+      "interview": [
+        {
+          "q": "How did you test the scheduler's correctness?",
+          "a": "With a Hypothesis rule-based state machine: rules for adding requests (some too large), stepping, aborting (including finished ids) and advancing a fake clock past timeouts, on a tiny pool so preemption happens constantly; after every rule we check block conservation, no sharing, table coverage, queue membership, one final output per request and the allocator's own check. Failures shrink to a handful of steps."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W8-D2",
+            "note": "timeouts and limits"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W10-D2",
+            "note": "policies must keep the invariants"
+          }
+        ]
+      }
     },
     {
       "id": "B-W9-D4",
       "track": "B",
       "week": 9,
       "day": 4,
-      "title": "`docs/design.md` draft: engine decisions in ADR format",
+      "title": "`docs/design.md` draft: engine decisions as ADRs",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The scheduler embodies a dozen judgment calls: FCFS order, preempt the newest, recompute instead of swap, a token budget, separate prefill and decode steps. Today you record each as an ADR with its evidence, the answers you'll give when an interviewer asks \"why?\".",
+      "explainer": "**Architecture Decision Records** (today's reading). Michael Nygard's format records one decision per short entry with four parts:\n- **Context**: the forces at play (constraints, goals, what was known), stated neutrally;\n- **Decision**: what we chose, in active voice (\"We will…\");\n- **Status**: proposed, accepted, superseded (and by which ADR);\n- **Consequences**: everything that follows, good and bad.\n\nFolio adds a fifth line, **Evidence**: the test, results file or chart that supports the decision. An ADR without evidence is an opinion; with it, it's an answer you can defend in an interview.\n\n**Why now.** Week 9 is the middle of the project. The decisions are fresh, the evidence exists, and the team still has four weeks to revisit bad ones. Written later, the context is forgotten and ADRs become justifications after the fact.\n\n**Track B's decisions:** iteration-level (continuous) batching; separate prefill and decode steps; FCFS admission; preempt the most recently admitted sequence; recompute rather than swap; reserve vs paged accounting; a memory budget with an activation reserve; bounded waiting queue and timeouts; 429 with Retry-After; JSONL step logs.\n\n**Google's design-doc view** complements ADRs: Malte Ubl's post (an alternative reading if you finish early) stresses that a design doc's most valuable section is often \"Alternatives considered\". Each of your ADRs' Context should name the alternative you rejected (swap, LIFO admission, unbounded queue).\n\n**Format in `docs/design.md`.** One section per track, numbered ADRs (A-01, A-02, …), each under 200 words. Link each ADR's Evidence to a path in the repo. Mark anything you'd now decide differently as \"Revisit\" with a reason: that's a strength, not a weakness.",
+      "eighty_twenty": {
+        "focus": [
+          "ADR = Context, Decision, Status, Consequences (+ Folio's Evidence line).",
+          "Write them mid-project while context and evidence are fresh.",
+          "One decision per ADR, under 200 words, evidence linked; mark what you'd revisit."
+        ],
+        "skip": [
+          "ADR tooling (adr-tools, log4brains).",
+          "Formal architecture frameworks.",
+          "The final polish (Week 13)."
+        ]
+      },
+      "resource": {
+        "title": "Documenting Architecture Decisions",
+        "author": "Michael Nygard (Cognitect blog, 2011)",
+        "type": "article",
+        "url": "https://www.cognitect.com/blog/2011/11/15/documenting-architecture-decisions",
+        "locator": "The whole post: the motivation, the ADR template (Context, Decision, Status, Consequences) and the Experience Report.",
+        "minutes": 8,
+        "focus": [
+          "Why decisions get lost without records.",
+          "The four sections and what belongs in each.",
+          "Superseding instead of editing."
+        ],
+        "skip": [
+          "The author list and comments below the post."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post; its ADR template sections are Context, Decision, Status, Consequences, followed by Experience Report."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "Track B ADRs"
+          },
+          {
+            "path": "docs/adr-template.md",
+            "action": "read"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "list",
+            "text": "List every significant decision your track made (aim for 8–10); pick the 5–6 that matter most.",
+            "minutes": 6
+          },
+          {
+            "id": "write",
+            "text": "Write the ADRs below (Context, Decision, Status, Consequences, Evidence), each under 200 words.",
+            "minutes": 24
+          },
+          {
+            "id": "review",
+            "text": "Ask one teammate to read them cold and mark anything unclear; fix it.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR (both teammates as reviewers).",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "docs/adr-template.md",
+            "lang": "markdown",
+            "code": "## ADR-NN: Short decision title\n\n**Status:** Accepted (Week N)\n\n**Context.** Forces at play, neutrally stated.\n\n**Decision.** We will …\n\n**Consequences.** Good and bad results of the decision.\n\n**Evidence.** tests/…, results/…, chart …\n"
+          }
+        ],
+        "acceptance": [
+          "`docs/design.md` has at least 5 Track B ADRs in the format, each with linked evidence.",
+          "Each ADR is under 200 words and a teammate who didn't build it can follow it.",
+          "At least one ADR is marked Revisit (or the doc says why none needs it)."
+        ],
+        "tests": [
+          {
+            "name": "docs link check",
+            "cases": "Every Evidence path in Track B's ADRs exists in the repo (a small script or a test in tests/docs/)."
+          }
+        ],
+        "hints": [
+          "Suggested ADRs: Iteration-level batching (evidence: progression chart); Separate prefill/decode steps (evidence: ITL p99 vs Sarathi discussion); Preempt the newest by recompute (evidence: preemption counters); Memory budget with activation reserve (evidence: memory-cap results); Bounded queue + 429 (evidence: overload test); JSONL step logs."
+        ]
+      },
+      "git": {
+        "branch": "b/w9d4-design-b",
+        "commits": [
+          "docs(design): add Track B architecture decision records"
+        ],
+        "pr_title": "docs(design): Track B ADRs (B-W9-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W9-D4 · docs(design): Track B ADRs",
+          "body": "Track B ADRs.\n\n- [ ] ≥ 5 ADRs\n- [ ] evidence linked\n- [ ] read by a teammate\n\nMilestone: Week 9 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does the Status field of an ADR record?",
+          "a": "Whether it's proposed, accepted, deprecated or superseded (and by which ADR)."
+        },
+        {
+          "kind": "why",
+          "q": "Why name rejected alternatives in an ADR's context?",
+          "a": "A decision is only meaningful relative to what else was possible; naming the alternative (e.g. swapping to CPU) shows the trade-off was considered and lets readers check the reasoning."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with an ADR that says 'We chose recompute because it's better'?",
+          "a": "No context or evidence: better how, under what conditions? It should state the forces (no fast CPU-GPU link on Colab, small model, short prompts) and point to measurements."
+        },
+        {
+          "kind": "apply",
+          "q": "Write the Decision line for Folio's preemption victim.",
+          "a": "\"We will preempt the most recently admitted running sequence.\""
+        }
+      ],
+      "feynman": "In `notes/b/W9D4.md`, pick your most important ADR and explain it aloud in 60 seconds; write down what you said.",
+      "interview": [
+        {
+          "q": "Why recompute instead of swapping KV to CPU on preemption?",
+          "a": "For a 0.5B model with prompts of a few hundred tokens on a T4, re-running the prefill is cheap (milliseconds), while swapping needs pinned CPU buffers, PCIe transfers and extra bookkeeping. vLLM's ablation (§7.3) also shows recompute is competitive for small blocks. The cost is wasted compute, which we measure as preemptions per 1,000 tokens."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W8-D6",
+            "note": "decisions to record"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W13-D2",
+            "note": "final design.md"
+          }
+        ]
+      }
     },
     {
       "id": "B-W9-D5",
       "track": "B",
       "week": 9,
       "day": 5,
-      "title": "Catch-up slot, then a full-engine BurstGPT run on Colab",
+      "title": "Catch-up, then a full-engine BurstGPT run on the T4",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Buffer time first: finish anything open. Then replay BurstGPT against the full stack on a fresh T4 runtime, with the step log on, and check the engine's behaviour over a realistic 10-minute trace, not just synthetic bursts.",
+      "explainer": "**Catch up first (up to 20 minutes):** unmerged items, review comments, flaky tests.\n\n**The run.** Fresh Colab runtime, README only. Server: `--runner paged --memory 2GiB --max-waiting 64 --request-timeout 120 --step-log results/colab/W9-B-steps.jsonl`. Client: C's BurstGPT replay at its native shape, rate-scaled so the mean is about 70% of goodput, for 10 minutes.\n\n**What to look at in the step log** (with `summarize_steplog` and one quick plot):\n- KV utilization over time: does it track the bursts? Does it ever hit 100%?\n- batch size distribution: how full are steps during bursts vs quiet periods?\n- preemptions: when, and how many per 1,000 tokens?\n- any step durations that are outliers (a long prefill, garbage collection, a CUDA allocation)?\n\n**Colab's resource limits** (today's reading). Colab's FAQ explains that resources aren't guaranteed and that sessions have limits on runtime and idle time. A 10-minute run is safe, but write results incrementally (the step log already is) and save them to Drive or commit them promptly so a disconnect doesn't lose the run.\n\n**Record it.** `results/colab/W9-B.md`: settings, the summary metrics, one plot (queue length and free blocks over time) and three observations. Anything surprising becomes an issue.",
+      "eighty_twenty": {
+        "focus": [
+          "Catch-up first.",
+          "Fresh runtime, BurstGPT at ~70% of goodput for 10 min, step log on.",
+          "Read utilization, batch sizes, preemptions and outlier steps from the log; save results incrementally."
+        ],
+        "skip": [
+          "Tuning anything (Week 10–11).",
+          "Longer traces.",
+          "Comparing policies (Week 10)."
+        ]
+      },
+      "resource": {
+        "title": "Google Colab: Frequently Asked Questions",
+        "author": "Google Research",
+        "type": "docs",
+        "url": "https://research.google.com/colaboratory/faq.html",
+        "locator": "Sections \"Using Colab\" and \"Resource Limits\".",
+        "minutes": 6,
+        "focus": [
+          "Why resources aren't guaranteed.",
+          "Runtime and idle limits.",
+          "Saving work so a disconnect doesn't lose it."
+        ],
+        "skip": [
+          "Paid plans and education subscriptions."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings The Basics, Using Colab, Resource Limits, Colab and Google AI plans, Additional Questions."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/colab/W9-B.md",
+            "action": "create"
+          },
+          {
+            "path": "results/colab/W9-B-steps.jsonl",
+            "action": "create",
+            "note": "or a summary if large"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "catchup",
+            "text": "Close any open Week 1–8 item (or confirm none).",
+            "minutes": 15
+          },
+          {
+            "id": "run",
+            "text": "Fresh T4 runtime: server with step log; BurstGPT replay at ~70% of goodput for 10 min.",
+            "minutes": 13
+          },
+          {
+            "id": "analyse",
+            "text": "Summarize the step log; plot queue length and free blocks over time.",
+            "minutes": 8
+          },
+          {
+            "id": "record",
+            "text": "Write results/colab/W9-B.md with three observations; file issues.",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "No open Track B Must/Should items from Weeks 1–8 (or each has an issue).",
+          "A 10-minute BurstGPT run with step log completed on a fresh T4 runtime; summary and plot committed.",
+          "Three observations written; surprises filed as issues."
+        ],
+        "tests": [
+          {
+            "name": "step-log summary",
+            "cases": "summarize_steplog runs on the T4 log; utilization ≤ 100%, invariants hold (no negative free blocks)."
+          },
+          {
+            "name": "outcomes",
+            "cases": "No 5xx or hung requests during the run."
+          }
+        ],
+        "hints": [
+          "Compress the JSONL (gzip) before committing if it's over a few MB, or commit only the summary and plot."
+        ]
+      },
+      "git": {
+        "branch": "b/w9d5-colab-burstgpt",
+        "commits": [
+          "docs(results): BurstGPT run with step log on T4"
+        ],
+        "pr_title": "docs: fresh Colab BurstGPT run (B-W9-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W9-D5 · docs: fresh Colab BurstGPT run",
+          "body": "10-minute BurstGPT run.\n\n- [ ] catch-up done\n- [ ] step-log summary + plot\n- [ ] observations\n\nMilestone: Week 9 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which step-log fields show memory pressure?",
+          "a": "free_blocks (with num_blocks for utilization), preempted, and waiting."
+        },
+        {
+          "kind": "why",
+          "q": "Why replay a real trace in addition to synthetic Poisson load?",
+          "a": "Real traffic is bursty with heavy-tailed lengths; behaviour like preemption storms and queue spikes only shows up under those patterns."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What do you lose if the run's results are only in Colab's local disk?",
+          "a": "Everything, if the runtime disconnects or is recycled: Colab resources aren't guaranteed. Write incrementally and save to Drive or commit promptly."
+        },
+        {
+          "kind": "apply",
+          "q": "Goodput 2.0 req/s. Target mean rate for the run?",
+          "a": "About 1.4 req/s (70%)."
+        }
+      ],
+      "feynman": "In `notes/b/W9D5.md`, describe the engine's behaviour during the biggest burst of the run, using the step log.",
+      "interview": [
+        {
+          "q": "How did you validate your scheduler under realistic load?",
+          "a": "Replayed a production-derived trace (BurstGPT) on the target GPU with per-step engine logging, then examined KV utilization, batch sizes, preemptions and outlier steps over time; correlated client-side latency spikes with engine events, and turned surprises into issues."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W8-D4",
+            "note": "step log"
+          },
+          {
+            "id": "C-W6-D5",
+            "note": "goodput"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W10-D4",
+            "note": "baseline for policy runs"
+          }
+        ]
+      }
     },
     {
       "id": "B-W9-D6",
       "track": "B",
       "week": 9,
       "day": 6,
-      "title": "Integration day + mid-project review",
+      "title": "Integration and mid-project review: cross-reads answered, property tests, design.md draft, tag v0.9",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 9 made Folio a team-understood system: everyone has read the other tracks, tests are property-based, and the design is written down. Today's mid-project review checks that anyone can answer questions about any part, then tags v0.9.",
+      "resource": {
+        "title": "What to look for in a code review",
+        "author": "Google Engineering Practices",
+        "type": "docs",
+        "url": "https://google.github.io/eng-practices/review/reviewer/looking-for.html",
+        "locator": "Sections Design, Functionality, Complexity, Tests, Naming, Comments, Documentation and \"Good Things\".",
+        "minutes": 8,
+        "focus": [
+          "Reviewing design and functionality first.",
+          "Spotting over-complexity.",
+          "Whether tests would actually fail when the code breaks.",
+          "Saying what's good, not only what's wrong."
+        ],
+        "skip": [
+          "Style and consistency details (ruff handles them)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Design, Functionality, Complexity, Tests, Naming, Comments, Style, Consistency, Documentation, Every Line, Exceptions, Context, Good Things, Summary."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 9 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Answer A's and C's questions; run the state machine with 500 examples on main.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Mid-project review (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review A's ADRs (model and cache).",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Mid-project review, 20 min:** each developer answers the 5 cross-read questions they received (3 min each, others follow up), then the team reads the three ADR sections together and agrees on what to revisit.",
+          "**A:** the property tests and what they found; the T4 INT8 run.",
+          "**B:** the state machine and any bug it found; the BurstGPT run's step-log observations. **C:** the reproducibility audit's verdict; the full-suite notebook."
+        ],
+        "cross_review": "A reviews C's ADRs, B reviews A's, C reviews B's, using today's reading as the checklist: is each decision's design sound, is the evidence real, is anything over-complicated?",
+        "milestone": "**Week 9 milestone:** every developer has read and quizzed the other two tracks (questions answered), property-based tests guard the cache and scheduler, `docs/design.md` has all three tracks' ADRs, and the full stack ran on a fresh T4. C tags **v0.9**."
+      },
+      "git": {
+        "branch": "b/w9d6-week9-wrap",
+        "commits": [
+          "docs(notes): add B-W9-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 9 summary (B-W9-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W9-D6 · docs(notes): Week 9 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 9 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What three artefacts did each developer produce this week besides tests?",
+          "a": "Cross-read notes with questions for both other tracks, their track's ADRs in docs/design.md, and a fresh-runtime T4 run record."
+        },
+        {
+          "kind": "why",
+          "q": "Why spend a whole week on consolidation instead of new features?",
+          "a": "The project's goal includes everyone being able to explain every part; mid-project is when misunderstandings and hidden bugs are cheapest to fix, and it doubles as schedule buffer."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What does it signal if a teammate can't answer a cross-read question about their own code?",
+          "a": "An undocumented assumption or a gap in their understanding (or a bug); record it, investigate, and add a test or an ADR."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Should items start next week?",
+          "a": "Week 10: A's quality table and dequantization profiling, B's scheduling policies (FCFS vs SJF with aging), C's energy measurement (tokens per joule)."
+        }
+      ],
+      "feynman": "In `notes/b/W9D6.md`, answer the hardest cross-read question you received, in writing, as you would in an interview.",
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W9-D4",
+            "note": "ADRs"
+          },
+          {
+            "id": "B-W9-D5",
+            "note": "fresh T4 run"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W10-D1",
+            "note": "Week 10 starts from v0.9"
+          }
+        ]
+      }
     },
     {
       "id": "B-W10-D1",
       "track": "B",
       "week": 10,
       "day": 1,
-      "title": "Scheduling theory: FCFS, SJF, starvation, Little's law (OSTEP ch.7)",
+      "title": "Scheduling theory: FCFS, SJF, starvation and Little's law",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 35
+      },
+      "why": "Folio admits requests first-come-first-served. Is that the best order? Operating systems have studied this question for decades. Today you learn the classic policies and their trade-offs, and simulate them on Folio's own workload before writing any engine code.",
+      "explainer": "**Metrics** (today's reading, OSTEP ch. 7). **Turnaround time** = completion − arrival; **response time** = first run − arrival (for Folio: TTFT). Different policies optimize different ones.\n\n**[[fcfs|FCFS]] (FIFO).** Simple and fair in arrival order, but suffers the **convoy effect**: one long job ahead of many short ones makes all of them wait. In Folio: a 2,000-token prompt admitted first delays the TTFT of every short prompt behind it.\n\n**[[sjf|SJF]] (shortest job first).** Run the shortest job first; provably optimal for average turnaround when all jobs arrive together. OSTEP's caveat: it needs to know job lengths. For an LLM request, the **prompt length is known** (prefill cost) but the **output length isn't**. Folio's SJF orders the waiting queue by prompt length: it optimizes *time to first token*, not total completion.\n\n**STCF and round robin.** Preemptive variants: STCF switches to a newly arrived shorter job; round robin time-slices for good response time. Continuous batching is already a kind of fine-grained time slicing for decode: every running request gets one token per step.\n\n**[[starvation|Starvation]].** Under SJF, a long prompt can wait forever if short ones keep arriving. The fix (tomorrow, with OSTEP ch. 8) is **[[aging|aging]]**: a request's priority improves the longer it waits.\n\n**[[littles-law|Little's law]] check.** L = λ × W: average number in the system = arrival rate × average time in the system. Use it to sanity-check simulations: at 2 req/s and 5 s average E2E latency, about 10 requests are in the system on average.\n\n**Today's build: a policy simulator.** A small discrete-event simulation (no model, no engine) that replays BurstGPT arrivals with prompt/output lengths, a simple cost model (prefill ms per token, decode ms per step from the T4 measurements) and a waiting-queue policy. Compare FCFS vs SJF on mean and p99 TTFT, and the maximum wait of any request. It predicts what B-W10-D4 should measure for real.",
+      "eighty_twenty": {
+        "focus": [
+          "Turnaround vs response time (TTFT); FCFS's convoy effect.",
+          "SJF needs lengths: Folio knows prompt length, not output length; SJF by prompt targets TTFT.",
+          "Starvation under SJF; aging fixes it; Little's law as a sanity check."
+        ],
+        "skip": [
+          "MLFQ details (tomorrow's reading).",
+          "Lottery and stride scheduling.",
+          "Multiprocessor scheduling."
+        ]
+      },
+      "resource": {
+        "title": "Operating Systems: Three Easy Pieces, Chapter 7 \"Scheduling: Introduction\"",
+        "author": "Remzi and Andrea Arpaci-Dusseau",
+        "type": "article",
+        "url": "https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched.pdf",
+        "locator": "Sections 7.1 Workload Assumptions through 7.7 Round Robin, and 7.10 Summary.",
+        "minutes": 18,
+        "focus": [
+          "Turnaround and response time.",
+          "FIFO's convoy effect.",
+          "SJF and STCF, and why they need job lengths.",
+          "Round robin's trade-off."
+        ],
+        "skip": [
+          "7.8 Incorporating I/O and 7.9 No More Oracle (skim the conclusion)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Downloaded cpu-sched.pdf and extracted text with pdftotext; section headings 7.1 Workload Assumptions … 7.10 Summary are present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/sim/policy_sim.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/sim/test_policy_sim.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def simulate(requests: list[dict], policy: str, prefill_ms_per_token: float, decode_ms_per_step: float, max_batch: int) -> list[dict]:\n    \"\"\"Each request: arrival, prompt_len, output_len → adds first_token and finish times.\"\"\"",
+        "tasks": [
+          {
+            "id": "sim",
+            "text": "Write the discrete-event simulator (waiting queue ordered by policy; batch of up to max_batch; prefill then decode steps).",
+            "minutes": 14
+          },
+          {
+            "id": "cost",
+            "text": "Calibrate prefill ms/token and decode ms/step from the T4 step logs.",
+            "minutes": 5
+          },
+          {
+            "id": "compare",
+            "text": "Replay 10 minutes of BurstGPT at ~90% of goodput under FCFS and SJF; compare mean/p99 TTFT and max wait.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Commit with a short results note; push; open the PR.",
+            "minutes": 6
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/sim/policy_sim.py",
+            "lang": "python",
+            "code": "\"\"\"Tiny discrete-event simulator for waiting-queue policies (no model).\"\"\"\n\nfrom __future__ import annotations\n\nimport heapq\n\n\ndef priority(req, policy, now):\n    if policy == \"fcfs\":\n        return req[\"arrival\"]\n    if policy == \"sjf\":\n        return req[\"prompt_len\"]\n    raise ValueError(policy)\n\n\ndef simulate(requests, policy, prefill_ms_per_token, decode_ms_per_step, max_batch):\n    pending = sorted(requests, key=lambda r: r[\"arrival\"])\n    waiting, running, t, i = [], [], 0.0, 0\n    while i < len(pending) or waiting or running:\n        while i < len(pending) and pending[i][\"arrival\"] <= t:\n            heapq.heappush(waiting, (priority(pending[i], policy, t), i, pending[i])); i += 1\n        # TODO: admit from waiting while len(running) < max_batch (prefill step: advance t by prompt_len * cost,\n        #       set first_token), else one decode step for all running (advance t, decrement remaining, finish)\n        # TODO: if idle, jump t to the next arrival\n        raise NotImplementedError\n    return requests\n"
+          }
+        ],
+        "acceptance": [
+          "The simulator replays BurstGPT under FCFS and SJF with T4-calibrated costs.",
+          "A short note compares mean/p99 TTFT and the maximum wait, and checks Little's law on the simulated run.",
+          "Tests pass."
+        ],
+        "tests": [
+          {
+            "name": "test_convoy_effect",
+            "cases": "One 1,000-token prompt then nine 10-token prompts at t=0, max_batch 1: SJF mean TTFT < FCFS mean TTFT."
+          },
+          {
+            "name": "test_starvation_possible",
+            "cases": "A long prompt plus a steady stream of short ones: under SJF its wait grows with the stream length."
+          },
+          {
+            "name": "test_littles_law",
+            "cases": "Simulated run: mean number in system ≈ arrival rate × mean E2E (within 5%)."
+          }
+        ],
+        "hints": [
+          "Ties in the heap must not compare dicts: the `(priority, index, request)` tuple breaks ties by arrival index."
+        ]
+      },
+      "git": {
+        "branch": "b/w10d1-policy-sim",
+        "commits": [
+          "feat(sim): discrete-event simulator for queue policies",
+          "test(sim): convoy effect, starvation and Little's law"
+        ],
+        "pr_title": "feat(sim): queue-policy simulator (B-W10-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W10-D1 · feat(sim): queue-policy simulator",
+          "body": "Policy simulator.\n\n- [ ] FCFS vs SJF\n- [ ] calibrated costs\n- [ ] Little's law check\n\nMilestone: Week 10 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Define turnaround time and response time.",
+          "a": "Turnaround = completion − arrival; response = first time the job runs − arrival (TTFT for Folio)."
+        },
+        {
+          "kind": "why",
+          "q": "Why can Folio's SJF only order by prompt length?",
+          "a": "The prompt length is known on arrival, but the output length depends on generation (EOS or max_tokens) and isn't known in advance."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens to a 2,000-token prompt under pure SJF with steady short-prompt traffic?",
+          "a": "It may never be admitted while shorter prompts keep arriving: starvation."
+        },
+        {
+          "kind": "apply",
+          "q": "2 req/s, mean E2E 5 s. Average number of requests in the system?",
+          "a": "L = λW = 2 × 5 = 10."
+        }
+      ],
+      "feynman": "In `notes/b/W10D1.md`, explain the convoy effect and starvation using Folio requests as the example.",
+      "interview": [
+        {
+          "q": "What scheduling policy should an LLM server use?",
+          "a": "It depends on the goal: FCFS is fair in arrival order but suffers convoy effects from long prompts; shortest-prompt-first minimizes average TTFT but can starve long requests, so it needs aging. Output length is unknown, so true SJF isn't possible without prediction. We simulated both on a real trace, then measured SLO attainment on the engine."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W9-D5",
+            "note": "T4 step logs for calibration"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W10-D2",
+            "note": "policy interface"
+          }
+        ]
+      }
     },
     {
       "id": "B-W10-D2",
       "track": "B",
       "week": 10,
       "day": 2,
-      "title": "Pluggable policy interface; FCFS policy",
+      "title": "A pluggable policy interface, with FCFS as the first policy",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "To compare scheduling policies fairly, the policy must be the only thing that changes. Today you extract the waiting-queue order into a small interface, re-implement FCFS behind it, and prove that nothing else about the engine changed.",
+      "explainer": "**What a policy decides, and what it doesn't.** In Folio, a policy decides only the **order of the waiting queue** (who is admitted next). It does *not* decide preemption victims, the token budget or memory checks: those stay in the scheduler so that every policy obeys the same safety rules (and B-W9-D3's invariants).\n\n**The interface.** A structural type with Python's `typing.Protocol` (today's reading): any class with the right methods qualifies, no inheritance needed.\n\n```python\nclass QueuePolicy(Protocol):\n    name: str\n    def push(self, seq: Sequence, now: float) -> None: ...\n    def pop(self, now: float) -> Sequence | None: ...       # next to admit\n    def peek(self, now: float) -> Sequence | None: ...\n    def remove(self, seq: Sequence) -> None: ...            # abort / timeout\n    def __len__(self) -> int: ...\n```\n\n`now` is passed in because priorities may depend on time (aging, tomorrow). The scheduler's waiting deque is replaced by `self.policy`.\n\n**Preempted sequences.** When a running sequence is preempted it goes back through `push`. With FCFS it keeps its original arrival time, so it's re-admitted ahead of later arrivals (C-W9-D2's test). Every policy must respect the same rule: a preempted sequence keeps its arrival time.\n\n**FCFS behind the interface** is a heap or deque ordered by `(arrival_time, seq_id)`. The key test: run the full conformance suite and the state machine with `FCFSPolicy` and compare a seeded workload's outputs and step log against the pre-refactor engine. They must be identical. A refactor that changes behaviour isn't a refactor.\n\n**Config.** `--policy fcfs|sjf` on the server, recorded in `/v1/engine/config` and in every results file (C adds it to `env`).",
+      "eighty_twenty": {
+        "focus": [
+          "A policy only orders the waiting queue; preemption, budgets and memory checks stay in the scheduler.",
+          "typing.Protocol: push, pop, peek, remove, len, with `now` for time-dependent priorities.",
+          "FCFS behind the interface must reproduce the old engine exactly (same outputs, same step log)."
+        ],
+        "skip": [
+          "Preemption-victim policies.",
+          "Priority classes from the API.",
+          "Multiple queues."
+        ]
+      },
+      "resource": {
+        "title": "typing: Protocols",
+        "author": "Python documentation",
+        "type": "docs",
+        "url": "https://docs.python.org/3/library/typing.html#typing.Protocol",
+        "locator": "The entry for `class typing.Protocol` (with its examples of structural subtyping) and `@runtime_checkable`.",
+        "minutes": 6,
+        "focus": [
+          "Structural subtyping: matching by methods, not inheritance.",
+          "Declaring attributes and methods in a Protocol.",
+          "runtime_checkable and its limits."
+        ],
+        "skip": [
+          "Generic protocols."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; anchor 'typing.Protocol' present (class typing.Protocol) along with the runtime_checkable entry."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/policy.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "edit",
+            "note": "use self.policy"
+          },
+          {
+            "path": "folio/server/__main__.py",
+            "action": "edit",
+            "note": "--policy"
+          },
+          {
+            "path": "tests/engine/test_policy_fcfs.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class QueuePolicy(Protocol): ...\nclass FCFSPolicy:\n    name = \"fcfs\"\n    def push(self, seq, now): ...\n    def pop(self, now): ...\n    def peek(self, now): ...\n    def remove(self, seq): ...\n    def __len__(self): ...\n\ndef make_policy(name: str, **kwargs) -> QueuePolicy: ...",
+        "tasks": [
+          {
+            "id": "proto",
+            "text": "Write `QueuePolicy` and `FCFSPolicy` (heap by (arrival, seq_id), lazy removal or a set of removed ids).",
+            "minutes": 9
+          },
+          {
+            "id": "sched",
+            "text": "Replace the scheduler's waiting deque with the policy; keep preempted arrival times.",
+            "minutes": 9
+          },
+          {
+            "id": "equal",
+            "text": "Equivalence test: seeded workload → outputs and step log identical to the pre-refactor engine (saved golden file).",
+            "minutes": 10
+          },
+          {
+            "id": "flag",
+            "text": "Add --policy and record it in /v1/engine/config.",
+            "minutes": 4
+          },
+          {
+            "id": "ship",
+            "text": "Run conformance + state machine with FCFSPolicy; commit, push, open the PR.",
+            "minutes": 8
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/policy.py",
+            "lang": "python",
+            "code": "\"\"\"Waiting-queue policies: only the admission order is pluggable.\"\"\"\n\nfrom __future__ import annotations\n\nimport heapq\nfrom typing import Protocol\n\n\nclass QueuePolicy(Protocol):\n    name: str\n    def push(self, seq, now: float) -> None: ...\n    def pop(self, now: float): ...\n    def peek(self, now: float): ...\n    def remove(self, seq) -> None: ...\n    def __len__(self) -> int: ...\n\n\nclass FCFSPolicy:\n    name = \"fcfs\"\n\n    def __init__(self) -> None:\n        self._heap: list = []\n        self._removed: set[str] = set()\n\n    def push(self, seq, now) -> None:\n        heapq.heappush(self._heap, (seq.arrival_time, seq.seq_id, seq))\n\n    def _clean(self) -> None:\n        while self._heap and self._heap[0][2].request_id in self._removed:\n            self._removed.discard(heapq.heappop(self._heap)[2].request_id)\n\n    # TODO: pop, peek (call _clean first), remove (add to _removed), __len__ (exclude removed)\n"
+          }
+        ],
+        "acceptance": [
+          "The scheduler uses a QueuePolicy; FCFSPolicy reproduces the pre-refactor engine's outputs and step log exactly on a seeded workload.",
+          "Conformance tests and the state machine pass with FCFSPolicy.",
+          "--policy is configurable and reported."
+        ],
+        "tests": [
+          {
+            "name": "test_fcfs_order",
+            "cases": "Push r2 (t=2), r1 (t=1), r3 (t=3) → pop order r1, r2, r3."
+          },
+          {
+            "name": "test_remove",
+            "cases": "Push 3, remove the middle → len 2, pops skip it."
+          },
+          {
+            "name": "test_golden_equivalence",
+            "cases": "Seeded fake-runner workload: outputs and step log equal the saved golden file."
+          },
+          {
+            "name": "test_preempted_keeps_arrival",
+            "cases": "Preempted r2 is popped before later arrival r3."
+          }
+        ],
+        "hints": [
+          "Save the golden step log *before* refactoring (one commit), so the equivalence test compares against the true old behaviour."
+        ]
+      },
+      "git": {
+        "branch": "b/w10d2-policy-interface",
+        "commits": [
+          "test(engine): golden step log before the policy refactor",
+          "refactor(engine): pluggable waiting-queue policy with FCFS"
+        ],
+        "pr_title": "refactor(engine): pluggable queue policy (B-W10-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W10-D2 · refactor(engine): pluggable queue policy",
+          "body": "QueuePolicy + FCFS.\n\n- [ ] golden equivalence\n- [ ] conformance + state machine\n- [ ] --policy flag\n\nMilestone: Week 10 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which decisions does a Folio policy make?",
+          "a": "Only the order of the waiting queue (who is admitted next)."
+        },
+        {
+          "kind": "why",
+          "q": "Why keep preemption and memory checks out of the policy?",
+          "a": "So every policy obeys the same safety rules and invariants, and a comparison measures only the effect of admission order."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong if the FCFS refactor changes the step log slightly?",
+          "a": "The refactor changed behaviour (e.g. tie-breaking or preempted arrival times), so later policy comparisons would mix two changes. Find and fix the difference."
+        },
+        {
+          "kind": "apply",
+          "q": "r1 (arrival 1.0) is preempted at 5.0; r4 arrives at 4.0. Who's admitted first under FCFS?",
+          "a": "r1: it keeps its original arrival time 1.0 < 4.0."
+        }
+      ],
+      "feynman": "In `notes/b/W10D2.md`, explain why the policy interface is so narrow.",
+      "interview": [
+        {
+          "q": "How did you make scheduling policies comparable?",
+          "a": "Narrowed the policy to one decision (waiting-queue order) behind a small Protocol, kept safety rules (memory checks, preemption, budgets) in the shared scheduler, and proved the refactor preserved behaviour by comparing a seeded run's outputs and step log against a golden file from before the change. The policy name is recorded in every results file."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W10-D1",
+            "note": "policy theory"
+          },
+          {
+            "id": "B-W9-D3",
+            "note": "state machine"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W10-D3",
+            "note": "SJF policy"
+          }
+        ]
+      }
     },
     {
       "id": "B-W10-D3",
       "track": "B",
       "week": 10,
       "day": 3,
-      "title": "SJF by prompt length; aging against starvation",
+      "title": "Shortest-prompt-first, with aging against starvation",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Shortest-prompt-first should cut average TTFT, but without protection it can starve long prompts forever. Today you add SJF behind the policy interface, with aging that guarantees every request is eventually admitted, and test the guarantee.",
+      "explainer": "**SJF by prompt length.** Priority = prompt length (lower first), ties by arrival. Short prompts jump ahead of long ones.\n\n**The starvation problem, and MLFQ's answer** (today's reading, OSTEP ch. 8). MLFQ starves long-running jobs when many short interactive jobs keep arriving. Its fix is the **priority boost**: periodically move every job to the top queue. The general idea is **[[aging|aging]]**: priority improves with waiting time.\n\n**Folio's aging rule.** Effective priority = `prompt_len − α × wait_seconds`. With α = 100 tokens per second, a 2,000-token prompt that has waited 15 s has effective priority 500, ahead of any newly arrived prompt longer than 500 tokens. A **hard bound** makes the guarantee explicit: any request waiting longer than `max_wait_s` (e.g. 20 s) goes to the front regardless.\n\nChoosing α: it trades average TTFT (small α ≈ pure SJF) against fairness (large α ≈ FCFS). Use yesterday's simulator to pick a value that keeps the simulated maximum wait under max_wait_s while retaining most of SJF's mean-TTFT gain.\n\n**Implementation detail: priorities change over time.** A heap keyed on a fixed priority goes stale as waits grow. Options: (a) recompute and pick the minimum on each `pop` (O(n), fine for queues of ≤ 64 thanks to max_waiting); (b) note that `prompt_len − α(now − arrival)` = `(prompt_len + α·arrival) − α·now`: the second term is the same for everyone, so ordering by the **fixed key `prompt_len + α × arrival`** is exactly equivalent. Option (b) keeps a plain heap: elegant, and worth a sentence in the ADR.\n\n**Tests:** ordering without aging, ordering with aging (worked numbers), the hard bound, starvation-freedom (with a continuous stream of short prompts, a long prompt is admitted within max_wait_s + one step), and the state machine with `SJFPolicy`.",
+      "eighty_twenty": {
+        "focus": [
+          "SJF by prompt length: short prompts first, ties by arrival.",
+          "Aging: priority = prompt_len − α·wait; equivalent fixed key prompt_len + α·arrival; plus a hard max-wait bound.",
+          "Pick α with the simulator; prove starvation-freedom with a test."
+        ],
+        "skip": [
+          "Predicting output lengths.",
+          "Multi-level queues.",
+          "Per-user fairness (B-W10-D5's reading)."
+        ]
+      },
+      "resource": {
+        "title": "Operating Systems: Three Easy Pieces, Chapter 8 \"Scheduling: The Multi-Level Feedback Queue\"",
+        "author": "Remzi and Andrea Arpaci-Dusseau",
+        "type": "article",
+        "url": "https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched-mlfq.pdf",
+        "locator": "Sections 8.1 MLFQ: Basic Rules, 8.2 Attempt #1: How To Change Priority and 8.3 Attempt #2: The Priority Boost.",
+        "minutes": 12,
+        "focus": [
+          "Why favouring short jobs can starve long ones.",
+          "Gaming the scheduler.",
+          "The priority boost as a fix for starvation, and choosing its period."
+        ],
+        "skip": [
+          "8.4 Better Accounting onward."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Downloaded cpu-sched-mlfq.pdf and extracted text with pdftotext; headings 8.1 MLFQ: Basic Rules, 8.2 Attempt #1: How To Change Priority, 8.3 Attempt #2: The Priority Boost are present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/policy.py",
+            "action": "edit",
+            "note": "SJFPolicy with aging"
+          },
+          {
+            "path": "tests/engine/test_policy_sjf.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class SJFPolicy:\n    name = \"sjf\"\n    def __init__(self, aging_tokens_per_s: float = 100.0, max_wait_s: float | None = 20.0) -> None: ...",
+        "tasks": [
+          {
+            "id": "sjf",
+            "text": "Implement `SJFPolicy` with the fixed key prompt_len + α·arrival and lazy removal.",
+            "minutes": 9
+          },
+          {
+            "id": "bound",
+            "text": "Implement the hard max_wait_s bound (check the oldest waiting request on pop).",
+            "minutes": 7
+          },
+          {
+            "id": "alpha",
+            "text": "Pick α with the simulator (B-W10-D1); record the choice and the simulated numbers.",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below, and run the state machine with SJFPolicy.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/policy.py (SJF)",
+            "lang": "python",
+            "code": "class SJFPolicy:\n    \"\"\"Shortest prompt first with aging: key = prompt_len + alpha * arrival (equivalent to prompt_len - alpha * wait).\"\"\"\n    name = \"sjf\"\n\n    def __init__(self, aging_tokens_per_s: float = 100.0, max_wait_s: float | None = 20.0) -> None:\n        self.alpha, self.max_wait_s = aging_tokens_per_s, max_wait_s\n        self._heap, self._by_arrival, self._removed = [], [], set()\n\n    def push(self, seq, now) -> None:\n        key = len(seq.prompt_token_ids) + self.alpha * seq.arrival_time\n        heapq.heappush(self._heap, (key, seq.arrival_time, seq.seq_id, seq))\n        heapq.heappush(self._by_arrival, (seq.arrival_time, seq.seq_id, seq))\n\n    def pop(self, now):\n        # TODO: if the oldest live request has waited > max_wait_s, pop it (and mark it removed in _heap)\n        # TODO: otherwise pop the smallest key (skipping removed); mark it removed in _by_arrival\n        raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "SJFPolicy orders by prompt length with aging and the hard max-wait bound.",
+          "Starvation-freedom test passes; the state machine passes with SJFPolicy.",
+          "α is chosen with the simulator and documented."
+        ],
+        "tests": [
+          {
+            "name": "test_sjf_order",
+            "cases": "Prompts 300, 50, 120 all at t=0 → pop order 50, 120, 300."
+          },
+          {
+            "name": "test_aging_worked",
+            "cases": "α=100: a 2,000-token prompt at t=0 vs a 600-token prompt at t=15: keys 2,000 vs 2,100 → the long prompt goes first."
+          },
+          {
+            "name": "test_max_wait_bound",
+            "cases": "Oldest request waited 21 s with max_wait 20 → popped first regardless of length."
+          },
+          {
+            "name": "test_no_starvation",
+            "cases": "Fake clock: a 1,500-token prompt plus a 10-token prompt every 0.1 s → the long one is admitted within max_wait_s + one step."
+          }
+        ],
+        "hints": [
+          "Use the engine's injectable clock for `now` in tests; never `time.monotonic()` inside the policy."
+        ]
+      },
+      "git": {
+        "branch": "b/w10d3-sjf-aging",
+        "commits": [
+          "feat(engine): shortest-prompt-first policy with aging",
+          "test(engine): SJF ordering, aging and starvation-freedom"
+        ],
+        "pr_title": "feat(engine): SJF with aging (B-W10-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W10-D3 · feat(engine): SJF with aging",
+          "body": "SJF + aging.\n\n- [ ] fixed-key aging\n- [ ] max-wait bound\n- [ ] starvation-freedom test\n\nMilestone: Week 10 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write Folio's aging priority and its equivalent fixed key.",
+          "a": "prompt_len − α × wait; equivalently order by prompt_len + α × arrival_time."
+        },
+        {
+          "kind": "why",
+          "q": "Why is ordering by prompt_len + α·arrival equivalent to prompt_len − α·wait?",
+          "a": "wait = now − arrival, so prompt_len − α·(now − arrival) = (prompt_len + α·arrival) − α·now; the α·now term is the same for every request at a given moment, so it doesn't change the order."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens with α = 0 and no max-wait bound?",
+          "a": "Pure SJF: long prompts can starve indefinitely under steady short-prompt traffic."
+        },
+        {
+          "kind": "apply",
+          "q": "α = 100 tokens/s. A 1,200-token prompt arrived at t=2; an 800-token prompt at t=6. Who goes first?",
+          "a": "Keys 1,200 + 200 = 1,400 vs 800 + 600 = 1,400: a tie, broken by arrival, so the 1,200-token prompt goes first."
+        }
+      ],
+      "feynman": "In `notes/b/W10D3.md`, explain aging with a story about a long prompt waiting in a stream of short ones.",
+      "interview": [
+        {
+          "q": "How do you prevent starvation in a shortest-job-first scheduler?",
+          "a": "Aging: priority improves with waiting time (here prompt length minus α times wait, implemented as a fixed heap key prompt_len + α·arrival), plus a hard maximum-wait bound that sends any request waiting too long to the front. α trades mean latency for fairness and was tuned in a simulator; a test proves a long request is admitted within the bound under a continuous stream of short ones."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W10-D2",
+            "note": "policy interface"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W10-D4",
+            "note": "SLO runs per policy"
+          }
+        ]
+      }
     },
     {
       "id": "B-W10-D4",
       "track": "B",
       "week": 10,
       "day": 4,
-      "title": "TTFT-SLO attainment runs with C's load generator",
+      "title": "TTFT-SLO attainment runs: FCFS vs SJF on the T4",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "The simulator made predictions; now the real engine decides. Today you run both policies on the T4 under the same BurstGPT workload at several rates, and measure what users care about: the share of requests that meet the TTFT SLO.",
+      "explainer": "**SLO attainment** (today's reading). DistServe uses **[[slo|SLO]] attainment** as its main metric: the fraction of requests meeting latency targets. Under a goal such as 90%, it asks what request rate the system can sustain (**[[goodput|goodput]]**) and how tight an SLO it can meet. Folio already computes attainment and goodput (C-W6-D5); today the variable is the policy.\n\n**The runs** (with C's sweep tool, coordinated in the morning):\n- policies: FCFS, SJF (α from B-W10-D3, max_wait 20 s);\n- workload: BurstGPT prompt/output lengths with Poisson arrivals, n = 300, 3 repeats;\n- rates: 4 rates spanning 60–130% of FCFS goodput;\n- SLOs: TTFT ≤ 2 s (and the usual TPOT SLO for completeness);\n- `--policy` recorded in every results file; step logs on.\n\n**What to compute per policy and rate:** TTFT attainment (mean and 95% CI over repeats), TTFT p50 and p99, max wait, and attainment **by prompt-length bucket** (< 256, 256–1,024, > 1,024 tokens). The bucket view shows who pays for SJF's gains: long prompts should do worse, but aging should keep them above some floor.\n\n**Compare with the simulator.** Plot simulated vs measured mean TTFT for both policies. Close agreement means the simulator is useful for picking α; big disagreement is a finding to explain (e.g. prefill and decode interleave differently in the real engine).\n\n**Fairness: equal rules, different outcomes.** Both policies run with identical memory, batch and token limits. Only admission order differs.",
+      "eighty_twenty": {
+        "focus": [
+          "SLO attainment = share of requests meeting the target; goodput = max rate at the attainment goal (90%).",
+          "FCFS vs SJF: same workload, limits and seeds; 4 rates; 3 repeats; policy recorded.",
+          "Attainment by prompt-length bucket shows who pays; compare with the simulator."
+        ],
+        "skip": [
+          "Per-user fairness.",
+          "Other policies (Stretch).",
+          "Tuning limits per policy."
+        ]
+      },
+      "resource": {
+        "title": "DistServe: Disaggregating Prefill and Decoding for Goodput-optimized LLM Serving (OSDI '24)",
+        "author": "Yinmin Zhong et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2401.09670",
+        "locator": "Section 6.1 \"Experiments Setup\" (the \"Metrics\" paragraph on SLO attainment and goodput) and the latency-requirement discussion in Section 2.3 \"Problems and Opportunities\".",
+        "minutes": 10,
+        "focus": [
+          "SLO attainment as the main metric.",
+          "Goodput under a 90% attainment goal.",
+          "Why TTFT and TPOT SLOs differ by application."
+        ],
+        "skip": [
+          "Placement algorithms (§4) and the cluster setup."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version; §6.1's Metrics paragraph reads that SLO attainment is the major evaluation metric and discusses a 90% attainment goal; §2.3 is present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/policy/",
+            "action": "create",
+            "note": "sweeps per policy"
+          },
+          {
+            "path": "folio/bench/slo.py",
+            "action": "edit",
+            "note": "attainment by prompt bucket"
+          },
+          {
+            "path": "scripts/sim_vs_real.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "buckets",
+            "text": "Add attainment and TTFT percentiles by prompt-length bucket to the aggregate.",
+            "minutes": 8
+          },
+          {
+            "id": "runs",
+            "text": "Run both policies at 4 rates × 3 repeats on the T4 (with C), step logs on.",
+            "minutes": 16
+          },
+          {
+            "id": "sim",
+            "text": "Plot simulated vs measured mean TTFT per policy and rate.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit results and the comparison; push; open the PR.",
+            "minutes": 8
+          }
+        ],
+        "acceptance": [
+          "Results for FCFS and SJF at 4 rates × 3 repeats are committed with policy, SLOs and step logs recorded.",
+          "Aggregates include TTFT attainment, p50/p99 and attainment by prompt-length bucket.",
+          "Simulated vs measured mean TTFT is plotted and discrepancies noted."
+        ],
+        "tests": [
+          {
+            "name": "test_bucket_attainment",
+            "cases": "Synthetic requests with known TTFTs and prompt lengths → correct attainment per bucket."
+          },
+          {
+            "name": "manual check",
+            "cases": "Every results file's env.policy matches its sweep directory."
+          }
+        ],
+        "hints": [
+          "Run the policies interleaved (FCFS rate 1, SJF rate 1, FCFS rate 2, …) rather than one policy fully first, so slow drift in the GPU's thermal state affects both equally."
+        ]
+      },
+      "git": {
+        "branch": "b/w10d4-policy-slo-runs",
+        "commits": [
+          "bench: FCFS vs SJF SLO attainment sweeps on T4",
+          "feat(bench): attainment by prompt-length bucket"
+        ],
+        "pr_title": "bench: policy SLO runs (B-W10-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W10-D4 · bench: policy SLO runs",
+          "body": "Policy sweeps.\n\n- [ ] 2 policies × 4 rates × 3 repeats\n- [ ] buckets\n- [ ] sim vs real\n\nMilestone: Week 10 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Define SLO attainment.",
+          "a": "The fraction of requests whose latency (here TTFT) meets the SLO target."
+        },
+        {
+          "kind": "why",
+          "q": "Why report attainment by prompt-length bucket?",
+          "a": "Averages hide who pays: SJF improves short prompts at long prompts' expense, and the buckets show whether aging keeps long prompts acceptable."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What bias appears if all FCFS runs happen before all SJF runs?",
+          "a": "Any drift (GPU warming and throttling, a noisy neighbour) affects one policy more than the other; interleaving spreads it evenly."
+        },
+        {
+          "kind": "apply",
+          "q": "300 requests, 261 meet TTFT ≤ 2 s. Attainment, and does it meet a 90% goal?",
+          "a": "87%; no, below the 90% goal."
+        }
+      ],
+      "feynman": "In `notes/b/W10D4.md`, summarize what the measurements say about FCFS vs SJF so far, with numbers.",
+      "interview": [
+        {
+          "q": "How did you evaluate scheduling policies?",
+          "a": "On the target GPU with identical limits, seeds and a real-trace workload, sweeping request rate with repeats, and measuring TTFT SLO attainment (DistServe's metric) with confidence intervals, plus attainment by prompt-length bucket to see who pays; we also validated a discrete-event simulator against the measurements."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W10-D3",
+            "note": "SJF policy"
+          },
+          {
+            "id": "C-W6-D5",
+            "note": "attainment and goodput tools"
+          },
+          {
+            "id": "B-W9-D2",
+            "note": "metrics understood"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W10-D5",
+            "note": "policy chart"
+          }
+        ]
+      }
     },
     {
       "id": "B-W10-D5",
       "track": "B",
       "week": 10,
       "day": 5,
-      "title": "Policy comparison chart + starvation write-up",
+      "title": "The policy comparison chart and a starvation write-up",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Today the policy experiment becomes evidence: one chart of SLO attainment vs request rate for FCFS and SJF, a bucket breakdown showing who pays, and a short write-up on fairness and starvation that you could defend in an interview.",
+      "explainer": "**The chart** (two panels, spec-driven via C's charts command):\n- left: TTFT SLO attainment vs request rate for FCFS and SJF (mean ± 95% CI), with the 90% goal as a horizontal line; each policy's goodput is where its curve crosses it;\n- right: attainment by prompt-length bucket at one rate near FCFS goodput, grouped bars per policy.\n\n**Fairness in LLM serving** (today's reading). Sheng et al. argue that fairness for LLM serving is harder to define than in networking: a request's cost isn't a fixed size, because input and output tokens cost different amounts and output length is unknown in advance (§2.3). They define fairness in terms of service (weighted tokens) per client (§3). Folio's policies have no notion of clients, but the same questions apply to *requests*: SJF optimizes the average at the expense of long prompts; aging bounds the damage.\n\n**The write-up** (`docs/experiments/policy.md`, about 400 words):\n1. Question and setup (policies, workload, limits, SLOs, hardware).\n2. Result: goodput and attainment for each policy, with CIs.\n3. Who pays: bucket results; maximum wait with and without aging.\n4. Starvation: the test, the measured worst case, and the α trade-off.\n5. Recommendation for Folio's default policy, stated no more strongly than the data allows (if CIs overlap, say so).\n\n**Close the loop with the ADR.** Update B's ADR on admission order with the result (keep FCFS? switch to SJF?) and mark the old one superseded if the default changes.",
+      "eighty_twenty": {
+        "focus": [
+          "Attainment vs rate (90% goal line, goodput per policy) + attainment by prompt bucket.",
+          "Fairness: LLM request cost isn't fixed; SJF trades long prompts' latency for the average.",
+          "A 400-word write-up with a recommendation no stronger than the CIs; update the ADR."
+        ],
+        "skip": [
+          "Per-client fairness implementation (VTC).",
+          "More policies.",
+          "Weighted fairness."
+        ]
+      },
+      "resource": {
+        "title": "Fairness in Serving Large Language Models (OSDI '24)",
+        "author": "Ying Sheng et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2401.00588",
+        "locator": "Sections 2.3 \"Challenges\" and 3 \"Definition of Fairness in LLM Serving\" (3.1 Measurement of Service, 3.2 Fairness in LLM Serving).",
+        "minutes": 10,
+        "focus": [
+          "Why request cost is hard to define for LLMs.",
+          "Measuring service as weighted input and output tokens.",
+          "What fairness between clients means here."
+        ],
+        "skip": [
+          "The VTC algorithm and proofs (§4, appendices)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (2.3 Challenges, 3 Definition of Fairness in LLM Serving, 3.1 Measurement of Service, 3.2 Fairness in LLM Serving, 4.1 Virtual Token Counter (VTC), …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "policy chart"
+          },
+          {
+            "path": "results/charts/spec.json",
+            "action": "edit"
+          },
+          {
+            "path": "docs/experiments/policy.md",
+            "action": "create"
+          },
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "admission-order ADR update"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "chart",
+            "text": "Add the two-panel policy chart to plots.py and the spec; render it.",
+            "minutes": 12
+          },
+          {
+            "id": "write",
+            "text": "Write docs/experiments/policy.md (five parts above).",
+            "minutes": 14
+          },
+          {
+            "id": "adr",
+            "text": "Update the admission-order ADR (supersede it if the default changes).",
+            "minutes": 5
+          },
+          {
+            "id": "review",
+            "text": "Ask C to check every number in the write-up against the results files.",
+            "minutes": 5
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "The policy chart (attainment vs rate with goal line; bucket bars) is generated from results via the spec.",
+          "docs/experiments/policy.md reports goodput per policy with CIs, who pays, starvation evidence and a justified recommendation.",
+          "The admission-order ADR reflects the result. **Week 10 milestone (B): scheduling-policy chart.**"
+        ],
+        "tests": [
+          {
+            "name": "test_policy_chart_files",
+            "cases": "Synthetic policy sweeps → PNG/SVG exist; spec validates."
+          },
+          {
+            "name": "manual check",
+            "cases": "C confirms the write-up's numbers match results files."
+          }
+        ],
+        "hints": [
+          "If the two policies' goodput CIs overlap, the honest recommendation is to keep the simpler policy (FCFS) and report SJF's bucket trade-off as the finding."
+        ]
+      },
+      "git": {
+        "branch": "b/w10d5-policy-chart",
+        "commits": [
+          "feat(bench): policy comparison chart",
+          "docs(engine): policy experiment write-up and ADR update"
+        ],
+        "pr_title": "docs: policy comparison and starvation (B-W10-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W10-D5 · docs: policy comparison and starvation",
+          "body": "Policy chart + write-up.\n\n- [ ] chart in spec\n- [ ] write-up with CIs\n- [ ] ADR updated\n\nMilestone: Week 10 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Where is each policy's goodput on the left panel?",
+          "a": "Where its attainment curve crosses the 90% goal line."
+        },
+        {
+          "kind": "why",
+          "q": "According to Sheng et al., why is fairness harder to define for LLM serving than for networking?",
+          "a": "A request's cost isn't a fixed known size: input and output tokens cost differently and output length is unknown in advance."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with recommending SJF because its mean TTFT is lower, if goodput CIs overlap?",
+          "a": "The data doesn't support a capacity gain, and SJF's cost to long prompts is real; the claim overstates the evidence."
+        },
+        {
+          "kind": "apply",
+          "q": "SJF attainment at 2.4 req/s: short 98%, medium 92%, long 61%. One-sentence takeaway?",
+          "a": "SJF keeps short and medium prompts within the SLO at this rate, but long prompts fall well below the goal: its gains come at their expense, bounded by aging."
+        }
+      ],
+      "feynman": "In `notes/b/W10D5.md`, give your 60-second answer to 'which scheduling policy should Folio use, and why?'.",
+      "interview": [
+        {
+          "q": "What did you learn comparing scheduling policies?",
+          "a": "Shortest-prompt-first with aging raised TTFT SLO attainment for short and medium prompts compared with FCFS, but long prompts paid for it; goodput differences were (quote CIs). Aging plus a hard wait bound eliminated starvation in tests and measurements. Fairness in LLM serving is subtle because request cost isn't known up front, so we report outcomes by prompt-length bucket and recommend the default the data actually supports."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W10-D4",
+            "note": "policy results"
+          },
+          {
+            "id": "C-W8-D3",
+            "note": "charts command"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W11-D3",
+            "note": "scheduling-parameter sweep"
+          }
+        ]
+      }
     },
     {
       "id": "B-W10-D6",
       "track": "B",
       "week": 10,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: quality table, policy chart, energy numbers, tag v0.10",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 10 delivered the first half of the Should items: a full quality table with a faster INT8 path, a scheduling-policy comparison, and energy measurement with FP16 vs INT8 results. Today you check every new chart against basic figure rules, merge, and tag v0.10.",
+      "resource": {
+        "title": "Ten Simple Rules for Better Figures",
+        "author": "Nicolas P. Rougier, Michael Droettboom, Philip E. Bourne (PLOS Computational Biology, 2014)",
+        "type": "article",
+        "url": "https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1003833",
+        "locator": "Rules 2 \"Identify Your Message\", 4 \"Captions Are Not Optional\", 5 \"Do Not Trust the Defaults\", 7 \"Do Not Mislead the Reader\" and 8 \"Avoid 'Chartjunk'\".",
+        "minutes": 8,
+        "focus": [
+          "One message per figure.",
+          "Captions that make a figure self-contained.",
+          "Not misleading with axes or scales.",
+          "Removing chartjunk."
+        ],
+        "skip": [
+          "Rules on support media and tools."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the article; headings Rule 1: Know Your Audience … Rule 10: Get the Right Tool are present."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 10 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the state machine with both policies on main.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below), then 5 minutes planning Week 11's grid runs (GPU time per person).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review A's vectorized gather (A-W10-D4) for exact equivalence.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the quality table and block-size invariance; which layers suffer most; where INT8's decode time went and what the optimizations bought.",
+          "**B (6 min):** FCFS vs SJF with aging: the attainment chart, who pays, and the recommendation.",
+          "**C (6 min):** power vs energy, the meter and idle baseline, FP16 vs INT8 energy, and the energy-vs-users chart."
+        ],
+        "cross_review": "A reviews C's energy charts, B reviews A's vectorized gather, C reviews B's policy chart. For every chart: one message, a caption that stands alone, honest axes, no chartjunk.",
+        "milestone": "**Week 10 milestone:** quality table and quality.json (A), scheduling-policy chart and write-up (B), energy numbers for FP16 vs INT8 and vs users (C). C tags **v0.10**."
+      },
+      "git": {
+        "branch": "b/w10d6-week10-wrap",
+        "commits": [
+          "docs(notes): add B-W10-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 10 summary (B-W10-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W10-D6 · docs(notes): Week 10 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 10 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Name the three Week 10 deliverables that feed next week's grid.",
+          "a": "results/quality.json (A), the policy choice and its evidence (B), and energy measurement in every results file (C)."
+        },
+        {
+          "kind": "why",
+          "q": "Why apply figure rules before the grid week?",
+          "a": "The grid produces many charts quickly; fixing captions, axes and messages now means every later chart inherits good defaults."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's misleading about a tokens/J chart whose y-axis starts at 15 instead of 0?",
+          "a": "It exaggerates differences between lines; either start at 0 or state the truncation clearly and show CIs."
+        },
+        {
+          "kind": "apply",
+          "q": "Which items are still Should work for Week 11?",
+          "a": "The experiment grid (precision × users × cap), the scheduling-parameter sweep, and the research results write-up."
+        }
+      ],
+      "feynman": "In `notes/b/W10D6.md`, write the caption for your track's most important Week 10 chart so it stands alone.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W10-D5",
+            "note": "quality.json"
+          },
+          {
+            "id": "B-W10-D5",
+            "note": "policy chart"
+          },
+          {
+            "id": "C-W10-D5",
+            "note": "energy vs users"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W11-D1",
+            "note": "Week 11 starts from v0.10"
+          }
+        ]
+      }
     },
     {
       "id": "B-W11-D1",

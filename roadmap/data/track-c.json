@@ -8769,100 +8769,1714 @@
       "track": "C",
       "week": 9,
       "day": 1,
-      "title": "Cross-read Track A: forward pass + INT8 cache; write 5 questions for A",
+      "title": "Cross-read Track A: the forward pass and the INT8 cache",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "You benchmark a model you didn't write. Today you read Track A's forward pass layer by layer (with an illustrated guide beside you) and the INT8 cache, so you can explain where time and memory go, and why INT8 changes the numbers you measure.",
+      "explainer": "**One forward pass, top to bottom** (`folio/model/qwen2.py`):\n1. embedding lookup (151,936 × 896 table, tied with the output head);\n2. 24 decoder blocks, each: RMSNorm → attention (Q/K/V projections with biases, RoPE on Q and K, GQA with 14 query heads sharing 2 KV heads, cache write and gather) → residual add → RMSNorm → SwiGLU MLP (896 → 4,864 → 896) → residual add;\n3. final RMSNorm and the LM head → logits; for decode, only the last position's logits.\n\n**The illustrated version** (today's reading). Jay Alammar's Illustrated GPT-2 walks through the same structure for GPT-2: token embeddings plus positions, a stack of decoder blocks with masked self-attention, and the output projection. Part 2 shows self-attention step by step, including \"processing one token at a time\" with cached keys and values: exactly the decode path C's TTFT/TPOT measure. Map each picture to the Qwen code (Qwen uses RoPE instead of learned positions, RMSNorm instead of LayerNorm, SwiGLU instead of GELU, and GQA).\n\n**Where C's metrics come from.** TTFT includes the prefill pass over the whole prompt (compute-heavy: big matrix multiplies); TPOT is one decode pass per token (memory-bound: reading 988 MB of weights plus all cached K/V). INT8 shrinks the K/V part of that traffic but adds dequantization work, which is why C-W8-D5 recorded tokens/s for both dtypes.\n\n**Questions for A** might cover: does the prefill compute logits for every prompt position (wasted work)? Where does dequantization happen, and is it per layer per step? What's the activation memory of a 2,048-token prefill?",
+      "eighty_twenty": {
+        "focus": [
+          "Embedding → 24 × (RMSNorm, attention with RoPE/GQA/cache, residual, RMSNorm, SwiGLU, residual) → norm → LM head.",
+          "Map the Illustrated GPT-2 to Qwen's differences (RoPE, RMSNorm, SwiGLU, GQA).",
+          "Prefill is compute-heavy (TTFT); decode is memory-bound (TPOT); INT8 changes decode's memory traffic."
+        ],
+        "skip": [
+          "Weight loading code.",
+          "Tokenizer internals.",
+          "Perplexity harness."
+        ]
+      },
+      "resource": {
+        "title": "The Illustrated GPT-2 (Visualizing Transformer Language Models)",
+        "author": "Jay Alammar",
+        "type": "article",
+        "url": "https://jalammar.github.io/illustrated-gpt2/",
+        "locator": "Part #1 sections \"A Deeper Look Inside\" through \"Model Output\", and Part #2 sections \"The Illustrated Masked Self-Attention\" and \"Evaluation Time: Processing One Token at a Time\".",
+        "minutes": 12,
+        "focus": [
+          "The stack of decoder blocks and the output projection.",
+          "Masked self-attention.",
+          "Reusing cached keys and values when processing one token at a time."
+        ],
+        "skip": [
+          "Part #3 (beyond language modeling)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Part #1: …, A Deeper Look Inside, Input Encoding, A journey up the Stack, Model Output; Part #2: The Illustrated Masked Self-Attention, Evaluation Time: Processing One Token at a Time, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/qwen2.py",
+            "action": "read"
+          },
+          {
+            "path": "folio/model/attention.py",
+            "action": "read"
+          },
+          {
+            "path": "folio/cache/quant_paged.py",
+            "action": "read"
+          },
+          {
+            "path": "notes/c/W9D1-cross-read-A.md",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_crossread_c_shapes.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "read",
+            "text": "Read the code listed in Files alongside today's resource; sketch the call graph in `notes/c/W9D1-cross-read-A.md`.",
+            "minutes": 12
+          },
+          {
+            "id": "questions",
+            "text": "Write 5 questions for A (file:line for each) and post them on the cross-read issue.",
+            "minutes": 8
+          },
+          {
+            "id": "test",
+            "text": "A test running the tiny model on a 5-token prompt that asserts the shapes after embedding, after one block and at the logits, plus that decode returns logits for the last position only.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit the notes and the test; push; open the PR with the owner as reviewer.",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "`notes/c/W9D1-cross-read-A.md` has a call graph and an explanation of the code in your own words.",
+          "5 questions for A are posted with file:line references; the owner answers them before D6.",
+          "The new test passes on main and fails if the behaviour it pins is broken (check by temporarily breaking it)."
+        ],
+        "tests": [
+          {
+            "name": "test_crossread_c_shapes",
+            "cases": "A test running the tiny model on a 5-token prompt that asserts the shapes after embedding, after one block and at the logits, plus that decode returns logits for the last position only."
+          }
+        ],
+        "hints": [
+          "Good questions are ones you can't answer by reading the docstring: 'what happens if…', 'why not…', 'where is X guaranteed?'. Each one should point to a file and line."
+        ]
+      },
+      "git": {
+        "branch": "c/w9d1-crossread-a",
+        "commits": [
+          "docs(notes): cross-read notes for A's code",
+          "test: pin a behaviour found while cross-reading"
+        ],
+        "pr_title": "docs(notes): cross-read of A's track (C-W9-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W9-D1 · docs(notes): cross-read of A's track",
+          "body": "Cross-read of A's code.\n\n- [ ] call graph\n- [ ] 5 questions posted\n- [ ] one pinning test\n\nMilestone: Week 9 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "List the sublayers of one Qwen2 decoder block in order.",
+          "a": "RMSNorm → attention → residual add → RMSNorm → SwiGLU MLP → residual add."
+        },
+        {
+          "kind": "why",
+          "q": "Why is decode memory-bound while prefill is compute-bound?",
+          "a": "Decode processes one token per sequence, so each weight read from memory does very little arithmetic; prefill processes many tokens at once, reusing each weight for many multiplies."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would TTFT include if the prefill computed logits for every prompt position?",
+          "a": "An unnecessary 151,936-wide projection per prompt token: extra compute and memory that inflates TTFT for long prompts."
+        },
+        {
+          "kind": "apply",
+          "q": "Qwen2.5-0.5B: how many query heads share each KV head?",
+          "a": "7 (14 query heads / 2 KV heads)."
+        }
+      ],
+      "feynman": "In `notes/c/W9D1-cross-read-A.md`, explain the code you read today to an imaginary new teammate in under 300 words, without looking at it.",
+      "interview": [
+        {
+          "q": "Explain what happens inside a decoder-only transformer when it generates a token.",
+          "a": "The new token is embedded and passes through each block: normalized, projected to Q/K/V (K and V appended to the cache), attention over all cached keys and values, residual add, then an MLP with another residual. After the last block, a final norm and the output projection give logits over the vocabulary, from which the next token is sampled. Prefill does the same for all prompt tokens at once."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D6",
+            "note": "v0.8 model code"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W9-D6",
+            "note": "questions answered at the review"
+          }
+        ]
+      }
     },
     {
       "id": "C-W9-D2",
       "track": "C",
       "week": 9,
       "day": 2,
-      "title": "Cross-read Track B: scheduler + preemption, alongside the Anyscale blog; write 5 questions for B",
+      "title": "Cross-read Track B: scheduler and preemption",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Every latency curve you've plotted is shaped by Track B's scheduler. Today you read it, with the Anyscale continuous-batching post beside you, so you can explain each knee and spike in your charts by what the scheduler did.",
+      "explainer": "**Read with your charts open.** For each part of the scheduler, ask which metric it moves:\n- **admission** (FCFS from the waiting queue while blocks and the token budget allow): controls queueing delay → TTFT;\n- **prefill steps vs decode steps** (separate in Folio): a large prefill step stalls all decoding sequences for its duration → ITL p99 spikes;\n- **preemption** (newest first, recompute): a preempted request restarts its prefill later → its TTFT is unaffected but its E2E grows, and other requests' ITL may spike during the recompute;\n- **max_waiting and timeouts**: produce 429s and aborts → the outcome counts in your results.\n\n**The Anyscale post** (today's reading) explains continuous batching with diagrams of static vs continuous batches, and shows throughput and latency results for several systems. Re-read its explanation of why static batching wastes GPU time (finished sequences wait for the longest one) and map it to Folio's progression chart.\n\n**Explain one spike.** Pick the worst ITL p99 point in C-W8-D1's latency chart. Using the step log of that run, find the steps where long gaps happened and check whether each one is a prefill step, a preemption or something else. Write the explanation in your notes: that's the kind of answer that impresses in an interview.\n\n**Questions for B** might cover: does a preempted request keep its original arrival time for FCFS ordering? Can a prefill step contain several prompts? How is the token budget chosen?",
+      "eighty_twenty": {
+        "focus": [
+          "Map scheduler parts to metrics: admission → TTFT; prefill steps → ITL spikes; preemption → E2E; limits → 429/aborts.",
+          "Anyscale: why static batching wastes GPU time; continuous batching's results.",
+          "Explain your worst ITL p99 point from the step log."
+        ],
+        "skip": [
+          "Allocator internals.",
+          "Policy code (Week 10).",
+          "Chunked prefill (Stretch)."
+        ]
+      },
+      "resource": {
+        "title": "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency",
+        "author": "Anyscale (Cade Daniel et al.)",
+        "type": "article",
+        "url": "https://www.anyscale.com/blog/continuous-batching-llm-inference",
+        "locator": "Sections \"Naive batching / static batching\", \"Continuous batching\", \"Benchmarking results: Throughput\" and \"Benchmarking results: Latency\".",
+        "minutes": 10,
+        "focus": [
+          "Why static batching leaves the GPU idle.",
+          "Iteration-level scheduling in one picture.",
+          "How latency and throughput change together."
+        ],
+        "skip": [
+          "Per-framework configuration details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post and listed its headings (Naive batching / static batching, Continuous batching, PagedAttention and vLLM, Benchmarking setup, Benchmarking results: Throughput, Benchmarking results: Latency, Conclusion)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/scheduler.py",
+            "action": "read"
+          },
+          {
+            "path": "folio/engine/engine.py",
+            "action": "read"
+          },
+          {
+            "path": "results/sweep-paged-t4/",
+            "action": "read"
+          },
+          {
+            "path": "notes/c/W9D2-cross-read-B.md",
+            "action": "create"
+          },
+          {
+            "path": "tests/engine/test_crossread_c_fcfs.py",
+            "action": "create"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "read",
+            "text": "Read the code listed in Files alongside today's resource; sketch the call graph in `notes/c/W9D2-cross-read-B.md`.",
+            "minutes": 12
+          },
+          {
+            "id": "questions",
+            "text": "Write 5 questions for B (file:line for each) and post them on the cross-read issue.",
+            "minutes": 8
+          },
+          {
+            "id": "test",
+            "text": "A test asserting that a preempted request keeps its original arrival order: r1 and r2 arrive, r2 is preempted, r3 arrives; r2 is re-admitted before r3.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit the notes and the test; push; open the PR with the owner as reviewer.",
+            "minutes": 4
+          }
+        ],
+        "acceptance": [
+          "`notes/c/W9D2-cross-read-B.md` has a call graph and an explanation of the code in your own words.",
+          "5 questions for B are posted with file:line references; the owner answers them before D6.",
+          "The new test passes on main and fails if the behaviour it pins is broken (check by temporarily breaking it)."
+        ],
+        "tests": [
+          {
+            "name": "test_crossread_c_fcfs",
+            "cases": "A test asserting that a preempted request keeps its original arrival order: r1 and r2 arrive, r2 is preempted, r3 arrives; r2 is re-admitted before r3."
+          }
+        ],
+        "hints": [
+          "Good questions are ones you can't answer by reading the docstring: 'what happens if…', 'why not…', 'where is X guaranteed?'. Each one should point to a file and line."
+        ]
+      },
+      "git": {
+        "branch": "c/w9d2-crossread-b",
+        "commits": [
+          "docs(notes): cross-read notes for B's code",
+          "test: pin a behaviour found while cross-reading"
+        ],
+        "pr_title": "docs(notes): cross-read of B's track (C-W9-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W9-D2 · docs(notes): cross-read of B's track",
+          "body": "Cross-read of B's code.\n\n- [ ] call graph\n- [ ] 5 questions posted\n- [ ] one pinning test\n\nMilestone: Week 9 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which scheduler event most directly causes ITL p99 spikes in Folio?",
+          "a": "A prefill step: while a large prompt is processed, every decoding sequence waits for that step to finish."
+        },
+        {
+          "kind": "why",
+          "q": "Why does continuous batching reduce p50 latency as well as raising throughput?",
+          "a": "New requests join at the next iteration instead of waiting for the current batch to finish, so queueing delay drops; the GPU also stays busier."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens to fairness if a preempted request goes to the back of the queue with a new arrival time?",
+          "a": "It can be preempted and requeued repeatedly behind newer requests: starvation for long requests, visible as a few very large E2E latencies."
+        },
+        {
+          "kind": "apply",
+          "q": "A 2,000-token prefill takes 180 ms on the T4. What's the ITL of decoding requests in that step?",
+          "a": "At least about 180 ms (plus their own decode time) for that token: a spike well above the usual tens of milliseconds."
+        }
+      ],
+      "feynman": "In `notes/c/W9D2-cross-read-B.md`, explain the code you read today to an imaginary new teammate in under 300 words, without looking at it.",
+      "interview": [
+        {
+          "q": "Your latency chart has a p99 inter-token latency spike. How would you explain it?",
+          "a": "Correlate the slow tokens with engine step logs: in our case they coincide with prefill steps for long prompts, which stall all decoding sequences for the step's duration (or with preemption recompute). Mitigations are chunked prefill or token budgets that cap prefill size per step, at some cost to TTFT."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W8-D6",
+            "note": "v0.8 scheduler"
+          },
+          {
+            "id": "B-W8-D4",
+            "note": "step logs"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W9-D6",
+            "note": "questions answered at the review"
+          }
+        ]
+      }
     },
     {
       "id": "C-W9-D3",
       "track": "C",
       "week": 9,
       "day": 3,
-      "title": "Reproducibility audit: rerun one benchmark, compare variance to the protocol",
+      "title": "Reproducibility audit: rerun a benchmark and compare its variance",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "The benchmark protocol (C-W6-D2) promises that reruns land within the confidence intervals. Today you test that promise: rerun one official benchmark on a fresh T4 a week later and check whether the new numbers agree with the committed ones.",
+      "explainer": "**What could make a rerun differ:**\n- **randomness**: arrival times, sampled prompts and sampled tokens. Folio seeds Python, NumPy and PyTorch (today's reading lists every source of randomness in PyTorch and how to control it), and greedy decoding removes sampling randomness in benchmarks.\n- **non-determinism in GPU kernels**: some CUDA operations aren't bitwise deterministic. For greedy decoding this rarely changes tokens, but it can.\n- **the environment**: a different Colab GPU host, driver or library version, thermal state, other tenants. Recorded in every results file's `env` block.\n- **code changes since the run**: compare the commit in the results file with today's.\n\n**The audit.**\n1. Pick the paged FP16 run at one rate near goodput from `results/sweep-paged-t4/`.\n2. Rerun it on a fresh T4 runtime at the *same commit* (checkout the commit in the results file), same seeds, 3 repeats.\n3. For each headline metric (output tokens/s, TTFT p50/p99, ITL p99), check whether the new mean lies inside the old 95% CI, and whether the two CIs overlap.\n4. Then rerun at today's main and compare again: any shift is due to code changes (or environment).\n\n**Write it up** in `docs/benchmarking.md` → \"Reproducibility audit\": table of old vs new (same commit, current main), env differences, and a verdict. If a metric fell outside the CI, explain why (different GPU clock? thermal throttling? a seed not applied?) and fix the protocol.",
+      "eighty_twenty": {
+        "focus": [
+          "Sources of rerun variance: seeds, non-deterministic kernels, environment, code changes.",
+          "Rerun at the same commit with the same seeds; check the new means against the old CIs.",
+          "Rerun at main to separate code changes from noise; write the verdict."
+        ],
+        "skip": [
+          "Full determinism (torch.use_deterministic_algorithms) in benchmarks.",
+          "Cross-GPU comparisons.",
+          "Statistical tests beyond CI overlap."
+        ]
+      },
+      "resource": {
+        "title": "Reproducibility",
+        "author": "PyTorch documentation",
+        "type": "docs",
+        "url": "https://docs.pytorch.org/docs/stable/notes/randomness.html",
+        "locator": "Sections \"Controlling sources of randomness\" (PyTorch random number generator, Python, Random number generators in other libraries) and \"Avoiding nondeterministic algorithms\".",
+        "minutes": 8,
+        "focus": [
+          "Seeding PyTorch, Python and NumPy.",
+          "Why full reproducibility across platforms isn't guaranteed.",
+          "torch.use_deterministic_algorithms and its cost."
+        ],
+        "skip": [
+          "cuDNN convolution and RNN subsections, DataLoader."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page (2.15 docs); headings Controlling sources of randomness, PyTorch random number generator, Python, Random number generators in other libraries, Avoiding nondeterministic algorithms, …"
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/repro-audit/",
+            "action": "create"
+          },
+          {
+            "path": "docs/benchmarking.md",
+            "action": "edit",
+            "note": "Reproducibility audit"
+          },
+          {
+            "path": "folio/bench/compare.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def compare_runs(old: dict, new: dict, metrics: list[str]) -> list[dict]:\n    \"\"\"Per metric: old mean ± ci, new mean ± ci, new_in_old_ci, cis_overlap.\"\"\"",
+        "tasks": [
+          {
+            "id": "compare",
+            "text": "Write `compare_runs` and a small CLI that prints the comparison table.",
+            "minutes": 8
+          },
+          {
+            "id": "same",
+            "text": "Rerun the chosen benchmark at the original commit on a fresh T4 (3 repeats).",
+            "minutes": 12
+          },
+          {
+            "id": "main",
+            "text": "Rerun at current main.",
+            "minutes": 8
+          },
+          {
+            "id": "write",
+            "text": "Write the audit section with both tables, env differences and a verdict.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit results and doc; push; open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/compare.py",
+            "lang": "python",
+            "code": "\"\"\"Compare two aggregated results files metric by metric.\"\"\"\n\nfrom __future__ import annotations\n\n\ndef compare_runs(old: dict, new: dict, metrics: list[str]) -> list[dict]:\n    rows = []\n    for m in metrics:\n        o, n = old[\"aggregate\"][m], new[\"aggregate\"][m]          # {\"mean\": .., \"ci95\": [lo, hi]}\n        rows.append({\n            \"metric\": m, \"old\": o, \"new\": n,\n            # TODO: \"new_in_old_ci\": o[\"ci95\"][0] <= n[\"mean\"] <= o[\"ci95\"][1],\n            # TODO: \"cis_overlap\": not (n[\"ci95\"][1] < o[\"ci95\"][0] or o[\"ci95\"][1] < n[\"ci95\"][0]),\n        })\n    return rows\n"
+          }
+        ],
+        "acceptance": [
+          "Reruns at the original commit and at main are committed with full env blocks.",
+          "docs/benchmarking.md has the audit: old vs new tables, env differences and a verdict per metric.",
+          "Any metric outside its CI is explained, and the protocol updated if needed."
+        ],
+        "tests": [
+          {
+            "name": "test_compare_runs",
+            "cases": "Synthetic old/new aggregates → correct new_in_old_ci and cis_overlap flags (inside, overlapping, disjoint)."
+          },
+          {
+            "name": "manual check",
+            "cases": "Same-commit rerun: headline metrics inside or overlapping the original CIs."
+          }
+        ],
+        "hints": [
+          "Check the GPU clock and temperature in the env block; Colab T4s throttle under sustained load, which shows up as lower tokens/s in later repeats."
+        ]
+      },
+      "git": {
+        "branch": "c/w9d3-repro-audit",
+        "commits": [
+          "bench: rerun a benchmark at the same commit and at main",
+          "docs(bench): reproducibility audit"
+        ],
+        "pr_title": "bench: reproducibility audit (C-W9-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W9-D3 · bench: reproducibility audit",
+          "body": "Reproducibility audit.\n\n- [ ] same-commit rerun\n- [ ] main rerun\n- [ ] verdict per metric\n\nMilestone: Week 9 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Name three sources of run-to-run variance in Folio's benchmarks.",
+          "a": "Any three of: random seeds (arrivals, prompts), non-deterministic GPU kernels, environment (host, driver, thermal state, other tenants), code changes."
+        },
+        {
+          "kind": "why",
+          "q": "Why rerun at the original commit before rerunning at main?",
+          "a": "It separates noise and environment effects from code changes: if the same-commit rerun agrees but main differs, the code changed performance."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What does it mean if the same-commit rerun's tokens/s is outside the original CI?",
+          "a": "The protocol under-reports variance (too few repeats, uncontrolled environment like thermal throttling) or something isn't seeded; the CIs in the README are then too optimistic."
+        },
+        {
+          "kind": "apply",
+          "q": "Old TTFT p99 CI [1.10, 1.30] s; new mean 1.34 s with CI [1.22, 1.46]. Verdict?",
+          "a": "The new mean is outside the old CI, but the CIs overlap: no clear evidence of a change; note it and consider more repeats."
+        }
+      ],
+      "feynman": "In `notes/c/W9D3.md`, explain to a skeptical reviewer why they can trust Folio's benchmark numbers, citing the audit.",
+      "interview": [
+        {
+          "q": "How do you know your benchmark results are reproducible?",
+          "a": "We audited it: reran an official benchmark on a fresh GPU runtime at the same commit with the same seeds and checked each headline metric against the original 95% confidence interval, then reran at the latest code to separate code effects from noise. Results files record seeds, commit and environment, and the protocol was adjusted where variance was under-reported."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W8-D1",
+            "note": "sweep results"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D1",
+            "note": "grid uses the audited protocol"
+          }
+        ]
+      }
     },
     {
       "id": "C-W9-D4",
       "track": "C",
       "week": 9,
       "day": 4,
-      "title": "`docs/design.md` draft: serving and evaluation decisions in ADR format",
+      "title": "`docs/design.md` draft: serving and evaluation decisions as ADRs",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Track C's decisions decide whether anyone believes Folio's results: the API shape, the async bridge, the metric definitions, the benchmark protocol. Today you record them as ADRs with evidence, so every number in the README has a documented method behind it.",
+      "explainer": "**Architecture Decision Records** (today's reading). Michael Nygard's format records one decision per short entry with four parts:\n- **Context**: the forces at play (constraints, goals, what was known), stated neutrally;\n- **Decision**: what we chose, in active voice (\"We will…\");\n- **Status**: proposed, accepted, superseded (and by which ADR);\n- **Consequences**: everything that follows, good and bad.\n\nFolio adds a fifth line, **Evidence**: the test, results file or chart that supports the decision. An ADR without evidence is an opinion; with it, it's an answer you can defend in an interview.\n\n**Why now.** Week 9 is the middle of the project. The decisions are fresh, the evidence exists, and the team still has four weeks to revisit bad ones. Written later, the context is forgotten and ADRs become justifications after the fact.\n\n**Track C's decisions:** OpenAI-compatible API (vs a custom one); SSE streaming; one loop task with `to_thread` (vs a separate process); metric definitions (TTFT from send time, TPOT excluding the first token); Poisson arrivals plus BurstGPT replay; 3 repeats with 95% CIs; DistServe's goodput definition with a 90% attainment goal; spec-driven charts; the generated README table.\n\n**For evaluation ADRs, the Evidence line matters most:** link to `docs/benchmarking.md`, the reproducibility audit (C-W9-D3) and the tests that pin metric definitions.\n\n**Format in `docs/design.md`.** One section per track, numbered ADRs (A-01, A-02, …), each under 200 words. Link each ADR's Evidence to a path in the repo. Mark anything you'd now decide differently as \"Revisit\" with a reason: that's a strength, not a weakness.",
+      "eighty_twenty": {
+        "focus": [
+          "ADR = Context, Decision, Status, Consequences (+ Folio's Evidence line).",
+          "Write them mid-project while context and evidence are fresh.",
+          "One decision per ADR, under 200 words, evidence linked; mark what you'd revisit."
+        ],
+        "skip": [
+          "ADR tooling (adr-tools, log4brains).",
+          "Formal architecture frameworks.",
+          "The final polish (Week 13)."
+        ]
+      },
+      "resource": {
+        "title": "Design Docs at Google",
+        "author": "Malte Ubl (Industrial Empathy)",
+        "type": "article",
+        "url": "https://www.industrialempathy.com/posts/design-docs-at-google/",
+        "locator": "Sections \"Anatomy of a design doc\" (Context and scope, Goals and non-goals, The actual design, Alternatives considered, Cross-cutting concerns) and \"The length of a design doc\".",
+        "minutes": 10,
+        "focus": [
+          "Goals and non-goals as the frame for decisions.",
+          "Why 'Alternatives considered' is often the most valuable section.",
+          "Keeping design docs short and focused on trade-offs."
+        ],
+        "skip": [
+          "The design doc lifecycle sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post and listed its headings (Anatomy of a design doc: Context and scope, Goals and non-goals, The actual design, Alternatives considered, Cross-cutting concerns; The design doc lifecycle, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "Track C ADRs"
+          },
+          {
+            "path": "docs/adr-template.md",
+            "action": "read"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "list",
+            "text": "List every significant decision your track made (aim for 8–10); pick the 5–6 that matter most.",
+            "minutes": 6
+          },
+          {
+            "id": "write",
+            "text": "Write the ADRs below (Context, Decision, Status, Consequences, Evidence), each under 200 words.",
+            "minutes": 24
+          },
+          {
+            "id": "review",
+            "text": "Ask one teammate to read them cold and mark anything unclear; fix it.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR (both teammates as reviewers).",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "docs/adr-template.md",
+            "lang": "markdown",
+            "code": "## ADR-NN: Short decision title\n\n**Status:** Accepted (Week N)\n\n**Context.** Forces at play, neutrally stated.\n\n**Decision.** We will …\n\n**Consequences.** Good and bad results of the decision.\n\n**Evidence.** tests/…, results/…, chart …\n"
+          }
+        ],
+        "acceptance": [
+          "`docs/design.md` has at least 5 Track C ADRs in the format, each with linked evidence.",
+          "Each ADR is under 200 words and a teammate who didn't build it can follow it.",
+          "At least one ADR is marked Revisit (or the doc says why none needs it)."
+        ],
+        "tests": [
+          {
+            "name": "docs link check",
+            "cases": "Every Evidence path in Track C's ADRs exists in the repo (a small script or a test in tests/docs/)."
+          }
+        ],
+        "hints": [
+          "Suggested ADRs: OpenAI-compatible API (evidence: SDK tests); Single loop task + to_thread (evidence: /health latency under overload); Metric definitions (evidence: metric tests); Poisson + BurstGPT workloads; 3 repeats with 95% CIs (evidence: reproducibility audit); Goodput at 90% SLO attainment (DistServe)."
+        ]
+      },
+      "git": {
+        "branch": "c/w9d4-design-c",
+        "commits": [
+          "docs(design): add Track C architecture decision records"
+        ],
+        "pr_title": "docs(design): Track C ADRs (C-W9-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W9-D4 · docs(design): Track C ADRs",
+          "body": "Track C ADRs.\n\n- [ ] ≥ 5 ADRs\n- [ ] evidence linked\n- [ ] read by a teammate\n\nMilestone: Week 9 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which design-doc section does Malte Ubl single out as especially valuable?",
+          "a": "Alternatives considered: it shows the trade-offs and why the chosen design wins."
+        },
+        {
+          "kind": "why",
+          "q": "Why should evaluation decisions (metric definitions, repeats) be ADRs at all?",
+          "a": "They determine what every number means; without a recorded method, results can't be checked, compared or defended."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What goes wrong if TTFT's definition changes mid-project without an ADR?",
+          "a": "Old and new results silently measure different things; charts mixing them are wrong and nobody knows why the numbers jumped."
+        },
+        {
+          "kind": "apply",
+          "q": "Name the non-goal that justifies a single-process server.",
+          "a": "Multi-node or multi-GPU serving: Folio targets one edge-sized GPU, so a separate engine process adds complexity without benefit."
+        }
+      ],
+      "feynman": "In `notes/c/W9D4.md`, pick your most important ADR and explain it aloud in 60 seconds; write down what you said.",
+      "interview": [
+        {
+          "q": "Why did you make the API OpenAI-compatible?",
+          "a": "It lets existing clients, SDKs and benchmarking tools work unchanged, so the system can be evaluated and demoed with standard tooling. Tests use the official SDK to check streaming, usage and error classes. The cost is matching details (error bodies, finish reasons, usage chunks), which we pinned with tests."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W8-D6",
+            "note": "decisions to record"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D2",
+            "note": "final design.md"
+          }
+        ]
+      }
     },
     {
       "id": "C-W9-D5",
       "track": "C",
       "week": 9,
       "day": 5,
-      "title": "Catch-up slot, then the full benchmark suite on Colab",
+      "title": "Catch-up, then the full benchmark suite on Colab",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Buffer slot first. Then the full official suite (progression, memory cap FP16/INT8, latency sweep) from one notebook on a fresh T4 runtime, regenerating every chart from the new results. If it can't run end to end, it's not reproducible yet.",
+      "explainer": "**Catch up first (up to 15 minutes).**\n\n**The suite as one notebook** (`notebooks/full_suite.ipynb`), in cells that each write results incrementally:\n1. setup from the README (install, model, datasets), env check (GPU name, driver, torch, CUDA);\n2. progression: naive → KV cache → static → continuous → paged at the fixed workload;\n3. memory cap: FP16 and INT8, paged and reserved, at the 2 GiB cap (the other caps optional today);\n4. latency sweep: paged FP16 at 4 rates, 1 repeat (official runs keep 3);\n5. `python -m folio.bench.plots results/charts/spec.json` and `python -m folio.bench.report`.\n\n**Time budget.** Estimate each cell's time from earlier runs and print an estimate before starting; the whole notebook should fit in about 90 minutes of T4 time (run it in the background while you do other work). Colab sessions can end unexpectedly, so each cell must be resumable: skip runs whose results file already exists (`--skip-existing`).\n\n**Writing incrementally to Drive** (optional): mount Drive and point `results/` at it, then copy into the repo at the end. Or commit after each cell from the notebook.\n\n**What to compare.** After regenerating, `git diff --stat results/charts/`: charts should change only within CI noise (the reproducibility audit tells you how much). Large changes need an explanation before the PR merges.",
+      "eighty_twenty": {
+        "focus": [
+          "Catch-up first.",
+          "One resumable notebook: setup → progression → memory cap FP16/INT8 → latency sweep → charts → README table.",
+          "Estimate time per cell; skip existing results; compare regenerated charts with committed ones."
+        ],
+        "skip": [
+          "Energy (Week 10).",
+          "The grid (Week 11).",
+          "Making the notebook pretty."
+        ]
+      },
+      "resource": {
+        "title": "Google Colab: Frequently Asked Questions",
+        "author": "Google Research",
+        "type": "docs",
+        "url": "https://research.google.com/colaboratory/faq.html",
+        "locator": "Section \"Resource Limits\" (and \"Using Colab\" if you haven't read it).",
+        "minutes": 6,
+        "focus": [
+          "Why sessions can end and resources vary.",
+          "Idle and maximum runtime limits.",
+          "Planning long jobs around them."
+        ],
+        "skip": [
+          "Paid plans."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings The Basics, Using Colab, Resource Limits, Colab and Google AI plans, Additional Questions."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "notebooks/full_suite.ipynb",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/run.py",
+            "action": "edit",
+            "note": "--skip-existing"
+          },
+          {
+            "path": "results/",
+            "action": "edit",
+            "note": "regenerated"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "catchup",
+            "text": "Close any open Week 1–8 item (or confirm none).",
+            "minutes": 10
+          },
+          {
+            "id": "notebook",
+            "text": "Write the resumable notebook (cells above) and --skip-existing.",
+            "minutes": 14
+          },
+          {
+            "id": "run",
+            "text": "Start it on a fresh T4 runtime; while it runs, review a teammate's ADR PR.",
+            "minutes": 8
+          },
+          {
+            "id": "compare",
+            "text": "Regenerate charts and the README table; compare with committed versions; explain any big change.",
+            "minutes": 8
+          }
+        ],
+        "acceptance": [
+          "notebooks/full_suite.ipynb runs the whole official suite from a fresh runtime and is resumable.",
+          "Charts and the README table regenerated from the new results; changes are within noise or explained.",
+          "No open Track C Must/Should items from Weeks 1–8."
+        ],
+        "tests": [
+          {
+            "name": "test_skip_existing",
+            "cases": "run with --skip-existing and an existing results file → no run, file untouched."
+          },
+          {
+            "name": "manual check",
+            "cases": "Fresh T4 runtime completes the notebook (possibly across reconnects)."
+          }
+        ],
+        "hints": [
+          "Print `time.strftime` and the cell's estimated duration at the start of each cell; when a session drops, you'll know exactly where to resume."
+        ]
+      },
+      "git": {
+        "branch": "c/w9d5-full-suite",
+        "commits": [
+          "feat(bench): resumable full-suite notebook",
+          "bench: regenerate official results on T4"
+        ],
+        "pr_title": "bench: full suite on Colab (C-W9-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W9-D5 · bench: full suite on Colab",
+          "body": "Full official suite in one notebook.\n\n- [ ] resumable\n- [ ] charts regenerated\n- [ ] diffs explained\n\nMilestone: Week 9 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does --skip-existing do?",
+          "a": "Skips any run whose results file already exists, so the notebook can be resumed after a disconnect without repeating finished runs."
+        },
+        {
+          "kind": "why",
+          "q": "Why regenerate every chart from a fresh run mid-project?",
+          "a": "It proves the whole pipeline works end to end on the target hardware and catches drift between code and committed results before the final weeks."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if a notebook cell writes all its results only at the end?",
+          "a": "A disconnect midway loses everything the cell did; incremental writes keep finished runs."
+        },
+        {
+          "kind": "apply",
+          "q": "Progression 20 min, memory cap 35 min, sweep 30 min. Fits in a 90-minute budget?",
+          "a": "Yes: 85 minutes, with 5 minutes to spare for setup (tight; drop the reserved-mode INT8 runs if setup takes longer)."
+        }
+      ],
+      "feynman": "In `notes/c/W9D5.md`, explain how someone else could regenerate every Folio chart, step by step.",
+      "interview": [
+        {
+          "q": "How would someone reproduce your results?",
+          "a": "Open one notebook on a T4 runtime: it installs from the README, checks the environment, runs the official benchmarks (each resumable and writing results incrementally), then regenerates every chart and the README table from the results files. Results record seeds, commit and environment, and a reproducibility audit documents expected variance."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W8-D3",
+            "note": "charts command"
+          },
+          {
+            "id": "C-W8-D5",
+            "note": "INT8 memory cap"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W10-D4",
+            "note": "energy runs reuse the notebook"
+          }
+        ]
+      }
     },
     {
       "id": "C-W9-D6",
       "track": "C",
       "week": 9,
       "day": 6,
-      "title": "Integration day + mid-project review",
+      "title": "Integration and mid-project review: cross-reads answered, property tests, design.md draft, tag v0.9",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 9 made Folio a team-understood system: everyone has read the other tracks, tests are property-based, and the design is written down. Today's mid-project review checks that anyone can answer questions about any part, then tags v0.9.",
+      "resource": {
+        "title": "What to look for in a code review",
+        "author": "Google Engineering Practices",
+        "type": "docs",
+        "url": "https://google.github.io/eng-practices/review/reviewer/looking-for.html",
+        "locator": "Sections Design, Functionality, Complexity, Tests, Naming, Comments, Documentation and \"Good Things\".",
+        "minutes": 8,
+        "focus": [
+          "Reviewing design and functionality first.",
+          "Spotting over-complexity.",
+          "Whether tests would actually fail when the code breaks.",
+          "Saying what's good, not only what's wrong."
+        ],
+        "skip": [
+          "Style and consistency details (ruff handles them)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; headings Design, Functionality, Complexity, Tests, Naming, Comments, Style, Consistency, Documentation, Every Line, Exceptions, Context, Good Things, Summary."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 9 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Answer A's and B's questions; regenerate charts on main and tag `v0.9`.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Mid-project review (agenda below).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review B's ADRs (engine).",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**Mid-project review, 20 min:** each developer answers the 5 cross-read questions they received (3 min each, others follow up), then the team reads the three ADR sections together and agrees on what to revisit.",
+          "**A:** the property tests and what they found; the T4 INT8 run.",
+          "**B:** the state machine and any bug it found; the BurstGPT run's step-log observations. **C:** the reproducibility audit's verdict; the full-suite notebook."
+        ],
+        "cross_review": "A reviews C's ADRs, B reviews A's, C reviews B's, using today's reading as the checklist: is each decision's design sound, is the evidence real, is anything over-complicated?",
+        "milestone": "**Week 9 milestone:** every developer has read and quizzed the other two tracks (questions answered), property-based tests guard the cache and scheduler, `docs/design.md` has all three tracks' ADRs, and the full stack ran on a fresh T4. C tags **v0.9**."
+      },
+      "git": {
+        "branch": "c/w9d6-week9-wrap",
+        "commits": [
+          "docs(notes): add C-W9-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 9 summary (C-W9-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W9-D6 · docs(notes): Week 9 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 9 · Labels: integration"
+        },
+        "tag": "v0.9"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What three artefacts did each developer produce this week besides tests?",
+          "a": "Cross-read notes with questions for both other tracks, their track's ADRs in docs/design.md, and a fresh-runtime T4 run record."
+        },
+        {
+          "kind": "why",
+          "q": "Why spend a whole week on consolidation instead of new features?",
+          "a": "The project's goal includes everyone being able to explain every part; mid-project is when misunderstandings and hidden bugs are cheapest to fix, and it doubles as schedule buffer."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What does it signal if a teammate can't answer a cross-read question about their own code?",
+          "a": "An undocumented assumption or a gap in their understanding (or a bug); record it, investigate, and add a test or an ADR."
+        },
+        {
+          "kind": "apply",
+          "q": "Which Should items start next week?",
+          "a": "Week 10: A's quality table and dequantization profiling, B's scheduling policies (FCFS vs SJF with aging), C's energy measurement (tokens per joule)."
+        }
+      ],
+      "feynman": "In `notes/c/W9D6.md`, answer the hardest cross-read question you received, in writing, as you would in an interview.",
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W9-D4",
+            "note": "ADRs"
+          },
+          {
+            "id": "C-W9-D5",
+            "note": "fresh T4 run"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W10-D1",
+            "note": "Week 10 starts from v0.9"
+          }
+        ]
+      }
     },
     {
       "id": "C-W10-D1",
       "track": "C",
       "week": 10,
       "day": 1,
-      "title": "Power vs energy; measurement methods (Zeus docs)",
+      "title": "Power vs energy, and how to measure them",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 35
+      },
+      "why": "\"Tokens per joule\" is part of Folio's research question: edge devices run on limited power and batteries. Before measuring, you need the physics and the methods straight: what power and energy are, what a GPU can report, and at what granularity energy should be counted.",
+      "explainer": "**[[power|Power]] vs [[energy|energy]].** Power is a rate (watts = joules per second); energy is power integrated over time (joules). A GPU drawing 60 W for 10 s uses 600 J. If it generated 6,000 tokens in that time, that's **10 [[tokens-per-joule|tokens per joule]]**. Throughput (tokens/s) ÷ average power (W) gives the same number: 600 tokens/s ÷ 60 W = 10 tokens/J.\n\n**Two ways a GPU reports it** (through [[nvml|NVML]], NVIDIA's management library):\n- **instantaneous power** samples (milliwatts), which you integrate yourself (sampling rate and averaging window matter);\n- a **cumulative energy counter** (millijoules since driver load), available on Volta and newer GPUs. The T4 (Turing) has it: read it before and after, subtract. More accurate, no sampling.\n\nCPU energy (Intel [[rapl|RAPL]]) exists on some machines but isn't available on Colab VMs; Folio reports GPU energy only and says so.\n\n**Granularity** (today's reading). The ML.ENERGY Benchmark paper (§2.3) explains that energy can be reported for a whole benchmark run, per request, or per token, and argues for per-request (and per-token) numbers measured in a **steady state** representative of real deployment (§2.2: batch size saturated at the configured maximum), rather than a single run total that mixes warmup, ramp-up and drain.\n\n**Folio's definitions** (write into `docs/benchmarking.md`):\n- energy of a run: GPU counter delta over the measurement window (after warmup, before drain);\n- tokens per joule = output tokens generated in the window ÷ window energy;\n- joules per request = window energy ÷ requests completed in the window (with the caveat that requests overlap);\n- always reported with average power, window duration and GPU model.\n\n**Today's build:** a tiny measurement experiment: read the counter around 100 decode steps at batch 1 and batch 32 on the T4 (notebook), and compute tokens/J for each. Expect a large difference: batching amortizes the fixed power cost.",
+      "eighty_twenty": {
+        "focus": [
+          "Power (W) is a rate; energy (J) is its integral; tokens/J = (tokens/s) ÷ W.",
+          "NVML: instantaneous power vs cumulative energy counter (Volta+; T4 has it).",
+          "Report per request/token in a steady-state window, not a whole-run total (ML.ENERGY)."
+        ],
+        "skip": [
+          "CPU and DRAM energy.",
+          "Carbon intensity.",
+          "Power capping (C-W10-D4's reading touches it)."
+        ]
+      },
+      "resource": {
+        "title": "The ML.ENERGY Benchmark: Toward Automated Inference Energy Measurement and Optimization",
+        "author": "Jae-Won Chung et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2505.06371",
+        "locator": "Sections 2.2 \"Representing Real-World Deployments\" and 2.3 \"Energy Measurement at the Right Granularity\", and 3.1 \"Benchmark Flow\".",
+        "minutes": 15,
+        "focus": [
+          "Why a steady-state window represents deployment.",
+          "Run vs request vs token granularity.",
+          "The benchmark's measurement flow."
+        ],
+        "skip": [
+          "Diffusion models, automated optimization (3.3) and results details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version (v2) and listed its sections (2.2 Representing Real-World Deployments, 2.3 Energy Measurement at the Right Granularity, 3.1 Benchmark Flow, 3.2 Energy Measurement and Service-Aware Energy Accounting, 4.2 Energy Implications of ML Design Decisions, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "notebooks/energy_basics.ipynb",
+            "action": "create"
+          },
+          {
+            "path": "docs/benchmarking.md",
+            "action": "edit",
+            "note": "energy definitions"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "defs",
+            "text": "Write Folio's energy definitions into docs/benchmarking.md.",
+            "minutes": 8
+          },
+          {
+            "id": "probe",
+            "text": "Notebook: read the NVML energy counter (pynvml) around 100 decode steps at batch 1 and batch 32 on the T4.",
+            "minutes": 15
+          },
+          {
+            "id": "compute",
+            "text": "Compute energy, average power and tokens/J for both; note idle power before the run.",
+            "minutes": 7
+          },
+          {
+            "id": "ship",
+            "text": "Commit notebook output and doc; push; open the PR.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "notebooks/energy_basics.ipynb (cell)",
+            "lang": "python",
+            "code": "import time\n\nimport pynvml\nimport torch\n\npynvml.nvmlInit()\nh = pynvml.nvmlDeviceGetHandleByIndex(0)\n\ndef energy_mj() -> int:\n    return pynvml.nvmlDeviceGetTotalEnergyConsumption(h)        # millijoules since driver load (Volta+)\n\ntorch.cuda.synchronize(); e0, t0 = energy_mj(), time.perf_counter()\n# ... run 100 decode steps at batch B ...\ntorch.cuda.synchronize(); e1, t1 = energy_mj(), time.perf_counter()\njoules, secs = (e1 - e0) / 1000, t1 - t0\n# TODO: tokens = B * 100; print(joules, joules / secs, tokens / joules)\n"
+          }
+        ],
+        "acceptance": [
+          "docs/benchmarking.md defines run energy, tokens per joule and joules per request with a steady-state window.",
+          "The notebook reports energy, average power and tokens/J for batch 1 and batch 32 on the T4.",
+          "Idle power is noted."
+        ],
+        "tests": [
+          {
+            "name": "test_tokens_per_joule",
+            "cases": "600 tokens/s at 60 W → 10 tokens/J; 6,000 tokens and 600 J → 10."
+          },
+          {
+            "name": "manual check (T4)",
+            "cases": "Batch 32 tokens/J > batch 1 tokens/J."
+          }
+        ],
+        "hints": [
+          "The energy counter updates periodically; measure windows of at least a few seconds so the update granularity doesn't dominate."
+        ]
+      },
+      "git": {
+        "branch": "c/w10d1-energy-basics",
+        "commits": [
+          "docs(bench): define energy and tokens-per-joule metrics",
+          "bench: first NVML energy probe on T4"
+        ],
+        "pr_title": "docs: energy definitions and first probe (C-W10-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W10-D1 · docs: energy definitions and first probe",
+          "body": "Energy definitions + probe.\n\n- [ ] definitions\n- [ ] batch 1 vs 32\n- [ ] idle noted\n\nMilestone: Week 10 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Convert: 450 tokens/s at an average 50 W. Tokens per joule?",
+          "a": "9 tokens/J."
+        },
+        {
+          "kind": "why",
+          "q": "Why is the cumulative energy counter better than integrating power samples?",
+          "a": "It's measured by the hardware continuously, so there are no sampling gaps or averaging errors; you only subtract two readings."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with dividing a whole benchmark's energy by its tokens?",
+          "a": "It mixes warmup, ramp-up and drain (when the GPU is underused) with steady state, so it doesn't represent deployment and depends on run length."
+        },
+        {
+          "kind": "apply",
+          "q": "Counter reads 1,203,400 mJ then 1,815,400 mJ over 10 s. Energy and average power?",
+          "a": "612 J; 61.2 W."
+        }
+      ],
+      "feynman": "In `notes/c/W10D1.md`, explain the difference between power and energy, and why batching improves tokens per joule.",
+      "interview": [
+        {
+          "q": "How do you measure the energy efficiency of LLM inference?",
+          "a": "Read the GPU's cumulative energy counter via NVML (Volta and newer) around a steady-state measurement window, synchronizing GPU work at the boundaries; report tokens per joule (output tokens ÷ energy) and joules per request, alongside average power, window length and hardware, and handle idle power explicitly. Whole-run totals mix warmup and drain and aren't representative."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W9-D5",
+            "note": "full-suite notebook"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W10-D2",
+            "note": "energy meter"
+          }
+        ]
+      }
     },
     {
       "id": "C-W10-D2",
       "track": "C",
       "week": 10,
       "day": 2,
-      "title": "Energy meter abstraction; NVML via Zeus on Colab",
+      "title": "An energy meter abstraction, with Zeus/NVML on Colab",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Energy needs to be measured the same way in every benchmark, and the code must still run on laptops with no NVIDIA GPU. Today you add an `EnergyMeter` interface with a Zeus/NVML implementation for the T4 and a null one elsewhere, and wire it into the benchmark runner.",
+      "explainer": "**Zeus** (today's reading) is a library from the ML.ENERGY group for GPU (and CPU) energy measurement. `ZeusMonitor` measures **windows**: `begin_window(\"name\")` and `end_window(\"name\")` return the time and energy of the code in between. On Volta or newer GPUs it uses NVML's energy counter directly; on older GPUs it falls back to polling power in a separate process. The docs stress **synchronizing CPU and GPU** at window boundaries (Zeus does this by default for the GPUs it monitors), since CUDA work is asynchronous.\n\n**Folio's interface:**\n\n```python\nclass EnergyMeter(Protocol):\n    available: bool\n    def begin(self, name: str) -> None: ...\n    def end(self, name: str) -> EnergyReading: ...     # seconds, joules, avg_watts, source\n```\n\nImplementations:\n- `ZeusMeter`: wraps `ZeusMonitor(gpu_indices=[0])`;\n- `NvmlMeter`: direct pynvml counter (no extra dependency, fallback if Zeus isn't installed);\n- `NullMeter`: `available = False`, returns no energy; results files record `\"energy\": null` instead of fake zeros.\n\n**Where it lives.** The server side owns the GPU, so measure energy **in the server process**: two small endpoints, `POST /v1/engine/energy/begin` and `/end`, which the benchmark runner calls around its steady-state window. (Measuring from the client process works on Colab too, since it's the same machine, but endpoint-based measurement also works when the client runs elsewhere.)\n\n**Results file.** `energy`: `{\"source\": \"zeus\", \"window_s\": .., \"joules\": .., \"avg_watts\": .., \"output_tokens\": .., \"tokens_per_joule\": .., \"idle_watts\": null}` (idle filled tomorrow). Add it to the `folio.results/v1` schema as optional.\n\n**Window = steady state.** The runner starts the window after the first N requests have been sent and the batch is full (warmup), and ends it before the last requests drain: e.g. from the 20th to the 80th percentile of send times. Record the window bounds.",
+      "eighty_twenty": {
+        "focus": [
+          "ZeusMonitor windows (begin/end) give time and energy; NVML counter on Volta+; synchronize at boundaries.",
+          "EnergyMeter protocol: Zeus, NVML fallback, Null (energy: null, never fake zeros).",
+          "Measure in the server via begin/end endpoints over a steady-state window."
+        ],
+        "skip": [
+          "CPU energy (RAPL).",
+          "Prometheus metrics.",
+          "Power capping."
+        ]
+      },
+      "resource": {
+        "title": "Zeus: Measuring Energy",
+        "author": "Zeus documentation (ML.ENERGY)",
+        "type": "docs",
+        "url": "https://ml.energy/zeus/measure/",
+        "locator": "Sections \"Programmatic Measurement\", \"Time and energy consumption of a chunk of code\", \"Power consumption over time\" and \"Synchronizing CPU and GPU computations\".",
+        "minutes": 10,
+        "focus": [
+          "ZeusMonitor's begin_window/end_window.",
+          "What it does on GPUs older than Volta (power polling).",
+          "Why and how it synchronizes before reading energy."
+        ],
+        "skip": [
+          "Distributed aggregation, AMD/Apple/Jetson support and Prometheus metrics."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Programmatic Measurement, Time and energy consumption of a chunk of code, Power consumption over time, Synchronizing CPU and GPU computations, …); the text states the energy query API needs Volta or newer."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/energy.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/server/app.py",
+            "action": "edit",
+            "note": "energy begin/end endpoints"
+          },
+          {
+            "path": "folio/bench/run.py",
+            "action": "edit",
+            "note": "steady-state window"
+          },
+          {
+            "path": "folio/bench/results.schema.json",
+            "action": "edit",
+            "note": "optional energy block"
+          },
+          {
+            "path": "tests/bench/test_energy.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "@dataclass\nclass EnergyReading:\n    seconds: float\n    joules: float | None\n    avg_watts: float | None\n    source: str\n\ndef make_meter(prefer: str = \"zeus\") -> EnergyMeter: ...",
+        "tasks": [
+          {
+            "id": "meters",
+            "text": "Implement EnergyMeter, ZeusMeter, NvmlMeter, NullMeter and make_meter (fallback order zeus → nvml → null).",
+            "minutes": 12
+          },
+          {
+            "id": "endpoints",
+            "text": "Add the begin/end endpoints in the server.",
+            "minutes": 6
+          },
+          {
+            "id": "window",
+            "text": "Make the runner open/close the window over the 20th–80th percentile of sends and record bounds + energy.",
+            "minutes": 10
+          },
+          {
+            "id": "tests",
+            "text": "Tests with a fake meter; schema update; run once on the T4.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/energy.py",
+            "lang": "python",
+            "code": "\"\"\"Energy measurement with graceful fallback: Zeus → NVML → none.\"\"\"\n\nfrom __future__ import annotations\n\nimport time\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass EnergyReading:\n    seconds: float\n    joules: float | None\n    avg_watts: float | None\n    source: str\n\n\nclass NullMeter:\n    available, source = False, \"none\"\n    def begin(self, name): self._t = time.perf_counter()\n    def end(self, name): return EnergyReading(time.perf_counter() - self._t, None, None, self.source)\n\n\nclass ZeusMeter:\n    available, source = True, \"zeus\"\n    def __init__(self):\n        from zeus.monitor import ZeusMonitor\n        self.mon = ZeusMonitor(gpu_indices=[0])\n    def begin(self, name): self.mon.begin_window(name)\n    def end(self, name):\n        m = self.mon.end_window(name)\n        # TODO: EnergyReading(m.time, m.total_energy, m.total_energy / m.time, \"zeus\")\n        raise NotImplementedError\n\n# TODO: NvmlMeter (pynvml counter, synchronize before reading), make_meter with fallbacks\n"
+          }
+        ],
+        "acceptance": [
+          "make_meter falls back zeus → nvml → null; on a laptop without NVIDIA, results record energy null.",
+          "Benchmarks on the T4 record an energy block for a steady-state window with its bounds.",
+          "The results schema accepts the optional energy block. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_null_meter",
+            "cases": "NullMeter reading has joules None; results file energy is null, not 0."
+          },
+          {
+            "name": "test_window_bounds",
+            "cases": "100 sends at known times → window opens at the 20th and closes at the 80th percentile send."
+          },
+          {
+            "name": "test_fake_meter_math",
+            "cases": "Fake meter 300 J over 5 s, 2,400 tokens → avg 60 W, 8 tokens/J."
+          }
+        ],
+        "hints": [
+          "Import Zeus lazily inside ZeusMeter so the package isn't a hard dependency on laptops and in CI."
+        ]
+      },
+      "git": {
+        "branch": "c/w10d2-energy-meter",
+        "commits": [
+          "feat(bench): energy meter with Zeus, NVML and null backends",
+          "feat(server): energy window endpoints",
+          "feat(bench): record steady-state energy in results"
+        ],
+        "pr_title": "feat(bench): energy meter (C-W10-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W10-D2 · feat(bench): energy meter",
+          "body": "EnergyMeter + endpoints + window.\n\n- [ ] fallbacks\n- [ ] steady-state window\n- [ ] schema\n\nMilestone: Week 10 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What does ZeusMonitor do on GPUs older than Volta?",
+          "a": "It falls back to polling instantaneous power in a separate process (PowerMonitor) and integrating, because the energy counter isn't available."
+        },
+        {
+          "kind": "why",
+          "q": "Why record energy as null rather than 0 when no meter is available?",
+          "a": "Zero is a valid-looking measurement that would corrupt averages and charts; null makes the absence explicit."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with opening the energy window at the very first request?",
+          "a": "The window includes warmup and ramp-up when the batch isn't full, lowering tokens/J and making it depend on run length."
+        },
+        {
+          "kind": "apply",
+          "q": "Sends from t=0 to t=100 s, evenly spaced. Window bounds?",
+          "a": "About t=20 s to t=80 s (20th to 80th percentile of send times)."
+        }
+      ],
+      "feynman": "In `notes/c/W10D2.md`, explain how a Folio benchmark measures energy and why the window is chosen that way.",
+      "interview": [
+        {
+          "q": "How did you integrate energy measurement into your benchmarks?",
+          "a": "Behind a small meter interface with Zeus (NVML energy counter, synchronized at window boundaries) as the default, a direct NVML fallback, and a null meter that records 'no data' on machines without a supported GPU. The server exposes begin/end endpoints, and the benchmark runner measures a steady-state window (20th–80th percentile of sends), recording bounds, joules, average power and tokens per joule."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W10-D1",
+            "note": "definitions"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W10-D3",
+            "note": "idle subtraction"
+          }
+        ]
+      }
     },
     {
       "id": "C-W10-D3",
       "track": "C",
       "week": 10,
       "day": 3,
-      "title": "Idle-baseline subtraction; tokens per joule",
+      "title": "Idle-baseline subtraction and tokens per joule",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "A GPU draws power even when it does nothing. Whether that idle power counts toward Folio's energy depends on the question being asked. Today you measure idle power properly and report both gross and idle-subtracted energy, so tokens-per-joule numbers are honest and comparable.",
+      "explainer": "**Two honest questions, two numbers.**\n- **Gross energy** (everything the GPU used in the window): what an operator pays for, since the GPU is powered on anyway. Default for Folio's headline.\n- **Active energy** = gross − idle_watts × window_seconds: the energy attributable to the work itself. Useful for comparing configurations, since idle power is the same for all of them and dilutes differences.\n\n**Measuring idle power properly.** With the model loaded and the server running but no requests, measure the energy counter over 30 s, three times, before each benchmark session. Report mean ± range. GPUs enter lower power states when idle; after load they take a while to settle, so wait ~30 s after the previous run before measuring.\n\n**Service-aware accounting** (today's reading, ML.ENERGY §3.2). The ML.ENERGY Benchmark measures energy during the steady state of a serving system and divides it among the requests served, so per-request energy reflects a server that's shared across many concurrent requests. Folio's joules per request follows the same logic: window energy ÷ requests completed in the window.\n\n**Tokens per joule, both ways.** For each benchmark: `tokens_per_joule_gross` and `tokens_per_joule_active`. At low load, the two differ a lot (most energy is idle); at high load they converge (active power dominates). That convergence is itself a finding worth one sentence: **utilization drives efficiency**.\n\n**Results schema.** Fill `idle_watts`, `idle_watts_range`, and both tokens-per-joule fields. Charts state which one they show.\n\n**Sanity checks** (automated): average power during the window must be ≥ idle power and ≤ the T4's 70 W board power limit; active energy must be ≥ 0. Violations flag the run.",
+      "eighty_twenty": {
+        "focus": [
+          "Gross energy (what you pay) vs active energy (gross − idle × time, what the work costs).",
+          "Measure idle 3 × 30 s with the model loaded, after the GPU settles.",
+          "Report tokens/J both ways; sanity-check idle ≤ avg power ≤ 70 W."
+        ],
+        "skip": [
+          "Embodied carbon.",
+          "Whole-system power (CPU, memory, cooling).",
+          "Power capping."
+        ]
+      },
+      "resource": {
+        "title": "The ML.ENERGY Benchmark: Toward Automated Inference Energy Measurement and Optimization",
+        "author": "Jae-Won Chung et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2505.06371",
+        "locator": "Section 3.2 \"Energy Measurement and Service-Aware Energy Accounting\" (the LLM text generation paragraph).",
+        "minutes": 10,
+        "focus": [
+          "Measuring energy in a serving system's steady state.",
+          "Attributing energy to individual requests in a shared server.",
+          "Why that's more representative than per-request isolated runs."
+        ],
+        "skip": [
+          "The diffusion models paragraph."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version (v2) and listed its sections (2.2 Representing Real-World Deployments, 2.3 Energy Measurement at the Right Granularity, 3.1 Benchmark Flow, 3.2 Energy Measurement and Service-Aware Energy Accounting, 4.2 Energy Implications of ML Design Decisions, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/energy.py",
+            "action": "edit",
+            "note": "measure_idle, active energy"
+          },
+          {
+            "path": "folio/bench/run.py",
+            "action": "edit",
+            "note": "idle before session"
+          },
+          {
+            "path": "folio/bench/results.schema.json",
+            "action": "edit",
+            "note": "idle and both tokens/J"
+          },
+          {
+            "path": "tests/bench/test_energy_idle.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def measure_idle(meter, seconds: float = 30.0, repeats: int = 3, settle_s: float = 30.0) -> tuple[float, float]:\n    \"\"\"(mean idle watts, range).\"\"\"\n\ndef energy_summary(reading, idle_watts: float, output_tokens: int, completed: int) -> dict: ...",
+        "tasks": [
+          {
+            "id": "idle",
+            "text": "Implement `measure_idle` (settle, 3 × 30 s) and call it once per benchmark session.",
+            "minutes": 8
+          },
+          {
+            "id": "summary",
+            "text": "Implement `energy_summary` (gross/active energy, tokens/J both ways, J per request) with sanity flags.",
+            "minutes": 10
+          },
+          {
+            "id": "schema",
+            "text": "Extend the schema and results writer.",
+            "minutes": 6
+          },
+          {
+            "id": "t4",
+            "text": "Run one benchmark at a low and a high rate on the T4; check the gross/active convergence.",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/energy.py (summary)",
+            "lang": "python",
+            "code": "def energy_summary(reading, idle_watts, output_tokens, completed) -> dict:\n    gross = reading.joules\n    active = gross - idle_watts * reading.seconds\n    flags = []\n    if reading.avg_watts < idle_watts:\n        flags.append(\"avg power below idle\")\n    if reading.avg_watts > 70.0:                     # T4 board power limit\n        flags.append(\"avg power above 70 W\")\n    # TODO: tokens_per_joule_gross/active, joules_per_request, flags; guard active <= 0\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "Idle power (mean ± range) is measured once per session and recorded.",
+          "Results include gross and active energy, tokens/J both ways, J per request and sanity flags.",
+          "A low-rate and a high-rate T4 run show the gross/active gap narrowing with load."
+        ],
+        "tests": [
+          {
+            "name": "test_energy_summary",
+            "cases": "600 J gross over 10 s, idle 20 W, 4,000 tokens, 20 requests → active 400 J; 6.67 / 10 tokens/J; 30 J/request gross."
+          },
+          {
+            "name": "test_sanity_flags",
+            "cases": "avg 15 W with idle 20 W → flag; avg 75 W → flag."
+          },
+          {
+            "name": "test_idle_repeats",
+            "cases": "Fake meter with readings 19, 21, 20 W → mean 20, range 2."
+          }
+        ],
+        "hints": [
+          "Run idle measurement at the start of the session, not between every run, to save time; record its timestamp so drift can be checked later."
+        ]
+      },
+      "git": {
+        "branch": "c/w10d3-energy-idle",
+        "commits": [
+          "feat(bench): idle-baseline measurement and active energy",
+          "feat(bench): tokens per joule gross and active"
+        ],
+        "pr_title": "feat(bench): idle baseline and tokens per joule (C-W10-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W10-D3 · feat(bench): idle baseline and tokens per joule",
+          "body": "Idle baseline + tokens/J.\n\n- [ ] idle 3 × 30 s\n- [ ] gross + active\n- [ ] sanity flags\n\nMilestone: Week 10 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Define active energy.",
+          "a": "Gross window energy minus idle watts × window seconds."
+        },
+        {
+          "kind": "why",
+          "q": "Why do gross and active tokens/J converge at high load?",
+          "a": "At high load, active power dominates total power, so idle's share of the energy becomes small; at low load, most energy is idle."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What could make average window power fall below idle power?",
+          "a": "A measurement error: idle measured in a different power state (not settled, or model not loaded), a wrong window, or a counter read without synchronization."
+        },
+        {
+          "kind": "apply",
+          "q": "Window 20 s, gross 1,000 J, idle 18 W, 9,000 tokens. Gross and active tokens/J?",
+          "a": "Gross 9.0 tokens/J; active energy 1,000 − 360 = 640 J → 14.1 tokens/J."
+        }
+      ],
+      "feynman": "In `notes/c/W10D3.md`, explain when you'd quote gross vs active tokens per joule, with examples.",
+      "interview": [
+        {
+          "q": "How do you handle idle power when reporting inference energy?",
+          "a": "Report both: gross energy over a steady-state window (what the operator pays, the headline) and active energy with a carefully measured idle baseline subtracted (better for comparing configurations). Idle is measured with the model loaded after the GPU settles, repeated, and runs are sanity-checked against idle and the board power limit."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W10-D2",
+            "note": "energy meter"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W10-D4",
+            "note": "energy runs"
+          }
+        ]
+      }
     },
     {
       "id": "C-W10-D4",
       "track": "C",
       "week": 10,
       "day": 4,
-      "title": "Energy runs FP16 vs INT8",
+      "title": "Energy runs: FP16 vs INT8 KV cache",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "Does INT8's extra dequantization work cost energy, or does reading half the KV bytes save it? Today you measure tokens per joule for FP16 and INT8 on the T4, at matched load and at each dtype's own capacity, completing the energy column of the research question.",
+      "explainer": "**What prior work measured** (today's reading). Samsi et al. (\"From Words to Watts\") benchmark the energy of LLaMA inference on GPUs and report energy per second, per decoded token and per response, with configuration choices (number of GPUs, maximum generation length) changing energy per token. Their numbers are for much larger models on data-centre GPUs; Folio measures the same kind of metric at edge scale.\n\n**Two comparisons, both needed:**\n1. **Matched load**: same number of concurrent users (e.g. N = 32, which both dtypes can hold), same workload. Isolates the per-token cost of INT8 (dequant work vs halved KV traffic).\n2. **At capacity**: each dtype at its own maximum concurrency under the 2 GiB cap (70 FP16 vs 137 INT8 users predicted for 1,024-token requests). INT8 serves more users at once; batching amortizes fixed power, so tokens/J may rise even if per-token work rose. This is the comparison an edge operator cares about.\n\n**Protocol.** Paged engine, 2 GiB cap, fixed-concurrency workload (C-W7-D3's burst generator) with P = O = 512, steady-state window, 3 repeats, idle measured once per session. Record tokens/s, average power, gross and active tokens/J, and J per request, each with 95% CI.\n\n**Expectations to check, not assume.** At matched load, INT8's tokens/J is likely close to FP16 (A-W10-D4's optimizations matter here). At capacity, INT8 likely wins on tokens/J by serving a bigger batch. If the CIs overlap, say so.\n\n**Write it into** `docs/experiments/energy.md` (FP16 vs INT8 table + one paragraph), and add an energy column to the capacity/quality table in `docs/experiments/memory-cap.md`.",
+      "eighty_twenty": {
+        "focus": [
+          "Matched load (N = 32) isolates INT8's per-token cost; at-capacity compares what an operator gets.",
+          "Same protocol: paged, 2 GiB, P = O = 512, steady-state window, 3 repeats, idle per session.",
+          "Report tokens/J (gross and active) with CIs; add energy to the capacity/quality table."
+        ],
+        "skip": [
+          "Energy vs number of users (tomorrow).",
+          "Power capping experiments.",
+          "CPU energy."
+        ]
+      },
+      "resource": {
+        "title": "From Words to Watts: Benchmarking the Energy Costs of Large Language Model Inference",
+        "author": "Siddharth Samsi et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2310.03003",
+        "locator": "Sections IV-A2 \"Inference Energy\", IV-C \"Energy per Decoded Token: LLaMA 65B\" and IV-D \"Energy per Response: LLaMA 65B\".",
+        "minutes": 10,
+        "focus": [
+          "The energy metrics used: per second, per decoded token, per response.",
+          "How configuration (shards, max generation length) changes energy per token.",
+          "How their measurement setup compares to Folio's."
+        ],
+        "skip": [
+          "Model background (§II) and GPU utilization details."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (III Experimental Setup, IV-A2 Inference Energy, IV-B Energy per Second, IV-C Energy per Decoded Token, IV-D Energy per Response, IV-E Effects of GPU Power Capping, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/energy/",
+            "action": "create"
+          },
+          {
+            "path": "docs/experiments/energy.md",
+            "action": "create"
+          },
+          {
+            "path": "docs/experiments/memory-cap.md",
+            "action": "edit",
+            "note": "energy column"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "matched",
+            "text": "Run FP16 and INT8 at N = 32 (3 repeats each, interleaved) with energy on.",
+            "minutes": 12
+          },
+          {
+            "id": "capacity",
+            "text": "Run each dtype at its measured max users under 2 GiB (3 repeats).",
+            "minutes": 12
+          },
+          {
+            "id": "write",
+            "text": "Write docs/experiments/energy.md (table with CIs + paragraph) and add energy to the capacity/quality table.",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Commit results and docs; push; open the PR.",
+            "minutes": 6
+          }
+        ],
+        "starter": [
+          {
+            "path": "docs/experiments/energy.md (table skeleton)",
+            "lang": "markdown",
+            "code": "## FP16 vs INT8 KV cache: energy (T4, 2 GiB cap, P = O = 512)\n\n| setting | users | tokens/s | avg W | tokens/J (gross) | tokens/J (active) | J/request |\n|---|---|---|---|---|---|---|\n| FP16, matched | 32 | | | | | |\n| INT8, matched | 32 | | | | | |\n| FP16, at capacity | | | | | | |\n| INT8, at capacity | | | | | | |\n\nIdle: ___ W (± ___), measured ___.\n"
+          }
+        ],
+        "acceptance": [
+          "Matched-load and at-capacity energy results for FP16 and INT8 (3 repeats, CIs) are committed.",
+          "docs/experiments/energy.md presents the table and a paragraph no stronger than the CIs.",
+          "The capacity/quality table now has an energy column."
+        ],
+        "tests": [
+          {
+            "name": "sanity flags",
+            "cases": "No run is flagged (avg power between idle and 70 W)."
+          },
+          {
+            "name": "manual check",
+            "cases": "Each results file records kv_dtype, users and energy.window bounds."
+          }
+        ],
+        "hints": [
+          "Interleave dtypes run by run (FP16, INT8, FP16, …) and restart the server between them, waiting ~30 s so the GPU returns to a comparable thermal state."
+        ]
+      },
+      "git": {
+        "branch": "c/w10d4-energy-int8",
+        "commits": [
+          "bench: FP16 vs INT8 energy at matched load and at capacity",
+          "docs(bench): energy results and capacity table update"
+        ],
+        "pr_title": "bench: energy FP16 vs INT8 (C-W10-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W10-D4 · bench: energy FP16 vs INT8",
+          "body": "Energy runs.\n\n- [ ] matched load\n- [ ] at capacity\n- [ ] docs + table\n\nMilestone: Week 10 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which two comparisons does today's experiment make?",
+          "a": "Matched load (same N for both dtypes) and at capacity (each dtype at its own max users under the cap)."
+        },
+        {
+          "kind": "why",
+          "q": "Why can INT8 improve tokens per joule at capacity even if each token costs slightly more work?",
+          "a": "It fits about twice the concurrent users, and bigger batches amortize the GPU's fixed power (weights read once per step for more tokens), raising tokens per joule."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's wrong with comparing FP16 at N = 32 against INT8 at N = 137?",
+          "a": "Nothing, if labelled as 'at capacity'; but presenting it as a per-token cost comparison would confound dtype with batch size. That's why both comparisons are reported separately."
+        },
+        {
+          "kind": "apply",
+          "q": "FP16 at N = 32: 850 tokens/s at 62 W. Gross tokens/J?",
+          "a": "≈ 13.7 tokens/J."
+        }
+      ],
+      "feynman": "In `notes/c/W10D4.md`, answer: does INT8 save energy? Use both comparisons.",
+      "interview": [
+        {
+          "q": "Does KV-cache quantization save energy?",
+          "a": "It depends on the comparison: at matched concurrency the per-token energy is similar (dequantization work vs halved KV traffic), but at capacity under a fixed memory cap INT8 serves about twice as many concurrent requests, and larger batches amortize the GPU's fixed power, so tokens per joule rises. We measured both on a T4 with steady-state windows, idle baselines and confidence intervals."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W10-D3",
+            "note": "tokens/J"
+          },
+          {
+            "id": "A-W10-D4",
+            "note": "optimized INT8 path"
+          },
+          {
+            "id": "C-W8-D5",
+            "note": "INT8 max users"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W10-D5",
+            "note": "energy vs users"
+          },
+          {
+            "id": "C-W11-D2",
+            "note": "energy axis of the grid"
+          }
+        ]
+      }
     },
     {
       "id": "C-W10-D5",
@@ -8872,17 +10486,301 @@
       "title": "Energy vs number of simultaneous users",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 12,
+        "build_min": 40
+      },
+      "why": "The deepest reason memory matters for edge inference: more simultaneous users means better energy efficiency, because the GPU's fixed costs are shared. Today you measure tokens per joule across concurrency levels, for FP16 and INT8, and chart how memory capacity turns into energy efficiency.",
+      "explainer": "**Amortization** (today's reading). The ML.ENERGY Benchmark (§4.2) shows that a model whose KV cache uses less memory can reach larger batch sizes and **amortize energy consumption across more generations**: their example compares two models where the one with grouped-query attention (smaller KV cache) can use less energy per generation than a smaller model with full multi-head attention, despite having more parameters. Folio tests the same mechanism with KV precision instead of architecture.\n\n**The sweep.** Fixed-concurrency bursts at N ∈ {1, 4, 8, 16, 32, 64, max}, where max is each dtype's measured capacity under 2 GiB (≈ 70 FP16, ≈ 137 INT8). P = O = 512, steady-state window, 2 repeats (3 at N = 32 and max), idle per session.\n\n**Expected shape.** Tokens/J rises steeply at first (from N = 1, where the GPU is mostly idle and every step reads all weights for one token) and flattens as the GPU saturates. FP16's curve **stops** at its capacity; INT8's continues. The gap between the end of FP16's curve and INT8's at its own capacity is the energy benefit of KV quantization at the edge, in one picture.\n\n**The chart:** x = simultaneous users (log scale), y = tokens per joule (gross, with CI bars), one line per dtype, each ending at its capacity with a marker. Second panel: average power vs users (power rises much less than throughput, which is why efficiency improves). Add to the chart spec.\n\n**This is the item first in the cut list.** If you're behind, do N ∈ {1, 8, 32, max} only, 1 repeat, and say so in the doc.",
+      "eighty_twenty": {
+        "focus": [
+          "Bigger batches share the GPU's fixed costs: tokens/J rises with concurrency, then flattens.",
+          "Sweep N up to each dtype's capacity; FP16's curve stops where INT8's continues.",
+          "Chart tokens/J and average power vs users (log x); first item in the cut list."
+        ],
+        "skip": [
+          "Latency at each N (already in other charts).",
+          "Different caps (Week 11 grid).",
+          "Power capping."
+        ]
+      },
+      "resource": {
+        "title": "The ML.ENERGY Benchmark: Toward Automated Inference Energy Measurement and Optimization",
+        "author": "Jae-Won Chung et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2505.06371",
+        "locator": "Section 4.2 \"Energy Implications of ML Design Decisions\", the paragraphs \"Memory consumption of operations and energy amortization\" and \"Compute-intensity of operations and power draw\".",
+        "minutes": 8,
+        "focus": [
+          "How KV-cache memory limits batch size.",
+          "Energy amortization across a larger batch.",
+          "Why power draw rises less than throughput."
+        ],
+        "skip": [
+          "Response verbosity and inference-time parameter paragraphs."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version; §4.2's paragraph \"Memory consumption of operations and energy amortization\" discusses a GQA model's smaller KV cache allowing larger batch sizes and amortizing energy."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/energy-users/",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "energy vs users chart"
+          },
+          {
+            "path": "results/charts/spec.json",
+            "action": "edit"
+          },
+          {
+            "path": "docs/experiments/energy.md",
+            "action": "edit",
+            "note": "energy vs users"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "sweep",
+            "text": "Run the concurrency sweep for FP16 and INT8 up to each capacity (energy on).",
+            "minutes": 16
+          },
+          {
+            "id": "chart",
+            "text": "Add the two-panel energy-vs-users chart to plots.py and the spec; render.",
+            "minutes": 10
+          },
+          {
+            "id": "write",
+            "text": "Add a section to energy.md: shape, the capacity gap, and one takeaway sentence.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit results, chart and doc; regenerate the README table if needed; push; open the PR.",
+            "minutes": 6
+          }
+        ],
+        "acceptance": [
+          "Energy results for FP16 and INT8 across concurrency levels up to each capacity are committed.",
+          "The energy-vs-users chart (tokens/J and power vs users, log x, capacity markers) is generated from the spec.",
+          "docs/experiments/energy.md explains the shape and the capacity gap. **Week 10 milestone (C): energy numbers.**"
+        ],
+        "tests": [
+          {
+            "name": "test_energy_users_chart",
+            "cases": "Synthetic sweep for two dtypes ending at different N → PNG/SVG with two lines."
+          },
+          {
+            "name": "manual check",
+            "cases": "tokens/J at N = 32 is within the CI of yesterday's matched-load runs."
+          }
+        ],
+        "hints": [
+          "Reuse yesterday's N = 32 and at-capacity runs as points on this curve (same protocol), so you only need the other concurrency levels today."
+        ]
+      },
+      "git": {
+        "branch": "c/w10d5-energy-users",
+        "commits": [
+          "bench: tokens per joule vs simultaneous users for FP16 and INT8",
+          "feat(bench): energy vs users chart"
+        ],
+        "pr_title": "bench: energy vs users (C-W10-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W10-D5 · bench: energy vs users",
+          "body": "Energy vs users.\n\n- [ ] sweep to capacity\n- [ ] chart\n- [ ] write-up\n\nMilestone: Week 10 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Why does tokens/J rise with the number of simultaneous users?",
+          "a": "Each decode step reads all the weights and pays fixed power costs regardless of batch size; more users per step share those costs across more tokens."
+        },
+        {
+          "kind": "why",
+          "q": "Why does FP16's curve stop earlier than INT8's under the same cap?",
+          "a": "FP16 KV takes about twice the bytes per token, so its maximum concurrency under 2 GiB is about half of INT8's."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would a flat tokens/J curve from N = 1 to N = 64 suggest?",
+          "a": "The GPU isn't being batched effectively (e.g. the engine runs requests serially or the batch isn't filling), or the measurement window misses the steady state."
+        },
+        {
+          "kind": "apply",
+          "q": "Tokens/J: FP16 at its max (70 users) 18.0; INT8 at its max (137) 23.4. Relative gain?",
+          "a": "(23.4 − 18.0) / 18.0 = 30%."
+        }
+      ],
+      "feynman": "In `notes/c/W10D5.md`, explain the energy-vs-users chart as if presenting it at a demo day.",
+      "interview": [
+        {
+          "q": "How does memory capacity affect energy efficiency?",
+          "a": "Decode steps have large fixed costs (reading all weights, baseline power), so tokens per joule rises with the number of simultaneous requests until the GPU saturates. Under a fixed memory cap, the KV cache limits concurrency; halving KV bytes with INT8 roughly doubles the users that fit, so the efficiency curve continues past where FP16's stops. We measured this on a T4 with steady-state energy windows."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W10-D4",
+            "note": "energy runs"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D2",
+            "note": "grid includes energy"
+          }
+        ]
+      }
     },
     {
       "id": "C-W10-D6",
       "track": "C",
       "week": 10,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: quality table, policy chart, energy numbers, tag v0.10",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 10 delivered the first half of the Should items: a full quality table with a faster INT8 path, a scheduling-policy comparison, and energy measurement with FP16 vs INT8 results. Today you check every new chart against basic figure rules, merge, and tag v0.10.",
+      "resource": {
+        "title": "Ten Simple Rules for Better Figures",
+        "author": "Nicolas P. Rougier, Michael Droettboom, Philip E. Bourne (PLOS Computational Biology, 2014)",
+        "type": "article",
+        "url": "https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1003833",
+        "locator": "Rules 2 \"Identify Your Message\", 4 \"Captions Are Not Optional\", 5 \"Do Not Trust the Defaults\", 7 \"Do Not Mislead the Reader\" and 8 \"Avoid 'Chartjunk'\".",
+        "minutes": 8,
+        "focus": [
+          "One message per figure.",
+          "Captions that make a figure self-contained.",
+          "Not misleading with axes or scales.",
+          "Removing chartjunk."
+        ],
+        "skip": [
+          "Rules on support media and tools."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the article; headings Rule 1: Know Your Audience … Rule 10: Get the Right Tool are present."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 10 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .`.",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the charts workflow from main, refresh the README table, and tag `v0.10`.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below), then 5 minutes planning Week 11's grid runs (GPU time per person).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review B's policy chart against today's figure rules.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** the quality table and block-size invariance; which layers suffer most; where INT8's decode time went and what the optimizations bought.",
+          "**B (6 min):** FCFS vs SJF with aging: the attainment chart, who pays, and the recommendation.",
+          "**C (6 min):** power vs energy, the meter and idle baseline, FP16 vs INT8 energy, and the energy-vs-users chart."
+        ],
+        "cross_review": "A reviews C's energy charts, B reviews A's vectorized gather, C reviews B's policy chart. For every chart: one message, a caption that stands alone, honest axes, no chartjunk.",
+        "milestone": "**Week 10 milestone:** quality table and quality.json (A), scheduling-policy chart and write-up (B), energy numbers for FP16 vs INT8 and vs users (C). C tags **v0.10**."
+      },
+      "git": {
+        "branch": "c/w10d6-week10-wrap",
+        "commits": [
+          "docs(notes): add C-W10-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 10 summary (C-W10-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W10-D6 · docs(notes): Week 10 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 10 · Labels: integration"
+        },
+        "tag": "v0.10"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Name the three Week 10 deliverables that feed next week's grid.",
+          "a": "results/quality.json (A), the policy choice and its evidence (B), and energy measurement in every results file (C)."
+        },
+        {
+          "kind": "why",
+          "q": "Why apply figure rules before the grid week?",
+          "a": "The grid produces many charts quickly; fixing captions, axes and messages now means every later chart inherits good defaults."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What's misleading about a tokens/J chart whose y-axis starts at 15 instead of 0?",
+          "a": "It exaggerates differences between lines; either start at 0 or state the truncation clearly and show CIs."
+        },
+        {
+          "kind": "apply",
+          "q": "Which items are still Should work for Week 11?",
+          "a": "The experiment grid (precision × users × cap), the scheduling-parameter sweep, and the research results write-up."
+        }
+      ],
+      "feynman": "In `notes/c/W10D6.md`, write the caption for your track's most important Week 10 chart so it stands alone.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W10-D5",
+            "note": "quality.json"
+          },
+          {
+            "id": "B-W10-D5",
+            "note": "policy chart"
+          },
+          {
+            "id": "C-W10-D5",
+            "note": "energy vs users"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D1",
+            "note": "Week 11 starts from v0.10"
+          }
+        ]
+      }
     },
     {
       "id": "C-W11-D1",
