@@ -7682,60 +7682,1087 @@
       "track": "C",
       "week": 8,
       "day": 1,
-      "title": "Latency chart: p50/p99 TTFT vs request rate on the paged engine",
+      "title": "The latency chart: tail latency vs request rate",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The latency chart answers the question every user and operator asks: how slow does Folio get as more people use it? Today you produce it on the T4 for the paged engine: p50 and p99 TTFT and p99 ITL against request rate, with the capacity knee and goodput marked.",
+      "explainer": "**Why the tail** (today's reading). Google's SRE book argues for monitoring latency distributions, not averages: a mean hides the slow requests that users actually complain about, and in a system serving many requests, the tail is hit constantly. It also lists latency among the \"four golden signals\" (latency, traffic, errors, saturation). Folio's chart shows p50 *and* p99, so readers see both the typical and the bad experience.\n\n**The chart.**\n- x: request rate (requests/s), from C-W5-D2's sweep tool, on the T4, paged engine (`--runner paged --memory 2GiB`), ShareGPT workload, n = 200 per rate, 3 repeats.\n- y (left panel): TTFT p50 and p99, **log scale** (tails span orders of magnitude). Error bars: 95% CI across repeats.\n- y (right panel): ITL p99: the stutter users feel during streaming, which reveals prefill stalls (B-W5-D1).\n- Mark the **goodput** rate (C-W6-D5) with a vertical line and label (\"goodput at 90% SLO attainment: 2.1 req/s\"), and state the SLOs in the caption.\n\n**Reading it.** Below capacity, TTFT p50 ≈ prefill time and p99 a little higher. Approaching capacity, queues form: p99 climbs first, then p50. Past it, both explode while throughput flattens. The engine's step log (B-W8-D4) explains the knee: waiting queue length rising and KV utilization near 100% at the same rates.\n\n**Variants on the same chart (optional):** paged vs reserved mode at the same cap, or FP16 vs INT8 (after C-W8-D5). More users fit with INT8, so its knee should move right: the clearest picture of why KV memory matters for latency.\n\n**Make it reproducible.** One sweep index per variant, one chart spec entry, one command (C-W8-D3) regenerates it.",
+      "eighty_twenty": {
+        "focus": [
+          "Tail latency (p99) matters more than the mean; latency is a golden signal.",
+          "TTFT p50/p99 (log scale, CI error bars) and ITL p99 vs request rate; goodput marked.",
+          "The step log explains the knee (queue length and KV utilization)."
+        ],
+        "skip": [
+          "Latency histograms per rate.",
+          "Client-side network latency breakdowns.",
+          "Multi-variant grids (Week 11)."
+        ]
+      },
+      "resource": {
+        "title": "Site Reliability Engineering, Chapter 6 \"Monitoring Distributed Systems\"",
+        "author": "Google (sre.google)",
+        "type": "article",
+        "url": "https://sre.google/sre-book/monitoring-distributed-systems/",
+        "locator": "Sections \"The Four Golden Signals\", \"Worrying About Your Tail (or, Instrumentation and Performance)\" and \"Choosing an Appropriate Resolution for Measurements\".",
+        "minutes": 10,
+        "focus": [
+          "The four golden signals and which ones Folio's charts cover.",
+          "Why averages hide tail latency, and the bucketed-histogram approach.",
+          "Choosing measurement resolution."
+        ],
+        "skip": [
+          "The Bigtable and Gmail case studies."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the chapter; it contains The Four Golden Signals, Worrying About Your Tail (or, Instrumentation and Performance), Choosing an Appropriate Resolution for Measurements."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "latency chart: CIs, ITL panel, goodput marker"
+          },
+          {
+            "path": "results/sweep-paged-t4/",
+            "action": "create",
+            "note": "T4 sweep with repeats"
+          },
+          {
+            "path": "results/charts/spec.json",
+            "action": "edit"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "sweep",
+            "text": "Run the T4 sweep for the paged engine (4–5 rates around the knee, n 200, 3 repeats, SLOs set) via the notebook.",
+            "minutes": 14
+          },
+          {
+            "id": "chart",
+            "text": "Extend `latency_vs_rate_chart`: TTFT p50/p99 with CI error bars (log y), ITL p99 panel, goodput line, SLO caption.",
+            "minutes": 12
+          },
+          {
+            "id": "explain",
+            "text": "Use the step-log summaries to add one annotation explaining the knee (e.g. 'KV utilization > 95%').",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Regenerate charts; commit results and chart; push; open the PR.",
+            "minutes": 4
+          },
+          {
+            "id": "readme",
+            "text": "Add the latency chart to results/README.md with two sentences of interpretation.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/plots.py (latency sketch)",
+            "lang": "python",
+            "code": "def latency_vs_rate_chart(sweeps, out, goodput=None, slo_caption=None) -> Path:\n    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4))\n    for label, sweep_dir in sweeps:\n        idx = json.loads((Path(sweep_dir) / \"index.json\").read_text())\n        rates, p50, p99, itl99, err = [], [], [], [], []\n        for rate, path in zip(idx[\"rates\"], idx[\"files\"]):\n            agg = read_results(path)[\"aggregate\"]\n            # TODO: collect means and ci95 for ttft p50/p99 and itl p99\n        # TODO: ax1.errorbar(rates, p99, yerr=..., marker=\"o\", label=f\"{label} p99\"); same for p50 (dashed)\n        # TODO: ax2.plot(rates, itl99, marker=\"o\", label=label)\n    ax1.set_yscale(\"log\"); ax1.set_xlabel(\"request rate (req/s)\"); ax1.set_ylabel(\"TTFT (s)\")\n    if goodput:\n        ax1.axvline(goodput, linestyle=\":\", color=\"gray\"); ax1.annotate(f\"goodput {goodput:.2f} req/s\", (goodput, ax1.get_ylim()[1]))\n    # TODO: caption with SLOs and hardware; save PNG + SVG\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "The latency chart (T4, paged engine) shows TTFT p50/p99 with 95% CI error bars on a log scale, ITL p99, and the goodput rate marked; the caption states SLOs and hardware.",
+          "It's regenerated from results files by the charts command.",
+          "**Week 8 milestone (C): latency chart.**"
+        ],
+        "tests": [
+          {
+            "name": "test_latency_chart_files",
+            "cases": "Synthetic sweep with aggregates for 3 rates → PNG/SVG exist."
+          },
+          {
+            "name": "test_latency_chart_log_scale",
+            "cases": "Left Axes y-scale is 'log' (inspect via the helper that returns the figure)."
+          }
+        ],
+        "hints": [
+          "Pick sweep rates around the knee you saw in Week 5 (scaled to T4 speed): two below, one near, one or two above. Points far past the knee add little and take long."
+        ]
+      },
+      "git": {
+        "branch": "c/w8d1-latency-chart",
+        "commits": [
+          "bench: T4 latency sweep for the paged engine",
+          "feat(bench): latency chart with CIs, ITL and goodput marker"
+        ],
+        "pr_title": "bench: latency vs rate chart (C-W8-D1)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W8-D1 · bench: latency vs rate chart",
+          "body": "Latency chart on T4.\n\n- [ ] TTFT p50/p99 with CIs\n- [ ] ITL p99\n- [ ] goodput marked\n\nMilestone: Week 8 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Name Google SRE's four golden signals.",
+          "a": "Latency, traffic, errors and saturation."
+        },
+        {
+          "kind": "why",
+          "q": "Why does p99 TTFT usually rise before p50 as load increases?",
+          "a": "Near capacity, queues form intermittently: occasional bursts make some requests wait (raising the tail) while most still get through quickly. Only when the server is saturated most of the time does the median rise too."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would plotting mean TTFT instead of p50/p99 hide?",
+          "a": "The tail: a few very slow requests barely move the mean, so the chart would suggest acceptable latency while a meaningful share of users waits far longer."
+        },
+        {
+          "kind": "apply",
+          "q": "At 3 req/s, p50 TTFT is 0.6 s and p99 is 9 s. What's likely happening?",
+          "a": "The server is near or past capacity: most requests start promptly, but bursts create queues that some requests wait in; the step log should show a growing waiting queue and high KV utilization at that rate."
+        }
+      ],
+      "feynman": "In `notes/c/W8D1.md`, explain the latency chart's shape and what the goodput line means.",
+      "interview": [
+        {
+          "q": "How do you characterize the latency of a serving system?",
+          "a": "Sweep request rate on fixed hardware and workload; plot TTFT p50 and p99 (log scale, with confidence intervals) and inter-token latency p99 against rate; mark the goodput rate where SLO attainment drops below the target. Explain the knee with engine-side signals (queue length, memory utilization). Tails matter because users and fan-out requests hit them constantly."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W6-D5",
+            "note": "goodput"
+          },
+          {
+            "id": "B-W8-D4",
+            "note": "step log"
+          },
+          {
+            "id": "A-W7-D2",
+            "note": "paged engine"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W10-D5",
+            "note": "energy vs users uses the same sweeps"
+          }
+        ]
+      }
     },
     {
       "id": "C-W8-D2",
       "track": "C",
       "week": 8,
       "day": 2,
-      "title": "API polish: `usage`, `finish_reason`, stop, error responses, 429",
+      "title": "API polish: errors, finish reasons, stop and usage",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Folio's API now has many ways to say no (too large, queue full, invalid input) and several ways to end (stop, length, abort, timeout). Clients need all of them in the shapes OpenAI's API uses. Today you make every error and edge case consistent, so the official SDK handles each one correctly.",
+      "explainer": "**One error format, everywhere.** OpenAI's API returns errors as `{\"error\": {\"message\", \"type\", \"param\", \"code\"}}` with an HTTP status. The SDK maps statuses to exception classes (400 → BadRequestError, 429 → RateLimitError, 500 → InternalServerError). Folio's cases:\n\n| situation | status | type | code |\n|---|---|---|---|\n| invalid parameters (Pydantic validation) | 400 | invalid_request_error | the field name in `param` |\n| prompt too large for the KV pool / max_model_len | 400 | invalid_request_error | context_length_exceeded |\n| waiting queue full | 429 | server_overloaded | queue_full (+ Retry-After) |\n| unexpected engine error | 500 | server_error | internal_error |\n\n**FastAPI's tools** (today's reading): raise `HTTPException` for simple cases (with custom headers like Retry-After), and install **custom exception handlers** for your own exception classes (`RequestTooLarge`, `QueueFull`) and to **override request-validation errors**: FastAPI's default is a 422 with its own body, which the OpenAI SDK doesn't parse as an API error. Override it to return 400 in OpenAI's shape.\n\n**Finish reasons.** OpenAI's values are `stop` and `length` (plus others Folio doesn't produce). Folio's engine also produces `abort` (client gone, or timeout). An aborted request's client is usually gone, but a timed-out one may still be listening: end its stream with a final chunk whose finish_reason is `length`? No: be honest and consistent: send an error event before closing (`data: {\"error\": {...type: \"timeout\"}}`) and document it. Map internal statuses to API finish reasons in one function.\n\n**Stop sequences.** OpenAI accepts up to 4 stop strings; reject more with a 400. An empty string is invalid. Folio already removes the stop string from the output (B-W2-D4); add a test through the API.\n\n**Usage everywhere.** Non-streaming responses always include `usage`; streaming includes the final usage chunk only when `stream_options.include_usage` is true (C-W4-D2). `prompt_tokens` counts the *templated* prompt for chat requests (what the engine actually processed).\n\n**Tests.** One test per row of the table through the in-process app, plus the SDK raising the right exception class for each (max_retries=0).",
+      "eighty_twenty": {
+        "focus": [
+          "One OpenAI-shaped error body; status → SDK exception class (400, 429, 500).",
+          "Custom exception handlers for RequestTooLarge and QueueFull; override 422 validation errors to OpenAI-style 400.",
+          "One mapping for finish reasons; ≤ 4 stop strings; usage always in non-streaming responses."
+        ],
+        "skip": [
+          "Authentication and API keys.",
+          "Function calling, logprobs and n > 1.",
+          "Moderation."
+        ]
+      },
+      "resource": {
+        "title": "Handling Errors (FastAPI tutorial)",
+        "author": "FastAPI documentation",
+        "type": "docs",
+        "url": "https://fastapi.tiangolo.com/tutorial/handling-errors/",
+        "locator": "Sections \"Use HTTPException\" (with \"Add custom headers\"), \"Install custom exception handlers\" and \"Override the default exception handlers\" (\"Override request validation exceptions\").",
+        "minutes": 10,
+        "focus": [
+          "Raising HTTPException with headers.",
+          "Registering a handler for your own exception class.",
+          "Replacing FastAPI's 422 validation response."
+        ],
+        "skip": [
+          "Starlette vs FastAPI HTTPException details.",
+          "Reusing FastAPI's default handlers."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Use HTTPException, Add custom headers, Install custom exception handlers, Override the default exception handlers, Override request validation exceptions, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/server/errors.py",
+            "action": "edit",
+            "note": "exception handlers, finish-reason mapping"
+          },
+          {
+            "path": "folio/server/app.py",
+            "action": "edit",
+            "note": "register handlers"
+          },
+          {
+            "path": "folio/server/schemas.py",
+            "action": "edit",
+            "note": "stop list ≤ 4, non-empty"
+          },
+          {
+            "path": "tests/server/test_errors.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def install_error_handlers(app: FastAPI) -> None: ...\ndef api_finish_reason(status: SequenceStatus) -> str | None: ...",
+        "tasks": [
+          {
+            "id": "handlers",
+            "text": "Install handlers: validation → 400 OpenAI body; RequestTooLarge → 400 context_length_exceeded; QueueFull → 429 + Retry-After; unexpected → 500.",
+            "minutes": 12
+          },
+          {
+            "id": "finish",
+            "text": "Centralize finish-reason mapping; send an error event before closing a timed-out stream.",
+            "minutes": 7
+          },
+          {
+            "id": "stop",
+            "text": "Validate stop (≤ 4 strings, none empty) and test stop removal through the API.",
+            "minutes": 6
+          },
+          {
+            "id": "tests",
+            "text": "One test per table row through the app, plus SDK exception classes (max_retries=0).",
+            "minutes": 12
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/errors.py (handlers)",
+            "lang": "python",
+            "code": "from fastapi import FastAPI, Request\nfrom fastapi.exceptions import RequestValidationError\n\nfrom folio.engine.engine import QueueFull, RequestTooLarge\n\n\ndef install_error_handlers(app: FastAPI) -> None:\n    @app.exception_handler(RequestValidationError)\n    async def _validation(request: Request, exc: RequestValidationError):\n        first = exc.errors()[0] if exc.errors() else {}\n        param = \".\".join(str(p) for p in first.get(\"loc\", [])[1:]) or None\n        resp = openai_error(400, first.get(\"msg\", \"invalid request\"), \"invalid_request_error\", None)\n        # TODO: put `param` into the body\n        return resp\n\n    @app.exception_handler(RequestTooLarge)\n    async def _too_large(request: Request, exc: RequestTooLarge):\n        return openai_error(400, str(exc), \"invalid_request_error\", \"context_length_exceeded\")\n\n    # TODO: QueueFull -> 429 with Retry-After; generic Exception -> 500 server_error (log the traceback)\n"
+          }
+        ],
+        "acceptance": [
+          "Every row of the error table returns the right status and OpenAI-shaped body; the SDK raises the matching exception class.",
+          "Finish reasons come from one mapping; timed-out streams end with an error event.",
+          "Stop validation and stop-string removal work through the API. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_validation_400",
+            "cases": "max_tokens 0 → 400, error.type invalid_request_error, error.param 'max_tokens'."
+          },
+          {
+            "name": "test_too_large_400",
+            "cases": "Prompt over capacity → 400, code context_length_exceeded."
+          },
+          {
+            "name": "test_queue_full_429",
+            "cases": "Full queue → 429 + Retry-After, code queue_full."
+          },
+          {
+            "name": "test_sdk_exception_classes",
+            "cases": "BadRequestError for 400, RateLimitError for 429 (max_retries=0)."
+          },
+          {
+            "name": "test_stop_limits",
+            "cases": "5 stop strings → 400; stop [''] → 400; a valid stop is not in the output."
+          }
+        ],
+        "hints": [
+          "Register handlers in `create_app` before routes are used; one helper builds every error body so formats can't drift."
+        ]
+      },
+      "git": {
+        "branch": "c/w8d2-api-errors",
+        "commits": [
+          "feat(server): return OpenAI-style errors for every failure mode",
+          "feat(server): validate stop sequences and centralize finish reasons",
+          "test(server): error statuses and SDK exception classes"
+        ],
+        "pr_title": "feat(server): API errors and edge cases (C-W8-D2)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W8-D2 · feat(server): API errors and edge cases",
+          "body": "OpenAI-style errors + finish reasons + stop validation.\n\n- [ ] 400/429/500 shapes\n- [ ] SDK classes\n- [ ] stop limits\n\nMilestone: Week 8 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What status and code does Folio return for a prompt that exceeds the KV capacity?",
+          "a": "400 with type invalid_request_error and code context_length_exceeded."
+        },
+        {
+          "kind": "why",
+          "q": "Why override FastAPI's default 422 validation response?",
+          "a": "OpenAI clients expect 400 with an `error` object; FastAPI's 422 body has a different shape, so SDKs and tools can't report the problem properly."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens if unexpected exceptions aren't caught by a handler?",
+          "a": "Clients get a non-OpenAI error page or a dropped connection, the SDK can't classify it, and the traceback may be lost if not logged. A generic handler returns a consistent 500 and logs details."
+        },
+        {
+          "kind": "apply",
+          "q": "Which SDK exception does a 429 from Folio raise?",
+          "a": "openai.RateLimitError."
+        }
+      ],
+      "feynman": "In `notes/c/W8D2.md`, list every way a Folio request can fail or end, and what the client sees for each.",
+      "interview": [
+        {
+          "q": "How did you make your API robust for real clients?",
+          "a": "Every failure mode maps to a standard status and one consistent error body (OpenAI's shape): validation and context-length errors as 400, overload as 429 with Retry-After, unexpected errors as 500 with logged details. Finish reasons come from one mapping, stop sequences are validated, and tests check that the official SDK raises the right exception class for each case."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W8-D3",
+            "note": "QueueFull and the error helper"
+          },
+          {
+            "id": "B-W7-D2",
+            "note": "RequestTooLarge"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W8-D5",
+            "note": "overload test classifies outcomes by status"
+          }
+        ]
+      }
     },
     {
       "id": "C-W8-D3",
       "track": "C",
       "week": 8,
       "day": 3,
-      "title": "One command regenerates every chart from results JSON",
+      "title": "One command for every chart, and a charts workflow",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Folio now has a progression chart, a memory chart and a latency chart, soon INT8, energy and the research grid. If any of them is assembled by hand, it will drift from the data. Today one command rebuilds every chart from committed results, and a manually triggered workflow proves it works from a clean checkout.",
+      "explainer": "**The chart spec is the single source of truth.** `results/charts/spec.json` lists every chart: its type, which results files or sweep indexes it reads, its title and caption, and its output name:\n\n```json\n{\"charts\": [\n  {\"name\": \"progression\", \"type\": \"progression\", \"aggregates\": [\"results/progression-t4/naive.json\", \"...\"]},\n  {\"name\": \"memory\", \"type\": \"memory\", \"indexes\": {\"2GiB/paged\": \"results/memcap/2GiB-paged/index.json\", \"...\": \"...\"}},\n  {\"name\": \"latency\", \"type\": \"latency\", \"sweeps\": {\"paged FP16\": \"results/sweep-paged-t4\"}, \"goodput\": \"auto\"}\n]}\n```\n\n`python -m folio.bench.plots results/charts/spec.json` renders all of them; `--only memory` renders one. Missing inputs produce a clear error naming the file, never a half-drawn chart.\n\n**Validate the spec.** A JSON Schema for the spec (like the roadmap's own schemas) catches typos in chart types and keys before rendering.\n\n**A charts workflow** (today's reading). GitHub Actions workflows can be started by hand with `on: workflow_dispatch` (from the Actions tab or `gh workflow run charts.yml`). The charts workflow:\n1. checks out the repo, installs Python and the package (CPU only; no model needed);\n2. runs the charts command on the committed results;\n3. uploads the generated PNG/SVG files as an artifact.\n\nIt proves charts can be regenerated from a clean checkout with only what's committed: no files on someone's laptop, no hand edits. Run it before every release (Day 6) and compare the artifact with the committed charts.\n\n**Committed charts.** Keep the PNG/SVG files in `results/charts/` (the README embeds them), and regenerate them in the same PR whenever results change. A test in CI checks that the spec validates and that every input file exists (fast, no rendering).",
+      "eighty_twenty": {
+        "focus": [
+          "results/charts/spec.json lists every chart and its inputs; one command renders all (or --only one).",
+          "Validate the spec with a JSON Schema; missing inputs fail loudly.",
+          "A workflow_dispatch charts workflow rebuilds charts from a clean checkout and uploads them."
+        ],
+        "skip": [
+          "Publishing charts to a website (Stage 7's Pages workflow).",
+          "Image diffing in CI.",
+          "Interactive dashboards."
+        ]
+      },
+      "resource": {
+        "title": "Manually running a workflow",
+        "author": "GitHub Docs",
+        "type": "docs",
+        "url": "https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow",
+        "locator": "Sections \"Configuring a workflow to run manually\" and \"Running a workflow\" (including running it with the GitHub CLI).",
+        "minutes": 5,
+        "focus": [
+          "The workflow_dispatch trigger and its optional inputs.",
+          "Starting a run from the Actions tab.",
+          "`gh workflow run` from the terminal."
+        ],
+        "skip": [
+          "REST API instructions."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; sections Configuring a workflow to run, Running a workflow, Running a workflow using the REST API."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/charts/spec.json",
+            "action": "edit",
+            "note": "all charts"
+          },
+          {
+            "path": "folio/bench/chart_spec.schema.json",
+            "action": "create"
+          },
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "spec-driven CLI with --only"
+          },
+          {
+            "path": ".github/workflows/charts.yml",
+            "action": "create"
+          },
+          {
+            "path": "tests/bench/test_chart_spec.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def render_all(spec_path: str | Path, only: list[str] | None = None) -> list[Path]: ...\ndef validate_spec(spec: dict) -> None: ...   # schema + every input file exists",
+        "tasks": [
+          {
+            "id": "spec",
+            "text": "Write the spec schema and fill spec.json with the progression, memory and latency charts.",
+            "minutes": 10
+          },
+          {
+            "id": "cli",
+            "text": "Make the plots CLI spec-driven (render_all, --only, clear missing-input errors).",
+            "minutes": 10
+          },
+          {
+            "id": "workflow",
+            "text": "Write `.github/workflows/charts.yml` (workflow_dispatch; render; upload artifact).",
+            "minutes": 8
+          },
+          {
+            "id": "test",
+            "text": "CI test: the spec validates and all inputs exist (no rendering).",
+            "minutes": 6
+          },
+          {
+            "id": "run",
+            "text": "Trigger the workflow with `gh workflow run charts.yml` and download the artifact once.",
+            "minutes": 6
+          }
+        ],
+        "starter": [
+          {
+            "path": ".github/workflows/charts.yml",
+            "lang": "yaml",
+            "code": "name: charts\n\non:\n  workflow_dispatch:\n\njobs:\n  charts:\n    name: rebuild charts from committed results\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.12\"\n          cache: pip\n          cache-dependency-path: pyproject.toml\n      - run: pip install -e \".[dev]\" --extra-index-url https://download.pytorch.org/whl/cpu\n      - run: python -m folio.bench.plots results/charts/spec.json\n      - uses: actions/upload-artifact@v4\n        with:\n          name: charts\n          path: results/charts/*.png\n"
+          }
+        ],
+        "acceptance": [
+          "`python -m folio.bench.plots results/charts/spec.json` regenerates every chart; --only renders one.",
+          "The spec validates against its schema and a CI test checks inputs exist.",
+          "The charts workflow runs from the Actions tab or gh and uploads the charts. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_spec_validates",
+            "cases": "results/charts/spec.json passes the schema; every referenced file exists."
+          },
+          {
+            "name": "test_bad_spec_fails",
+            "cases": "A spec with type 'pie' → validation error naming the chart."
+          },
+          {
+            "name": "test_render_only",
+            "cases": "Synthetic spec with 2 charts, --only one → exactly one PNG written."
+          }
+        ],
+        "hints": [
+          "Reuse the `jsonschema` package already in the dev extras (the roadmap validator uses it)."
+        ]
+      },
+      "git": {
+        "branch": "c/w8d3-charts-command",
+        "commits": [
+          "feat(bench): render every chart from one validated spec",
+          "chore(ci): add manually triggered charts workflow"
+        ],
+        "pr_title": "feat(bench): one command for every chart (C-W8-D3)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W8-D3 · feat(bench): one command for every chart",
+          "body": "Spec-driven charts + charts workflow.\n\n- [ ] schema\n- [ ] --only\n- [ ] workflow artifact\n\nMilestone: Week 8 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which trigger lets a GitHub Actions workflow run on demand?",
+          "a": "workflow_dispatch (started from the Actions tab, the API or `gh workflow run`)."
+        },
+        {
+          "kind": "why",
+          "q": "Why rebuild charts in CI from a clean checkout?",
+          "a": "It proves every chart can be regenerated from what's committed (results files and code), with nothing hidden on someone's laptop and no hand edits, which is what makes the charts trustworthy and reproducible."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the plots CLI skips charts with missing inputs silently?",
+          "a": "A chart could quietly keep an old image (or be missing) while the README claims it's current; problems surface only when someone notices stale numbers."
+        },
+        {
+          "kind": "apply",
+          "q": "Which command renders only the memory chart?",
+          "a": "`python -m folio.bench.plots results/charts/spec.json --only memory`."
+        }
+      ],
+      "feynman": "In `notes/c/W8D3.md`, explain how a number travels from a benchmark run to a chart in the README, and how you know it's up to date.",
+      "interview": [
+        {
+          "q": "How do you keep benchmark charts in sync with the data?",
+          "a": "Charts are generated only by script from a declarative spec that references committed results files; the spec is schema-validated and CI checks its inputs exist. A manually triggered workflow regenerates every chart from a clean checkout and uploads them, run before each release, so nothing depends on local files or hand edits."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W8-D1",
+            "note": "latency chart"
+          },
+          {
+            "id": "C-W7-D4",
+            "note": "memory chart"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W8-D4",
+            "note": "README embeds generated charts"
+          }
+        ]
+      }
     },
     {
       "id": "C-W8-D4",
       "track": "C",
       "week": 8,
       "day": 4,
-      "title": "README skeleton with chart slots + reproduction commands",
+      "title": "The README: results, charts and how to reproduce them",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "The README is the first thing a recruiter, reviewer or teammate reads. It already explains the problem and the design; now it must show measured results and let anyone reproduce them. Today you add the results and reproduction sections, with a results table generated from the data so it can never go stale.",
+      "explainer": "**What a good README answers** (today's reading): what the project does, why it's useful, how to get started, how to use it, where to get help, and how to contribute. Folio's README already covers the first two well. What's missing now that results exist:\n\n**1. A results section that leads with evidence.** Three charts (progression, memory, latency) with one-sentence takeaways, and a compact results table. Each number links to the results file it came from. State the hardware and model once above the table: \"Qwen2.5-0.5B-Instruct, FP16, NVIDIA T4, ShareGPT workload, 3 repeats, 95% CIs\".\n\n**2. A generated results table.** Write `python -m folio.bench.report` that reads the aggregates named in the chart spec and writes a Markdown table between markers in the README:\n\n```\n<!-- results:start -->\n| variant | output tokens/s | TTFT p50 (s) | TTFT p99 (s) | max users @ 2 GiB |\n|---|---|---|---|---|\n| ... generated ... |\n<!-- results:end -->\n```\n\nThe script only replaces text between the markers, so the rest of the README stays hand-written. A CI test fails if the table differs from what the script would generate: the README can't drift from the data.\n\n**3. Reproduce.** Exact commands, in order: install, download data, start the server with the official flags, run the benchmark, render charts. Plus a link to `docs/benchmarking.md` and the Colab notebook for official T4 runs. Anyone should be able to rerun one number in under an hour.\n\n**4. Status table refresh.** Mark Weeks 1–8 as done (with tags) and state honestly what's still planned.\n\n**Tone for recruiters.** Lead with the numbers and what they mean; keep claims exactly as strong as the confidence intervals allow (\"≈1.9× more simultaneous users under a 2 GiB cap\", not \"2× faster\"). No numbers that aren't in a results file.",
+      "eighty_twenty": {
+        "focus": [
+          "Results first: three charts with takeaways, hardware stated once, numbers linked to results files.",
+          "A generated table between README markers, with a CI test against drift.",
+          "Reproduce section with exact commands; claims no stronger than the CIs."
+        ],
+        "skip": [
+          "Badges beyond the basics.",
+          "Contributing guidelines (CONTRIBUTING.md exists).",
+          "The blog post (Week 13)."
+        ]
+      },
+      "resource": {
+        "title": "Make a README",
+        "author": "makeareadme.com",
+        "type": "article",
+        "url": "https://www.makeareadme.com/",
+        "locator": "Sections \"README 101\" and \"Suggestions for a good README\" (Name, Description, Badges, Visuals, Installation, Usage, Support, Roadmap, Contributing, Authors, License, Project status).",
+        "minutes": 7,
+        "focus": [
+          "What questions a README must answer for a newcomer.",
+          "The value of visuals (charts) near the top.",
+          "Usage and installation as copy-pasteable commands."
+        ],
+        "skip": [
+          "The license discussion beyond noting it."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; sections README 101 (What, Why, Who, When, Where, How), Template, Suggestions for a good README."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/bench/report.py",
+            "action": "create",
+            "note": "python -m folio.bench.report"
+          },
+          {
+            "path": "README.md",
+            "action": "edit",
+            "note": "Results, Reproduce, status"
+          },
+          {
+            "path": "tests/bench/test_report.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def results_table(spec_path: str | Path) -> str: ...\ndef update_readme(readme: str | Path, table: str, start: str = \"<!-- results:start -->\", end: str = \"<!-- results:end -->\") -> bool: ...   # True if changed",
+        "tasks": [
+          {
+            "id": "report",
+            "text": "Write `results_table` and `update_readme` (replace only between markers).",
+            "minutes": 10
+          },
+          {
+            "id": "readme",
+            "text": "Add Results (3 charts + takeaways + generated table) and Reproduce sections to the README; refresh the status table.",
+            "minutes": 14
+          },
+          {
+            "id": "drift",
+            "text": "CI test: the README table equals the generated table.",
+            "minutes": 6
+          },
+          {
+            "id": "review",
+            "text": "Ask A and B to read the README as if they were recruiters; fix anything unclear.",
+            "minutes": 6
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/bench/report.py",
+            "lang": "python",
+            "code": "\"\"\"Generate the README's results table from aggregates (never by hand).\"\"\"\n\nfrom __future__ import annotations\n\nfrom pathlib import Path\n\nSTART, END = \"<!-- results:start -->\", \"<!-- results:end -->\"\n\n\ndef update_readme(readme, table, start=START, end=END) -> bool:\n    text = Path(readme).read_text()\n    if start not in text or end not in text:\n        raise ValueError(\"results markers not found in README\")\n    before, rest = text.split(start, 1)\n    _, after = rest.split(end, 1)\n    new = f\"{before}{start}\\n{table}\\n{end}{after}\"\n    if new != text:\n        Path(readme).write_text(new)\n        return True\n    return False\n\n# TODO: results_table(spec_path): read the aggregates named in the chart spec; one row per variant with\n#       mean ± ci95 for output tokens/s and TTFT p50/p99, plus max users @ 2 GiB from the memcap index\n"
+          }
+        ],
+        "acceptance": [
+          "The README has Results (three charts with takeaways and a generated table) and Reproduce sections; the status table is current.",
+          "`python -m folio.bench.report` updates only the marked table; a CI test fails if the README drifts.",
+          "Every number in the README traces to a results file. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_update_between_markers",
+            "cases": "README with text before/after the markers → only the middle changes; second run returns False."
+          },
+          {
+            "name": "test_missing_markers",
+            "cases": "README without markers → ValueError."
+          },
+          {
+            "name": "test_readme_in_sync",
+            "cases": "The committed README's table equals results_table(spec)."
+          }
+        ],
+        "hints": [
+          "Format numbers once in `results_table` (e.g. `f\"{mean:.1f} ± {ci:.1f}\"`), so the README and charts use the same rounding."
+        ]
+      },
+      "git": {
+        "branch": "c/w8d4-readme-results",
+        "commits": [
+          "feat(bench): generate the README results table from aggregates",
+          "docs: add results and reproduction sections to the README"
+        ],
+        "pr_title": "docs: README results and reproduction (C-W8-D4)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W8-D4 · docs: README results and reproduction",
+          "body": "Generated results table + Reproduce section.\n\n- [ ] charts + takeaways\n- [ ] drift test\n- [ ] reproduce commands\n\nMilestone: Week 8 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Where does the README's results table come from?",
+          "a": "It's generated by `python -m folio.bench.report` from the aggregates referenced in the chart spec, written between markers in the README."
+        },
+        {
+          "kind": "why",
+          "q": "Why should README claims be no stronger than the confidence intervals?",
+          "a": "Overstated claims (e.g. '2× faster' when the data supports 1.7–2.1×) collapse under scrutiny and damage credibility with reviewers and interviewers; precise, supported claims are more convincing."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks without the drift test?",
+          "a": "Someone reruns benchmarks and updates charts but forgets the table (or vice versa), so the README shows numbers that no longer match the data."
+        },
+        {
+          "kind": "apply",
+          "q": "Memory chart: paged 68 ± 0, reserved 35 ± 0 users at 2 GiB. A good one-line takeaway?",
+          "a": "\"Under a 2 GiB cap on a T4, paged KV allocation fits 68 simultaneous 1,024-token requests vs 35 with max-length reservation (≈1.9×).\""
+        }
+      ],
+      "feynman": "In `notes/c/W8D4.md`, write the 3-sentence summary of Folio's results you'd give a recruiter, citing only committed numbers.",
+      "interview": [
+        {
+          "q": "How do you present project results so they're credible?",
+          "a": "Lead with a few charts and a compact table generated from committed results files (with hardware, model and confidence intervals stated), keep every claim within what the data supports, link numbers to their source files, and give exact commands to reproduce them; guard against drift with a CI check."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "C-W8-D3",
+            "note": "charts command"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W13-D3",
+            "note": "final README polish"
+          }
+        ]
+      }
     },
     {
       "id": "C-W8-D5",
       "track": "C",
       "week": 8,
       "day": 5,
-      "title": "Memory-cap experiment FP16 vs INT8 (memory chart, INT8 axis)",
+      "title": "Memory cap with an INT8 KV cache",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "The last Must item, and half of Folio's research question in one experiment: how many more users fit under a cap when the KV cache is INT8? Today you rerun the memory-cap experiment with `--kv-dtype int8` and add the INT8 bars to the memory chart, next to the quality cost Track A measured.",
+      "explainer": "**What should happen.** INT8 KV takes 6,336 bytes per token instead of 12,288, so a block is 101,376 bytes instead of 196,608. Under the same 2 GiB budget: 8,788 blocks instead of 4,531. With 1,024-token requests (64 blocks): **137 users** predicted with paged INT8, vs 70 with paged FP16. In reserved mode (2,048 tokens = 128 blocks): 68 vs 35.\n\n**The Databricks perspective** (today's reading): quantization reduces the memory needed for a model's weights and KV cache, which lets the same hardware serve larger batches or longer contexts, at some quality risk that must be measured. Folio isolates the KV-cache part on edge-sized memory.\n\n**Runs.** Same protocol and settings as C-W7-D3 (3 caps, P = O = 512 with ignore_eos, max_model_len 2,048, T4, FP16 compute), now with `--kv-dtype int8`, for paged mode (and reserved for completeness). Bisect around the predictions. Each burst's results file records `kv_dtype`.\n\n**The chart.** Memory chart gets a third bar per cap: paged FP16, paged INT8, reserved FP16 (keep reserved INT8 in the results; the chart stays readable with three bars). Prediction ticks on every bar. Caption: KV dtype, model, hardware, workload.\n\n**Connecting capacity to quality.** In `docs/experiments/memory-cap.md`, add a short table that puts the two halves of the trade-off side by side:\n\n| KV dtype | max users @ 2 GiB (paged) | WikiText-2 PPL | teacher-forced agreement |\n|---|---|---|---|\n| FP16 | (C-W7-D3) | (A-W8-D5) | 1.00 |\n| INT8 | (today) | (A-W8-D5) | (A-W8-D4) |\n\nThat table *is* the minimum version of Folio's research question (\"FP16 vs INT8 KV cache under a fixed memory cap: users served vs latency vs perplexity\"). Add one latency point too: TTFT p99 at the FP16 knee rate for both dtypes (INT8 should still be below its own knee there).\n\n**Check the speed cost.** INT8 dequantization adds work per decode step. Record output tokens/s at a fixed N (e.g. 32 users) for FP16 vs INT8 in this experiment; A-W10-D3 profiles it properly.",
+      "eighty_twenty": {
+        "focus": [
+          "INT8: 101,376 B per block → 8,788 blocks at 2 GiB; predicted 137 paged users vs 70 FP16.",
+          "Same protocol as C-W7-D3 with --kv-dtype int8; a third bar per cap on the memory chart.",
+          "The capacity/quality table (users, perplexity, agreement) is the minimum research question."
+        ],
+        "skip": [
+          "INT4 (Week 12).",
+          "Full precision × users × cap grid (Week 11).",
+          "Energy (Week 10)."
+        ]
+      },
+      "resource": {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "author": "Databricks (Megha Agarwal et al.)",
+        "type": "article",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "locator": "Section \"How does quantization reduce LLM inference hardware requirements?\".",
+        "minutes": 6,
+        "focus": [
+          "How quantization changes the memory needed per model and per batch.",
+          "The quality risks and how they're evaluated.",
+          "Quantizing the KV cache vs the weights."
+        ],
+        "skip": [
+          "Other sections (read earlier)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the post; the section heading is present."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "results/memcap/",
+            "action": "edit",
+            "note": "INT8 runs"
+          },
+          {
+            "path": "folio/bench/plots.py",
+            "action": "edit",
+            "note": "memory chart: three bars per cap"
+          },
+          {
+            "path": "docs/experiments/memory-cap.md",
+            "action": "edit",
+            "note": "capacity/quality table"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "runs",
+            "text": "Run the memory-cap bisection with --kv-dtype int8 (paged and reserved) at 3 caps on the T4.",
+            "minutes": 14
+          },
+          {
+            "id": "chart",
+            "text": "Update the memory chart to three bars per cap with prediction ticks; regenerate.",
+            "minutes": 8
+          },
+          {
+            "id": "speed",
+            "text": "Record output tokens/s at N = 32 for FP16 vs INT8 (paged, 2 GiB).",
+            "minutes": 5
+          },
+          {
+            "id": "table",
+            "text": "Write the capacity/quality table and the minimum research-question paragraph into docs/experiments/memory-cap.md.",
+            "minutes": 9
+          },
+          {
+            "id": "ship",
+            "text": "Commit results, chart and doc; regenerate the README table; push; open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "docs/experiments/memory-cap.md (results table skeleton)",
+            "lang": "markdown",
+            "code": "## FP16 vs INT8 KV cache under a 2 GiB cap (T4)\n\n| KV dtype | blocks | predicted users | measured users | WikiText-2 PPL | teacher-forced agreement | tokens/s @ 32 users |\n|---|---|---|---|---|---|---|\n| FP16 | 4,531 | 70 | | | 1.00 | |\n| INT8 | 8,788 | 137 | | | | |\n\n**Answer to the minimum research question:** ...\n"
+          }
+        ],
+        "acceptance": [
+          "INT8 memory-cap results (paged and reserved, 3 caps) are committed with kv_dtype recorded.",
+          "The memory chart shows paged FP16, paged INT8 and reserved FP16 per cap with predictions.",
+          "docs/experiments/memory-cap.md answers the minimum research question with the capacity/quality table. **Week 8 milestone (C): memory-cap experiment FP16 vs INT8.**"
+        ],
+        "tests": [
+          {
+            "name": "test_predictions_int8",
+            "cases": "predict_max_users(8,788, 1,024, 'paged') == 137; reserved 2,048 → 68."
+          },
+          {
+            "name": "manual check",
+            "cases": "Paged INT8 measured users > paged FP16 at every cap; deviations from predictions ≤ 10% or explained."
+          }
+        ],
+        "hints": [
+          "Restart the server with the new --kv-dtype for each configuration and check /v1/engine/config shows the INT8 block count before probing."
+        ]
+      },
+      "git": {
+        "branch": "c/w8d5-memcap-int8",
+        "commits": [
+          "bench: memory-cap experiment with INT8 KV cache",
+          "feat(bench): three-way memory chart",
+          "docs(bench): capacity vs quality for FP16 and INT8"
+        ],
+        "pr_title": "bench: memory cap with INT8 KV (C-W8-D5)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W8-D5 · bench: memory cap with INT8 KV",
+          "body": "INT8 memory-cap runs + chart + table.\n\n- [ ] 3 caps\n- [ ] three bars per cap\n- [ ] research-question table\n\nMilestone: Week 8 · Labels: track-c"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Predicted paged users at 2 GiB for 1,024-token requests: FP16 vs INT8?",
+          "a": "70 vs 137."
+        },
+        {
+          "kind": "why",
+          "q": "Why put perplexity and agreement next to max users in one table?",
+          "a": "Capacity gains are only worth it if quality holds. Seeing users served and quality cost together is the trade-off the research question asks about; either number alone is misleading."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would it mean if INT8 measured users were barely above FP16?",
+          "a": "The engine probably isn't using the INT8 block count (e.g. the BlockManager sized with FP16 bytes) or activation memory dominates; check /v1/engine/config and the step log's num_blocks."
+        },
+        {
+          "kind": "apply",
+          "q": "At 3 GiB (9,993 FP16 blocks), roughly how many INT8 blocks fit?",
+          "a": "1,964,724,480 // 101,376 = 19,380 blocks."
+        }
+      ],
+      "feynman": "In `notes/c/W8D5.md`, answer Folio's minimum research question in one paragraph with your measured numbers.",
+      "interview": [
+        {
+          "q": "What did quantizing the KV cache buy you?",
+          "a": "Under the same 2 GiB cap on a T4, the INT8 KV cache (6,336 vs 12,288 bytes per token) fit about twice as many simultaneous requests (quote measured numbers) at a WikiText-2 perplexity increase of X% and ~Y% teacher-forced agreement with FP16, with a measured throughput cost of Z% at fixed concurrency; predictions from the byte formula matched the measurements."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D4",
+            "note": "INT8 read path"
+          },
+          {
+            "id": "A-W8-D5",
+            "note": "perplexity"
+          },
+          {
+            "id": "C-W7-D4",
+            "note": "memory chart"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W11-D2",
+            "note": "precision axis of the grid"
+          }
+        ]
+      }
     },
     {
       "id": "C-W8-D6",
       "track": "C",
       "week": 8,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: all Must items done, INT8 and perplexity, latency and memory charts, tag v0.8",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 8 completes every Must item in the plan: INT8 KV cache with measured perplexity, the memory-cap experiment for FP16 vs INT8, the latency chart, robust serving under overload, and a README backed by reproducible results. Today you verify it on main and tag v0.8.",
+      "resource": {
+        "title": "Semantic Versioning 2.0.0",
+        "author": "semver.org",
+        "type": "docs",
+        "url": "https://semver.org/",
+        "locator": "Sections \"Summary\" and \"Introduction\", plus the FAQ entries \"How should I deal with revisions in the 0.y.z initial development phase?\" and \"How do I know when to release 1.0.0?\".",
+        "minutes": 8,
+        "focus": [
+          "MAJOR.MINOR.PATCH and what each signals.",
+          "What 0.y.z means (initial development; anything may change).",
+          "When a project is ready for 1.0.0."
+        ],
+        "skip": [
+          "The formal specification list and the BNF grammar."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Summary, Introduction, Semantic Versioning Specification, BNF grammar, Why Use Semantic Versioning?, FAQ with the two named questions)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 8 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (and `pytest -m model` with the weights).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the charts workflow from main, update the README table, and tag `v0.8`: all Must items done.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below), then 5 minutes deciding what to cut first if Weeks 10–11 slip (see the cut list).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review B's 429 backpressure (B-W8-D3) through the SDK.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** INT8 quantization from scale to pool; KIVI's key/value finding vs your measurements; teacher-forced agreement; WikiText-2 FP16 vs INT8 perplexity.",
+          "**B (6 min):** airtight aborts; queue limits, timeouts and 429 with Retry-After; the step log; the overload test's numbers.",
+          "**C (6 min):** the latency chart and goodput; API errors; one command for every chart; the README results; the FP16 vs INT8 memory-cap table."
+        ],
+        "cross_review": "A reviews C's capacity/quality table, B reviews A's INT8 read path, C reviews B's backpressure. Walk the Must list in PLAN.md together and tick each item with a link to its evidence.",
+        "milestone": "**Week 8 milestone: all Must items done.** INT8 KV cache with WikiText-2 FP16 vs INT8 perplexity (A); memory-cap experiment FP16 vs INT8 and the latency chart (C); robust, observable serving under overload (B). C tags **v0.8**, still 0.y.z per today's reading: Weeks 10–11 add the Should items before 1.0."
+      },
+      "git": {
+        "branch": "c/w8d6-week8-wrap",
+        "commits": [
+          "docs(notes): add C-W8-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 8 summary (C-W8-D6)",
+        "reviewer": "A",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "C-W8-D6 · docs(notes): Week 8 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 8 · Labels: integration"
+        },
+        "tag": "v0.8"
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three numbers answer Folio's minimum research question?",
+          "a": "Max simultaneous users under the cap (FP16 vs INT8), the latency at a fixed rate (e.g. TTFT p99), and WikiText-2 perplexity (FP16 vs INT8)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is the release v0.8 and not 1.0.0, even though all Must items are done?",
+          "a": "Semantic versioning reserves 0.y.z for initial development where anything may change; Folio still adds Should items (policies, energy, the grid) and may change interfaces. 1.0 marks the finished, stable project in Week 13."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "If Week 10 slips, what's dropped first according to the cut list?",
+          "a": "Week 12's Stretch items go first; then, in order: energy vs number of users, per-layer quantization error, the scheduling-parameter sweep, the full grid (fall back to a small grid), energy entirely, then the policy comparison."
+        },
+        {
+          "kind": "apply",
+          "q": "Which week comes next, and what is it for?",
+          "a": "Week 9, consolidation: each developer reads and quizzes the other two tracks' code, adds property-based tests, drafts design.md and runs the full stack on Colab."
+        }
+      ],
+      "feynman": "In `notes/c/W8D6.md`, write the half-page project summary you'd give at a mid-project review: what Folio does, what's measured, and what's next.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D5",
+            "note": "perplexity"
+          },
+          {
+            "id": "B-W8-D5",
+            "note": "overload test"
+          },
+          {
+            "id": "C-W8-D5",
+            "note": "INT8 memory cap"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W9-D1",
+            "note": "Week 9 (consolidation) starts from v0.8"
+          }
+        ]
+      }
     },
     {
       "id": "C-W9-D1",

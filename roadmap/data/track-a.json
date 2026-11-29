@@ -7599,60 +7599,1070 @@
       "track": "A",
       "week": 8,
       "day": 1,
-      "title": "Quantization first principles: scale, zero-point, symmetric absmax; round-trip error tests",
+      "title": "Quantization from first principles",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 20,
+        "build_min": 38
+      },
+      "why": "The KV cache costs 12,288 bytes per token at FP16. Storing it in 8-bit integers nearly halves that, so nearly twice as many users fit under the same cap. Today you build the core of [[quantization|quantization]], the scale-and-round arithmetic, and measure exactly how much precision it costs.",
+      "explainer": "**Representing numbers with fewer bits.** FP16 uses 16 bits per value: a sign, 5 exponent bits and 10 mantissa bits, so it covers a huge range with relative precision. INT8 has just 256 evenly spaced values (−128…127). To store real numbers in INT8 you choose a **[[scale|scale]]** *s* that maps the data's range onto the integer grid.\n\n**Symmetric (absmax) quantization**, for a group of values *x*:\n\n```\ns     = max|x| / 127                   # one scale per group\nq     = clamp(round(x / s), −127, 127) # int8\nx_hat = q × s                          # dequantized\n```\n\nWorked through (the Bible's example), group [0.31, −0.80, 0.07, 0.52]: s = 0.8 / 127 ≈ 0.0063; q = [49, −127, 11, 83]; x̂ = [0.3087, −0.80, 0.0693, 0.5228]. Errors ≤ 0.0028, about half a grid step at most.\n\n**Asymmetric quantization** adds a **[[zero-point|zero-point]]** so the 256 levels cover [min, max] instead of [−max|x|, +max|x|]: better when values are lopsided (e.g. all positive), at the cost of storing an offset. Keys and values are roughly centred around zero, so Folio starts symmetric.\n\n**Range and clipping.** The scale is set by the largest absolute value, so one outlier stretches the grid for everyone in its group: small values get only a few levels. Clipping (capping the range below the max) trades error on the outlier for precision on the rest. Grootendorst's guide (today's reading) illustrates both. For KV caches, Folio uses absmax with no clipping: outliers in keys carry information.\n\n**Where the scale lives.** Each group needs its scale stored alongside its codes, in FP16 (2 bytes). For Folio's baseline, one group = one token's 64 values for one KV head in one layer, so 2 bytes of scale per 64 bytes of codes: INT8 costs 6,144 + 192 = **6,336 bytes per token** instead of 12,288.\n\n**Measuring error.** Track the maximum absolute error, the mean squared error and the *relative* error `‖x − x̂‖ / ‖x‖`. For INT8 on roughly uniform data, relative error is around 0.5%; tomorrow you measure it on Qwen's real keys and values.",
+      "eighty_twenty": {
+        "focus": [
+          "s = max|x| / 127; q = round(x / s) clamped to ±127; x̂ = q·s.",
+          "One FP16 scale per group: per token per KV head → 6,336 B/token at INT8.",
+          "Outliers stretch the scale for their whole group; measure max, MSE and relative error."
+        ],
+        "skip": [
+          "GPTQ, AWQ and weight quantization methods.",
+          "Calibration datasets (KV quantization here is dynamic, per token).",
+          "INT4 (Week 12)."
+        ]
+      },
+      "resource": {
+        "title": "A Visual Guide to Quantization",
+        "author": "Maarten Grootendorst",
+        "type": "article",
+        "url": "https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-quantization",
+        "locator": "Sections \"How to Represent Numerical Values\", \"Common Data Types\" (FP16, BF16, INT8), \"Symmetric Quantization\", \"Asymmetric Quantization\" and \"Range Mapping and Clipping\".",
+        "minutes": 14,
+        "focus": [
+          "The bit layouts of FP16 and BF16 and what they trade.",
+          "The symmetric (absmax) formula and its worked figure.",
+          "Asymmetric quantization's zero-point.",
+          "How outliers and clipping affect the grid."
+        ],
+        "skip": [
+          "Calibration, weight/activation quantization methods, GPTQ, GGUF and BitNet sections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the article and listed its headings (How to Represent Numerical Values, Common Data Types: FP16/BF16/INT8, Symmetric Quantization, Asymmetric Quantization, Range Mapping and Clipping, Calibration, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/cache/quant.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/cache/test_quant.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def quantize_symmetric(x: torch.Tensor, dim: int = -1, bits: int = 8) -> tuple[torch.Tensor, torch.Tensor]:\n    \"\"\"One scale per slice along all dims except `dim`'s reduction. Returns (int8 codes, fp16 scales with dim kept as size 1).\"\"\"\n\ndef dequantize(q: torch.Tensor, scale: torch.Tensor, dtype=torch.float16) -> torch.Tensor: ...\ndef quant_error(x: torch.Tensor, x_hat: torch.Tensor) -> dict[str, float]: ...   # max_abs, mse, rel",
+        "tasks": [
+          {
+            "id": "quant",
+            "text": "Implement `quantize_symmetric` (absmax over `dim`, guard against all-zero groups) and `dequantize`.",
+            "minutes": 10
+          },
+          {
+            "id": "error",
+            "text": "Implement `quant_error` (max abs, MSE, relative).",
+            "minutes": 4
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below, including the worked example and an asymmetric comparison on all-positive data.",
+            "minutes": 14
+          },
+          {
+            "id": "bytes",
+            "text": "Add `int8_kv_bytes_per_token(cfg)` = codes + scales and test 6,336.",
+            "minutes": 5
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/cache/quant.py",
+            "lang": "python",
+            "code": "\"\"\"Symmetric (absmax) quantization for KV caches.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\n\ndef quantize_symmetric(x: torch.Tensor, dim: int = -1, bits: int = 8):\n    qmax = 2 ** (bits - 1) - 1                                   # 127 for INT8, 7 for INT4\n    amax = x.abs().amax(dim=dim, keepdim=True).float()\n    scale = (amax / qmax).clamp(min=1e-8)                        # all-zero groups -> tiny scale, codes 0\n    # TODO: q = torch.round(x.float() / scale).clamp(-qmax, qmax).to(torch.int8)\n    # TODO: return q, scale.to(torch.float16)\n    raise NotImplementedError\n\n\ndef dequantize(q: torch.Tensor, scale: torch.Tensor, dtype=torch.float16) -> torch.Tensor:\n    return (q.float() * scale.float()).to(dtype)\n\n\ndef quant_error(x, x_hat) -> dict:\n    d = (x.float() - x_hat.float())\n    # TODO: max_abs, mse, rel = ||d|| / ||x||\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "The worked example quantizes to [49, −127, 11, 83] and dequantizes within 0.003 of the input.",
+          "Random N(0, 1) data in groups of 64: INT8 relative error below 1%.",
+          "int8_kv_bytes_per_token(Qwen config) == 6,336. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_worked_example",
+            "cases": "[0.31, −0.80, 0.07, 0.52] → q [49, −127, 11, 83]; max abs error < 0.003."
+          },
+          {
+            "name": "test_random_rel_error",
+            "cases": "torch.randn(1000, 64), groups along the last dim → rel error < 0.01."
+          },
+          {
+            "name": "test_zero_group",
+            "cases": "An all-zero group → codes all 0, dequantized all 0, no NaN."
+          },
+          {
+            "name": "test_scale_shape",
+            "cases": "x [10, 2, 64], dim −1 → q [10, 2, 64] int8, scale [10, 2, 1] fp16."
+          },
+          {
+            "name": "test_int8_bytes",
+            "cases": "Qwen config → 6,144 + 192 = 6,336."
+          }
+        ],
+        "hints": [
+          "Compute in float32: dividing FP16 values by small FP16 scales loses precision before rounding."
+        ]
+      },
+      "git": {
+        "branch": "a/w8d1-quant-basics",
+        "commits": [
+          "feat(cache): add symmetric INT8 quantization helpers",
+          "test(cache): pin quantization error on worked and random examples"
+        ],
+        "pr_title": "feat(cache): quantization helpers (A-W8-D1)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W8-D1 · feat(cache): quantization helpers",
+          "body": "Add folio/cache/quant.py.\n\n- [ ] worked example\n- [ ] rel error < 1%\n- [ ] 6,336 B/token\n\nMilestone: Week 8 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write the three formulas of symmetric INT8 quantization.",
+          "a": "s = max|x| / 127; q = clamp(round(x / s), −127, 127); x̂ = q × s."
+        },
+        {
+          "kind": "why",
+          "q": "Why does one large outlier hurt the whole group's precision?",
+          "a": "The scale is set by the largest absolute value, so the 255 levels are spread across the outlier's range; ordinary small values then fall into only a few levels and round coarsely."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if an all-zero group divides by a zero scale?",
+          "a": "0 / 0 gives NaN codes and NaN dequantized values, which then poison attention for that token. Clamping the scale to a tiny minimum avoids it."
+        },
+        {
+          "kind": "apply",
+          "q": "Group with max |x| = 2.54. Scale and the code for 1.00?",
+          "a": "s = 2.54 / 127 = 0.02; code = round(1.00 / 0.02) = 50, dequantized to exactly 1.00."
+        }
+      ],
+      "feynman": "In `notes/a/W8D1.md`, explain INT8 quantization with your own 4-number example, including its error.",
+      "interview": [
+        {
+          "q": "How does symmetric INT8 quantization work, and what does it cost?",
+          "a": "Pick a scale per group, s = max|x|/127, store round(x/s) as int8 codes plus the FP16 scale, and dequantize as code × scale. Each value's error is at most half a step (s/2), and outliers inflate the step for their whole group. Memory drops to about half of FP16 plus scale overhead (for Folio's KV cache, 6,336 vs 12,288 bytes per token)."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W1-D4",
+            "note": "memory math"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W8-D2",
+            "note": "granularity study on real K/V"
+          }
+        ]
+      }
     },
     {
       "id": "A-W8-D2",
       "track": "A",
       "week": 8,
       "day": 2,
-      "title": "Granularity: per-token vs per-head vs per-channel; measure on real captured K/V",
+      "title": "Granularity: which values share a scale?",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The same 8 bits can give very different accuracy depending on which values share a scale. Today you capture Qwen2.5's real keys and values and measure quantization error for several groupings, checking a known finding from the KIVI paper against your own model.",
+      "explainer": "**[[quant-granularity|Granularity]] options** for a KV tensor of shape `[tokens, kv_heads, head_dim]` in one layer:\n- **per tensor**: one scale for everything (cheapest, least accurate);\n- **per token**: one scale per token across all heads and channels;\n- **per token per head** (Folio's baseline): one scale per token per KV head, over its 64 channels;\n- **per channel**: one scale per channel (dimension of head_dim), across tokens.\n\nSmaller groups track local ranges better but store more scales. Per token per head costs 192 bytes per token (2 bytes × 2 K/V × 24 layers × 2 heads), which is 3% of the INT8 codes.\n\n**KIVI's observation (§3.1–3.2).** Studying real models, KIVI found that **keys** have a few *outlier channels*: specific dimensions of head_dim with consistently large magnitudes across tokens. Per-token quantization of keys then wastes precision on every token (the outlier channel sets every token's scale). **Values** don't show this pattern, so per-token quantization suits them. Hence KIVI quantizes keys per channel and values per token. KVQuant (Week 12's reading) reports the same for keys.\n\n**There's a catch for streaming.** Per-channel scales need statistics over *many tokens*, but decode adds one token at a time. KIVI handles it by keeping recent tokens in full precision until a group fills. Folio keeps the simpler per-token-per-head scheme for both K and V (it works token by token with no buffering), and today's measurement tells you how much accuracy that leaves on the table.\n\n**Today's experiment.**\n1. Hook Folio's attention to capture K (post-RoPE, as cached) and V for every layer while running 3 chat prompts through the real model (float32).\n2. For each layer, quantize with each granularity, dequantize, and compute the relative error separately for K and V.\n3. Table the mean over layers (and the worst layer) into `docs/design.md`. Also record whether specific channels have outsized magnitude in K (top-5 channels by mean |K|).\n\nThe numbers decide whether Folio's baseline is good enough; A-W8-D5's perplexity is the final judge.",
+      "eighty_twenty": {
+        "focus": [
+          "Groupings: per tensor, per token, per token per head (Folio), per channel; smaller groups = better accuracy + more scales.",
+          "KIVI: keys have outlier channels → per-channel keys; values → per-token.",
+          "Folio keeps per-token-per-head (streaming-friendly) and measures the cost on real K/V."
+        ],
+        "skip": [
+          "KIVI's 2-bit scheme and residual full-precision buffer details.",
+          "Pre-RoPE key quantization (KVQuant §3.2).",
+          "Non-uniform datatypes."
+        ]
+      },
+      "resource": {
+        "title": "KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache (ICML '24)",
+        "author": "Zirui Liu et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2402.02750",
+        "locator": "Sections 3.1 \"Preliminary Study of KV Cache Quantization\" and 3.2 \"Why Key and Value Cache Should Quantize Along Different Dimensions?\".",
+        "minutes": 12,
+        "focus": [
+          "The visualization of key and value magnitudes per channel and per token.",
+          "Why per-channel key quantization reduces error.",
+          "Why values are better quantized per token (their role in the attention output)."
+        ],
+        "skip": [
+          "The 2-bit algorithm and system implementation (3.3).",
+          "Experiments (A-W8-D4 reads 4.2.1)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (3.1 Preliminary Study of KV Cache Quantization, 3.2 Why Key and Value Cache Should Quantize Along Different Dimensions?, 4.2.1 Comparison Between Different Quantization Configurations, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/kv_granularity.py",
+            "action": "create"
+          },
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "KV quantization granularity table"
+          }
+        ],
+        "signatures": "def capture_kv(model, prompts: list[list[int]]) -> dict[int, tuple[torch.Tensor, torch.Tensor]]:\n    \"\"\"layer -> (K [T, Hkv, d] post-RoPE, V [T, Hkv, d]) concatenated over prompts.\"\"\"\n\ndef granularity_errors(k: torch.Tensor, v: torch.Tensor) -> dict[str, dict[str, float]]:\n    \"\"\"{'per_tensor'|'per_token'|'per_token_head'|'per_channel': {'k': rel, 'v': rel}}\"\"\"",
+        "tasks": [
+          {
+            "id": "capture",
+            "text": "Write `capture_kv` with a forward hook (or a debug flag) on each attention layer; run 3 chat prompts in float32.",
+            "minutes": 12
+          },
+          {
+            "id": "errors",
+            "text": "Write `granularity_errors` using `quantize_symmetric` with the right `dim` (and reshapes) for each option.",
+            "minutes": 10
+          },
+          {
+            "id": "outliers",
+            "text": "Compute the top-5 channels by mean |K| for a few layers.",
+            "minutes": 5
+          },
+          {
+            "id": "table",
+            "text": "Write the table (mean and worst layer, K and V) and two sentences of interpretation into docs/design.md.",
+            "minutes": 9
+          },
+          {
+            "id": "ship",
+            "text": "Commit the script and results JSON; push; open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "scripts/kv_granularity.py",
+            "lang": "python",
+            "code": "\"\"\"How does the choice of quantization groups affect error on Qwen2.5's real K/V?\"\"\"\n\nimport torch\n\nfrom folio.cache.quant import dequantize, quant_error, quantize_symmetric\n\n\ndef granularity_errors(k, v) -> dict:\n    out = {}\n    T, H, D = k.shape\n    def rel(x, dims_to_reduce):\n        # quantize with one scale per slice that is reduced over `dims_to_reduce`\n        x2 = x\n        # TODO: implement by moving the reduced dims to the end and flattening them, quantizing along dim=-1,\n        #       then restoring the shape; return quant_error(x, x_hat)[\"rel\"]\n        raise NotImplementedError\n    for name, dims in {\"per_tensor\": (0, 1, 2), \"per_token\": (1, 2), \"per_token_head\": (2,), \"per_channel\": (0,)}.items():\n        out[name] = {\"k\": rel(k, dims), \"v\": rel(v, dims)}\n    return out\n"
+          }
+        ],
+        "acceptance": [
+          "A table of relative error for 4 granularities × {K, V} (mean and worst layer) on Qwen2.5's real K/V is in docs/design.md.",
+          "The top outlier channels of K are reported for a few layers, and the doc states whether KIVI's observation holds for Qwen2.5-0.5B.",
+          "Folio's per-token-per-head choice is justified (or flagged) with numbers."
+        ],
+        "tests": [
+          {
+            "name": "test_granularity_on_synthetic_outlier_channel",
+            "cases": "Synthetic K with channel 5 = 50× larger: per_channel K error < per_token K error."
+          },
+          {
+            "name": "test_shapes_restored",
+            "cases": "Each grouping returns x_hat with the original [T, H, D] shape."
+          }
+        ],
+        "hints": [
+          "Per channel for a [T, H, D] tensor means one scale per (h, d) pair, reducing over T: put T last, flatten nothing else, quantize along that dim."
+        ]
+      },
+      "git": {
+        "branch": "a/w8d2-kv-granularity",
+        "commits": [
+          "bench: measure KV quantization error by granularity on real K/V",
+          "docs(cache): record granularity findings"
+        ],
+        "pr_title": "bench: KV quantization granularity study (A-W8-D2)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W8-D2 · bench: KV quantization granularity study",
+          "body": "Granularity study on Qwen2.5's K/V.\n\n- [ ] 4 granularities × K/V\n- [ ] outlier channels\n- [ ] design.md table\n\nMilestone: Week 8 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which granularity does KIVI recommend for keys and which for values?",
+          "a": "Keys per channel, values per token."
+        },
+        {
+          "kind": "why",
+          "q": "Why doesn't Folio simply quantize keys per channel?",
+          "a": "Per-channel scales need statistics over many tokens, but decode writes one token at a time. Supporting it needs buffering recent tokens in full precision until a group fills (as KIVI does), which complicates the paged cache. Per-token-per-head works token by token."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What happens to per-token key quantization if one channel is 50× larger than the rest?",
+          "a": "Every token's scale is set by that channel, so the other 63 channels are squeezed into a few integer levels and lose most of their precision."
+        },
+        {
+          "kind": "apply",
+          "q": "Scale overhead for per-token-per-head INT8 as a fraction of the codes?",
+          "a": "192 bytes of scales per 6,144 bytes of codes ≈ 3.1%."
+        }
+      ],
+      "feynman": "In `notes/a/W8D2.md`, explain KIVI's key/value finding and what your own measurements on Qwen2.5 showed.",
+      "interview": [
+        {
+          "q": "Why do keys and values need different quantization granularity?",
+          "a": "Empirically (KIVI, KVQuant), keys have outlier channels with consistently large magnitudes across tokens, so a per-token scale wastes precision on every token while per-channel scales isolate the outliers; values have no such channel structure and errors in them map directly into the output, so per-token scales work well. Streaming per-channel quantization requires buffering until a group of tokens fills."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D1",
+            "note": "quantization helpers"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W8-D3",
+            "note": "INT8 pool uses the chosen granularity"
+          }
+        ]
+      }
     },
     {
       "id": "A-W8-D3",
       "track": "A",
       "week": 8,
       "day": 3,
-      "title": "INT8 paged cache: int8 storage + FP16 scales, quantize on write",
+      "title": "The INT8 paged pool: quantize on write",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Today the paged pool learns to store keys and values as INT8 codes plus FP16 scales. Each block shrinks from 196,608 to 101,376 bytes, so the same 2 GiB budget holds 8,788 blocks instead of 4,531. The write path quantizes as it scatters.",
+      "explainer": "**Layout.** Two tensors per K and per V:\n\n```\nk_q:     int8    [layers, num_blocks, 16, kv_heads, head_dim]     # codes\nk_scale: float16 [layers, num_blocks, 16, kv_heads]               # one scale per token per head\n```\n\n(and the same for V). Bytes per block: 2 × 24 × 16 × 2 × (64 × 1 + 2) = **101,376**: exactly 16 × 6,336, the INT8 bytes per token from yesterday. Under the 2 GiB budget, 890,982,656 // 101,376 = **8,788 blocks** (140,608 tokens).\n\n**Write path.** For a step's new K of shape `[T, 2, 64]` and its slot mapping:\n\n```\nq, s = quantize_symmetric(k, dim=-1)                   # q [T, 2, 64] int8, s [T, 2, 1] fp16\nk_q.view(-1, 2, 64)[slot_mapping] = q\nk_scale.view(-1, 2)[slot_mapping] = s.squeeze(-1)\n```\n\nThe scatter is the same indexed assignment as in Week 6, applied to two tensors. Quantization happens once, at write time; every later read uses the stored codes.\n\n**Why memory savings matter more than the extra arithmetic.** Decode is memory-bandwidth-bound: reading 6,336 bytes per cached token instead of 12,288 halves the KV traffic, which can offset the dequantization work. On a T4 that's an open question for Folio to measure (A-W10-D3). KVQuant (today's reading) reports the memory savings and performance analysis for much longer contexts, where the KV cache dwarfs the weights.\n\n**Sizing.** `build_paged_engine(..., kv_dtype=\"int8\")` computes `num_blocks` with the INT8 block size, builds a `QuantPagedKVPool` and tells B's BlockManager the larger block count. One flag, consistent everywhere: `--kv-dtype fp16|int8` on the server.\n\n**Tests today (write side only).** Write through the INT8 pool, then read the raw codes and scales back and dequantize manually: they must equal quantizing the original K directly. Bytes per block and the number of blocks for the 2 GiB budget are pinned. Tomorrow: dequantize inside the gather and run the model on it.",
+      "eighty_twenty": {
+        "focus": [
+          "int8 codes [L, NB, 16, 2, 64] + fp16 scales [L, NB, 16, 2]: 101,376 B per block.",
+          "2 GiB → 8,788 INT8 blocks (vs 4,531 FP16).",
+          "Quantize once on write; scatter codes and scales with the same slot mapping."
+        ],
+        "skip": [
+          "Per-channel key buffers.",
+          "Fused quantize-and-store kernels.",
+          "INT4 packing (Week 12)."
+        ]
+      },
+      "resource": {
+        "title": "KVQuant: Towards 10 Million Context Length LLM Inference with KV Cache Quantization (NeurIPS '24)",
+        "author": "Coleman Hooper et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2401.18079",
+        "locator": "Sections 2.3 \"KV Cache Compression\" and 4.4 \"Performance Analysis and Memory Savings\".",
+        "minutes": 10,
+        "focus": [
+          "Why the KV cache becomes the memory bottleneck at long contexts.",
+          "How memory savings translate into longer contexts or more sequences.",
+          "The performance analysis: when dequantization overhead is outweighed by reduced memory traffic."
+        ],
+        "skip": [
+          "The method details of nuqX and dense-and-sparse quantization (3.3–3.4).",
+          "Kernel implementation (3.7)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (2.3 KV Cache Compression, 3.1 Per-Channel Key Quantization, 3.2 Pre-RoPE Key Quantization, 4.4 Performance Analysis and Memory Savings, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/cache/quant_paged.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/engine/factory.py",
+            "action": "edit",
+            "note": "kv_dtype"
+          },
+          {
+            "path": "tests/cache/test_quant_paged_write.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class QuantPagedKVPool:\n    def __init__(self, num_layers, num_blocks, block_size, num_kv_heads, head_dim, device=\"cpu\") -> None: ...\n    @property\n    def bytes_per_block(self) -> int: ...\n    @property\n    def bytes(self) -> int: ...\n    def write(self, layer: int, k: torch.Tensor, v: torch.Tensor, slot_mapping: torch.Tensor) -> None: ...",
+        "tasks": [
+          {
+            "id": "pool",
+            "text": "Implement `QuantPagedKVPool` (allocation, bytes_per_block, bytes).",
+            "minutes": 8
+          },
+          {
+            "id": "write",
+            "text": "Implement `write`: quantize per token per head, scatter codes and scales.",
+            "minutes": 9
+          },
+          {
+            "id": "factory",
+            "text": "Add `kv_dtype` to `build_paged_engine` (block count from the INT8 block size) and `--kv-dtype` to the server.",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below.",
+            "minutes": 11
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/cache/quant_paged.py",
+            "lang": "python",
+            "code": "\"\"\"Paged KV pool storing INT8 codes with one FP16 scale per token per KV head.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.cache.quant import quantize_symmetric\n\n\nclass QuantPagedKVPool:\n    def __init__(self, num_layers, num_blocks, block_size, num_kv_heads, head_dim, device=\"cpu\"):\n        codes = (num_layers, num_blocks, block_size, num_kv_heads, head_dim)\n        scales = (num_layers, num_blocks, block_size, num_kv_heads)\n        self.k_q = torch.zeros(codes, dtype=torch.int8, device=device)\n        self.v_q = torch.zeros(codes, dtype=torch.int8, device=device)\n        self.k_s = torch.zeros(scales, dtype=torch.float16, device=device)\n        self.v_s = torch.zeros(scales, dtype=torch.float16, device=device)\n        self.num_blocks, self.block_size = num_blocks, block_size\n\n    @property\n    def bytes_per_block(self) -> int:\n        L, _, bs, h, d = self.k_q.shape\n        # TODO: 2 * L * bs * h * (d * 1 + 2)\n        raise NotImplementedError\n\n    @property\n    def bytes(self) -> int:\n        return self.bytes_per_block * self.num_blocks\n\n    def write(self, layer, k, v, slot_mapping) -> None:\n        _, _, bs, h, d = self.k_q.shape\n        for x, q_store, s_store in ((k, self.k_q, self.k_s), (v, self.v_q, self.v_s)):\n            q, s = quantize_symmetric(x, dim=-1)\n            # TODO: q_store[layer].view(-1, h, d)[slot_mapping] = q\n            # TODO: s_store[layer].view(-1, h)[slot_mapping] = s.squeeze(-1)\n"
+          }
+        ],
+        "acceptance": [
+          "bytes_per_block == 101,376 for Qwen's dims; a 2 GiB budget gives 8,788 INT8 blocks in the factory.",
+          "Codes and scales written for given slots dequantize to exactly quantize→dequantize of the original K/V.",
+          "Other slots stay untouched (sentinel test). CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_int8_block_bytes",
+            "cases": "Real dims on meta: bytes_per_block 101,376; kv budget 890,982,656 → 8,788 blocks."
+          },
+          {
+            "name": "test_write_roundtrip",
+            "cases": "Write 5 tokens to random slots; manual dequantize of stored codes/scales == dequantize(quantize_symmetric(k)) exactly."
+          },
+          {
+            "name": "test_untouched_slots",
+            "cases": "Sentinel-filled codes (e.g. 7) stay 7 outside written slots."
+          },
+          {
+            "name": "test_factory_int8_blocks",
+            "cases": "build_paged_engine(kv_dtype='int8') → BlockManager num_blocks equals pool.num_blocks."
+          }
+        ],
+        "hints": [
+          "`int8` tensors support indexed assignment just like float tensors; make sure the codes are already int8 before assigning, or PyTorch will try to cast."
+        ]
+      },
+      "git": {
+        "branch": "a/w8d3-int8-pool-write",
+        "commits": [
+          "feat(cache): add INT8 paged KV pool with quantize-on-write",
+          "feat(engine): size the pool by KV dtype"
+        ],
+        "pr_title": "feat(cache): INT8 paged pool (write path) (A-W8-D3)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W8-D3 · feat(cache): INT8 paged pool (write path)",
+          "body": "QuantPagedKVPool + --kv-dtype.\n\n- [ ] 101,376 B per block\n- [ ] 8,788 blocks at 2 GiB\n- [ ] roundtrip exact\n\nMilestone: Week 8 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Bytes per INT8 block for Qwen2.5-0.5B, and why?",
+          "a": "101,376 = 16 tokens × 6,336 bytes (6,144 bytes of codes + 192 bytes of FP16 scales per token)."
+        },
+        {
+          "kind": "why",
+          "q": "Why quantize at write time rather than at read time?",
+          "a": "Each token's K/V is written once but read on every later decode step; storing codes once saves memory immediately and avoids requantizing on every read. Reads only dequantize."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the factory sizes the BlockManager with the FP16 block count while the pool is INT8?",
+          "a": "The allocator thinks there are 4,531 blocks while the pool has 8,788: half the memory saved by INT8 is never used, so the experiment would show no capacity gain."
+        },
+        {
+          "kind": "apply",
+          "q": "Same 2 GiB budget: tokens of KV capacity at FP16 vs INT8?",
+          "a": "FP16 4,531 × 16 = 72,496 tokens; INT8 8,788 × 16 = 140,608 tokens (≈ 1.94×)."
+        }
+      ],
+      "feynman": "In `notes/a/W8D3.md`, explain the INT8 pool's layout and why it fits 1.94× the tokens.",
+      "interview": [
+        {
+          "q": "How do you implement an INT8 KV cache?",
+          "a": "Store codes as int8 and a small FP16 scale per group (e.g. per token per KV head) in the paged pool; on each write, quantize the new K/V (absmax) and scatter codes and scales by slot; on read, gather codes and scales and dequantize before attention (or inside a fused kernel). Memory per token drops to roughly half plus scale overhead, nearly doubling capacity under a fixed budget."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D2",
+            "note": "granularity choice"
+          },
+          {
+            "id": "A-W7-D1",
+            "note": "paged engine factory"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W8-D4",
+            "note": "dequantize on read"
+          }
+        ]
+      }
     },
     {
       "id": "A-W8-D4",
       "track": "A",
       "week": 8,
       "day": 4,
-      "title": "Dequantize on read; greedy-agreement drift test",
+      "title": "Dequantize on read, and measuring what INT8 changes",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Today the model runs on INT8 keys and values: the gather dequantizes them before attention. Unlike paging, quantization *does* change the numbers, so outputs won't be bit-identical to FP16. You'll measure how much they change, with a metric that's robust to the butterfly effect of a single flipped token.",
+      "explainer": "**Read path.** Gather codes and scales exactly as in Week 6 (block table → blocks → reshape → trim to seq_len), then dequantize:\n\n```\nq = k_q[layer][block_table].reshape(-1, 2, 64)[:seq_len]        # int8\ns = k_s[layer][block_table].reshape(-1, 2)[:seq_len]             # fp16\nk = q.float() * s[..., None].float()                             # → compute dtype\n```\n\n`QuantPagedCacheStore` implements the same `write`/`read` interface as the FP16 paged store, so `PagedRunner` doesn't change: the factory hands it the INT8 store when `--kv-dtype int8`.\n\n**Why outputs differ, and how to measure it fairly.** Every attention read now sees slightly perturbed K/V. Most tokens don't change, but if one greedy token flips (two candidates were close), everything after it diverges, even though the model is barely worse. Comparing free-running greedy outputs therefore exaggerates the effect. Two metrics:\n- **Teacher-forced agreement** (the main one): take the FP16 model's greedy output, feed it to the INT8 model token by token (as context, ignoring the INT8 model's own choices), and count how often the INT8 model's argmax equals the FP16 token at each position. It measures per-step agreement without divergence cascades.\n- **First divergence** in free-running greedy (A-W4-D4's helper): reported for completeness.\n\n**What KIVI reports** (today's reading, §4.2.1): comparisons across quantization configurations (bit widths, per-token vs per-channel) on real tasks; 8-bit KV quantization is generally close to full precision, while lower bit widths need careful grouping. Expect teacher-forced agreement well above 95% for INT8; tomorrow's perplexity gives the quality number to quote.\n\n**The conformance suite with a tolerance.** Add the INT8 runner to B's contract suite. All structural rules stay strict (token count, order, staggered joins, free). Only \"agrees with FP16 runners\" becomes a threshold: teacher-forced agreement ≥ 0.95 on the tiny model (random weights are harsher than real ones; adjust after measuring and document why).\n\n**Fake quantization for the reference path.** Add an option to the model's attention to quantize→dequantize K and V right before attention (`kv_quant=\"int8\"`), without any paged pool. It must produce the same logits as the INT8 paged path (both apply the same per-token-per-head rounding). That's what tomorrow's perplexity harness uses.",
+      "eighty_twenty": {
+        "focus": [
+          "Read: gather codes + scales, trim, dequantize; same store interface, runner unchanged.",
+          "Quantization changes numbers: use teacher-forced agreement (no divergence cascades) plus first divergence.",
+          "Fake-quant in attention == INT8 paged path (same rounding); conformance suite with an agreement threshold."
+        ],
+        "skip": [
+          "Fused dequant-attention kernels.",
+          "Calibrated or learned scales.",
+          "Accuracy benchmarks beyond perplexity (lm-eval is Stretch)."
+        ]
+      },
+      "resource": {
+        "title": "KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache (ICML '24)",
+        "author": "Zirui Liu et al.",
+        "type": "paper",
+        "url": "https://arxiv.org/abs/2402.02750",
+        "locator": "Section 4.1 \"Settings\" and 4.2.1 \"Comparison Between Different Quantization Configurations\".",
+        "minutes": 10,
+        "focus": [
+          "Which configurations are compared (bit widths, per-token vs per-channel for K and V).",
+          "How close 4-bit and higher settings stay to full precision.",
+          "Which combinations break down, and why that matches §3's observations."
+        ],
+        "skip": [
+          "4.2.2 onward (generation tasks, ablations, efficiency)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the arXiv HTML version and listed its sections (3.1 Preliminary Study of KV Cache Quantization, 3.2 Why Key and Value Cache Should Quantize Along Different Dimensions?, 4.2.1 Comparison Between Different Quantization Configurations, …)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/cache/quant_paged.py",
+            "action": "edit",
+            "note": "gather/read with dequantization; QuantPagedCacheStore"
+          },
+          {
+            "path": "folio/model/attention.py",
+            "action": "edit",
+            "note": "kv_quant fake-quant option"
+          },
+          {
+            "path": "folio/model/quality.py",
+            "action": "create",
+            "note": "teacher_forced_agreement"
+          },
+          {
+            "path": "tests/model/test_int8_runner.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def teacher_forced_agreement(ref_model, test_model, prompt_ids: list[int], ref_tokens: list[int]) -> float:\n    \"\"\"Fraction of positions where test_model's argmax (given the reference prefix) equals ref_tokens.\"\"\"",
+        "tasks": [
+          {
+            "id": "read",
+            "text": "Implement gather + dequantize and `QuantPagedCacheStore`; wire `--kv-dtype int8` in the factory to it.",
+            "minutes": 10
+          },
+          {
+            "id": "fakequant",
+            "text": "Add the `kv_quant` fake-quant option in attention and test it equals the INT8 paged path's logits.",
+            "minutes": 8
+          },
+          {
+            "id": "agreement",
+            "text": "Implement `teacher_forced_agreement` (one forward pass over prompt + reference tokens, compare argmaxes).",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Add the INT8 runner to the conformance suite with the agreement threshold; measure agreement on the real model (`model` test).",
+            "minutes": 10
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR; tell C the INT8 runner is ready for C-W8-D5.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/quality.py",
+            "lang": "python",
+            "code": "\"\"\"Quality comparisons between model variants (FP16 vs INT8 KV, …).\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\n\n@torch.inference_mode()\ndef teacher_forced_agreement(ref_model, test_model, prompt_ids, ref_tokens) -> float:\n    ids = torch.tensor(prompt_ids + ref_tokens)\n    pos = torch.arange(len(ids))\n    logits = test_model(ids, pos)                         # no cache needed: one pass over everything\n    preds = logits[len(prompt_ids) - 1 : -1].argmax(-1)   # prediction for each reference token\n    # TODO: return (preds == torch.tensor(ref_tokens)).float().mean().item()\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "The INT8 paged runner serves requests end to end; fake-quant attention gives the same logits as the INT8 paged path (atol 1e-4).",
+          "The INT8 runner passes all structural contract tests and the agreement threshold.",
+          "Teacher-forced agreement vs FP16 on 3 real chat prompts (64 tokens) is measured and recorded (expect ≥ 0.95). CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_fakequant_equals_paged_int8",
+            "cases": "Tiny model, 3 prompts: last-token logits from fake-quant attention vs INT8 paged runner: atol 1e-4."
+          },
+          {
+            "name": "test_conformance[int8-*]",
+            "cases": "Structural rules strict; agreement with the FP16 paged runner ≥ threshold."
+          },
+          {
+            "name": "test_real_int8_agreement (model)",
+            "cases": "3 chat prompts, FP16 greedy 64 tokens as reference: teacher-forced agreement ≥ 0.95 (record the value)."
+          },
+          {
+            "name": "test_teacher_forced_identity",
+            "cases": "ref_model == test_model → agreement 1.0."
+          }
+        ],
+        "hints": [
+          "Teacher forcing needs no KV cache: a single forward pass over prompt + reference tokens gives every position's prediction at once."
+        ]
+      },
+      "git": {
+        "branch": "a/w8d4-int8-read",
+        "commits": [
+          "feat(cache): dequantize INT8 KV on read",
+          "feat(model): add fake-quant KV option and teacher-forced agreement",
+          "test(model): INT8 runner conformance and agreement"
+        ],
+        "pr_title": "feat(cache): INT8 KV read path (A-W8-D4)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W8-D4 · feat(cache): INT8 KV read path",
+          "body": "INT8 read path + agreement metric.\n\n- [ ] fake-quant == paged INT8\n- [ ] conformance with threshold\n- [ ] real-model agreement recorded\n\nMilestone: Week 8 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "What is teacher-forced agreement?",
+          "a": "Feed the reference model's output tokens as context to the test model and measure, position by position, how often the test model's argmax matches the reference token."
+        },
+        {
+          "kind": "why",
+          "q": "Why is free-running greedy comparison a poor quality metric for INT8?",
+          "a": "One flipped token (from a near-tie) changes the context for everything after it, so outputs diverge completely even if the model is almost unchanged. Teacher forcing evaluates every position with the same context, removing the cascade."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the gather dequantizes with the scales of the wrong tokens?",
+          "a": "Every key and value is scaled incorrectly: attention scores and outputs are badly wrong, agreement collapses, and perplexity explodes. The fake-quant equivalence test catches it."
+        },
+        {
+          "kind": "apply",
+          "q": "Teacher-forced agreement is 0.97 over 192 positions. How many positions disagree?",
+          "a": "About 6 (3% of 192)."
+        }
+      ],
+      "feynman": "In `notes/a/W8D4.md`, explain why INT8 outputs differ from FP16 and how you measured the difference fairly.",
+      "interview": [
+        {
+          "q": "How did you evaluate the quality impact of KV-cache quantization?",
+          "a": "With complementary metrics: perplexity on WikiText-2 (language-modeling quality), teacher-forced next-token agreement with the full-precision model (per-step fidelity without divergence cascades) and first-divergence position in greedy decoding; plus structural conformance tests to make sure only numerics, not behaviour, changed."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D3",
+            "note": "INT8 pool write path"
+          },
+          {
+            "id": "B-W5-D3",
+            "note": "conformance suite"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W8-D5",
+            "note": "memory-cap with INT8"
+          },
+          {
+            "id": "A-W8-D5",
+            "note": "perplexity harness uses fake-quant"
+          }
+        ]
+      }
     },
     {
       "id": "A-W8-D5",
       "track": "A",
       "week": 8,
       "day": 5,
-      "title": "WikiText-2 perplexity harness (sliding window); FP16 vs INT8 perplexity",
+      "title": "WikiText-2 perplexity: FP16 vs INT8",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "The last Must item for the model track: one number for what INT8 costs in quality. Perplexity on WikiText-2 is the standard measure, and Folio's research question needs it next to throughput and memory. Today you build the harness and measure FP16 vs INT8.",
+      "explainer": "**Perplexity.** For a text of N tokens, the model assigns each token a probability given the tokens before it. [[perplexity|Perplexity]] is the exponential of the average negative log-likelihood:\n\n```\nPPL = exp( −(1/N) Σ log p(token_i | tokens_<i) )\n```\n\nIntuitively, it's the size of the set of tokens the model is \"choosing among\" at each step: lower is better. A perfect model has PPL 1.\n\n**Fixed context windows.** A model can't read all 299,078 tokens of WikiText-2's test split (C's preprocessing measured it) at once. The Hugging Face guide (today's reading) uses a **sliding window**: windows of `max_length` tokens moved forward by `stride`; in each window, only the tokens not already scored by the previous window count towards the loss, but they get the earlier tokens as context. With max_length 1,024 and stride 512, every scored token has at least 512 tokens of context. About 584 windows cover the test set.\n\n**What \"INT8\" means here.** The perplexity must reflect the quantized *cache*. In a single forward pass over a window, attention for each token reads the K/V of all earlier tokens, exactly what the cache would hold. So run the window with `kv_quant=\"int8\"` (yesterday's fake-quant: quantize→dequantize K and V before attention), which equals writing to the INT8 cache and reading it back. Same windows, same tokens; only the K/V precision differs.\n\n**Computing it efficiently.** Folio's model returns logits for every position (don't use `last_only`). For each window: `nll = cross_entropy(logits[:-1], ids[1:], reduction=\"none\")`, keep only the positions being scored this window, sum, count. Perplexity = `exp(total_nll / total_count)`. Run in float32 for the reference number (on the T4, FP16 compute with FP32 accumulation of the loss).\n\n**Report.** `results/quality/wikitext2.json`: FP16 PPL, INT8 PPL, the relative increase, the window settings, number of tokens scored and the environment. A laptop run on the first 50,000 tokens is fine for development; the official number uses the whole test split on the T4. Expect INT8 within about 1% of FP16; a big jump means a bug (scales, the gather, or quantizing the wrong tensor).",
+      "eighty_twenty": {
+        "focus": [
+          "PPL = exp(mean negative log-likelihood); lower is better.",
+          "Sliding windows (1,024 max length, stride 512): score only new tokens, with earlier context.",
+          "INT8 perplexity = same windows with fake-quant K/V (equals the INT8 cache)."
+        ],
+        "skip": [
+          "Other benchmarks (lm-eval is Stretch).",
+          "Long-context perplexity (A-W11-D3).",
+          "INT4 (Week 12)."
+        ]
+      },
+      "resource": {
+        "title": "Perplexity of fixed-length models",
+        "author": "Hugging Face Transformers documentation",
+        "type": "docs",
+        "url": "https://huggingface.co/docs/transformers/en/perplexity",
+        "locator": "Sections \"Calculating PPL with fixed-length models\" and \"Example: Calculating perplexity with GPT-2 in 🤗 Transformers\".",
+        "minutes": 10,
+        "focus": [
+          "The definition of perplexity from token log-likelihoods.",
+          "Why disjoint chunks overestimate perplexity and how the sliding window fixes it.",
+          "The stride/target-length logic in the example code (labels set to −100 for context-only tokens)."
+        ],
+        "skip": [
+          "GPT-2-specific numbers."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; anchors calculating-ppl-with-fixed-length-models and example-calculating-perplexity-with-gpt-2-in--transformers."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/model/perplexity.py",
+            "action": "create"
+          },
+          {
+            "path": "scripts/eval_perplexity.py",
+            "action": "create"
+          },
+          {
+            "path": "tests/model/test_perplexity.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def windows(n_tokens: int, max_length: int = 1024, stride: int = 512) -> list[tuple[int, int, int]]:\n    \"\"\"(begin, end, n_scored) per window: score positions [end - n_scored, end).\"\"\"\n\ndef perplexity(model, token_ids: list[int], max_length: int = 1024, stride: int = 512, kv_quant: str | None = None) -> dict: ...",
+        "tasks": [
+          {
+            "id": "windows",
+            "text": "Implement `windows` exactly like the HF guide's loop and test it on small numbers.",
+            "minutes": 8
+          },
+          {
+            "id": "ppl",
+            "text": "Implement `perplexity` (cross-entropy over scored positions, float32 accumulation, optional kv_quant).",
+            "minutes": 10
+          },
+          {
+            "id": "script",
+            "text": "Write `scripts/eval_perplexity.py` (reads data/processed/wikitext2_test.txt, tokenizes, runs FP16 and INT8, writes results/quality/wikitext2.json; `--max-tokens` for laptop runs).",
+            "minutes": 10
+          },
+          {
+            "id": "run",
+            "text": "Run on 50,000 tokens on your laptop; schedule the full run on the T4 (notebook cell).",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit, push, open the PR with both numbers in the description.",
+            "minutes": 4
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/model/perplexity.py",
+            "lang": "python",
+            "code": "\"\"\"WikiText-2 style sliding-window perplexity (as in the Hugging Face guide).\"\"\"\n\nfrom __future__ import annotations\n\nimport math\n\nimport torch\nimport torch.nn.functional as F\n\n\ndef windows(n_tokens: int, max_length: int = 1024, stride: int = 512):\n    out, prev_end = [], 0\n    for begin in range(0, n_tokens, stride):\n        end = min(begin + max_length, n_tokens)\n        n_scored = end - prev_end\n        out.append((begin, end, n_scored))\n        prev_end = end\n        if end == n_tokens:\n            break\n    return out\n\n\n@torch.inference_mode()\ndef perplexity(model, token_ids, max_length=1024, stride=512, kv_quant=None) -> dict:\n    ids_all = torch.tensor(token_ids)\n    total_nll, total_count = 0.0, 0\n    for begin, end, n_scored in windows(len(ids_all), max_length, stride):\n        ids = ids_all[begin:end]\n        logits = model(ids, torch.arange(len(ids)), kv_quant=kv_quant).float()\n        nll = F.cross_entropy(logits[:-1], ids[1:], reduction=\"none\")    # predicts ids[1:]\n        # TODO: keep only the last n_scored predictions that have a target (careful with the first window)\n        # TODO: total_nll += kept.sum().item(); total_count += kept.numel()\n    return {\"ppl\": math.exp(total_nll / total_count), \"tokens_scored\": total_count,\n            \"max_length\": max_length, \"stride\": stride, \"kv_quant\": kv_quant}\n"
+          }
+        ],
+        "acceptance": [
+          "`windows(2500, 1024, 512)` matches the HF loop: (0, 1024, 1024), (512, 1536, 512), (1024, 2048, 512), (1536, 2500, 452).",
+          "FP16 and INT8 perplexities on WikiText-2 (laptop subset now, full test split on the T4) are in results/quality/wikitext2.json.",
+          "INT8 is within a few percent of FP16 (otherwise investigate). **Week 8 milestone (A): FP16 vs INT8 perplexity measured.**"
+        ],
+        "tests": [
+          {
+            "name": "test_windows",
+            "cases": "2,500 tokens, 1,024 / 512 → [(0, 1024, 1024), (512, 1536, 512), (1024, 2048, 512), (1536, 2500, 452)]; total scored 2,500."
+          },
+          {
+            "name": "test_ppl_uniform_model",
+            "cases": "A fake model returning uniform logits over vocab V → PPL == V (within 1e-3 relative)."
+          },
+          {
+            "name": "test_int8_close_tiny",
+            "cases": "Tiny model, 600 tokens: |PPL(int8) − PPL(fp16)| / PPL(fp16) < 0.05."
+          }
+        ],
+        "hints": [
+          "In the first window, position 0 has no prediction (nothing predicts the very first token), so at most window_length − 1 tokens can be scored there; make the totals consistent with the HF guide's approach and assert the count."
+        ]
+      },
+      "git": {
+        "branch": "a/w8d5-perplexity",
+        "commits": [
+          "feat(model): add sliding-window perplexity harness",
+          "bench: WikiText-2 perplexity for FP16 and INT8 KV"
+        ],
+        "pr_title": "feat(model): WikiText-2 perplexity, FP16 vs INT8 (A-W8-D5)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W8-D5 · feat(model): WikiText-2 perplexity, FP16 vs INT8",
+          "body": "Perplexity harness + results.\n\n- [ ] windows match HF\n- [ ] FP16 and INT8 numbers\n- [ ] T4 full run scheduled\n\nMilestone: Week 8 · Labels: track-a"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Write the perplexity formula.",
+          "a": "PPL = exp(−(1/N) Σ log p(token_i | tokens before it))."
+        },
+        {
+          "kind": "why",
+          "q": "Why use a sliding window with stride instead of scoring disjoint 1,024-token chunks?",
+          "a": "In disjoint chunks the first tokens of each chunk have little or no context, which inflates their loss and overestimates perplexity. With a sliding window, every scored token has at least max_length − stride tokens of context."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the INT8 run quantizes the queries too?",
+          "a": "It no longer measures the KV cache's precision (queries are never cached); the extra error makes INT8 look worse than the system Folio actually serves."
+        },
+        {
+          "kind": "apply",
+          "q": "A uniform model over Qwen's vocabulary: what perplexity?",
+          "a": "151,936: it assigns every token probability 1/151,936."
+        }
+      ],
+      "feynman": "In `notes/a/W8D5.md`, explain perplexity in plain words and what your FP16 vs INT8 numbers mean for Folio's users.",
+      "interview": [
+        {
+          "q": "How do you measure the quality cost of KV-cache quantization?",
+          "a": "Compute perplexity on a standard corpus (WikiText-2) with a sliding window so every scored token has ample context, once with full-precision K/V and once with K/V quantized exactly as the cache stores them (quantize→dequantize before attention), holding everything else fixed. Report the relative increase alongside agreement metrics; INT8 per-token-per-head typically stays within about a percent."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D4",
+            "note": "fake-quant KV"
+          },
+          {
+            "id": "C-W3-D4",
+            "note": "WikiText-2 preprocessing"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W10-D1",
+            "note": "quality table across settings"
+          }
+        ]
+      }
     },
     {
       "id": "A-W8-D6",
       "track": "A",
       "week": 8,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: all Must items done, INT8 and perplexity, latency and memory charts, tag v0.8",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 8 completes every Must item in the plan: INT8 KV cache with measured perplexity, the memory-cap experiment for FP16 vs INT8, the latency chart, robust serving under overload, and a README backed by reproducible results. Today you verify it on main and tag v0.8.",
+      "resource": {
+        "title": "Semantic Versioning 2.0.0",
+        "author": "semver.org",
+        "type": "docs",
+        "url": "https://semver.org/",
+        "locator": "Sections \"Summary\" and \"Introduction\", plus the FAQ entries \"How should I deal with revisions in the 0.y.z initial development phase?\" and \"How do I know when to release 1.0.0?\".",
+        "minutes": 8,
+        "focus": [
+          "MAJOR.MINOR.PATCH and what each signals.",
+          "What 0.y.z means (initial development; anything may change).",
+          "When a project is ready for 1.0.0."
+        ],
+        "skip": [
+          "The formal specification list and the BNF grammar."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Summary, Introduction, Semantic Versioning Specification, BNF grammar, Why Use Semantic Versioning?, FAQ with the two named questions)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 8 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (and `pytest -m model` with the weights).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the INT8 conformance tests and the perplexity script on main; post both perplexities in the release note draft.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below), then 5 minutes deciding what to cut first if Weeks 10–11 slip (see the cut list).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review C's capacity/quality table: check every number against its source.",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** INT8 quantization from scale to pool; KIVI's key/value finding vs your measurements; teacher-forced agreement; WikiText-2 FP16 vs INT8 perplexity.",
+          "**B (6 min):** airtight aborts; queue limits, timeouts and 429 with Retry-After; the step log; the overload test's numbers.",
+          "**C (6 min):** the latency chart and goodput; API errors; one command for every chart; the README results; the FP16 vs INT8 memory-cap table."
+        ],
+        "cross_review": "A reviews C's capacity/quality table, B reviews A's INT8 read path, C reviews B's backpressure. Walk the Must list in PLAN.md together and tick each item with a link to its evidence.",
+        "milestone": "**Week 8 milestone: all Must items done.** INT8 KV cache with WikiText-2 FP16 vs INT8 perplexity (A); memory-cap experiment FP16 vs INT8 and the latency chart (C); robust, observable serving under overload (B). C tags **v0.8**, still 0.y.z per today's reading: Weeks 10–11 add the Should items before 1.0."
+      },
+      "git": {
+        "branch": "a/w8d6-week8-wrap",
+        "commits": [
+          "docs(notes): add A-W8-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 8 summary (A-W8-D6)",
+        "reviewer": "B",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "A-W8-D6 · docs(notes): Week 8 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 8 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three numbers answer Folio's minimum research question?",
+          "a": "Max simultaneous users under the cap (FP16 vs INT8), the latency at a fixed rate (e.g. TTFT p99), and WikiText-2 perplexity (FP16 vs INT8)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is the release v0.8 and not 1.0.0, even though all Must items are done?",
+          "a": "Semantic versioning reserves 0.y.z for initial development where anything may change; Folio still adds Should items (policies, energy, the grid) and may change interfaces. 1.0 marks the finished, stable project in Week 13."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "If Week 10 slips, what's dropped first according to the cut list?",
+          "a": "Week 12's Stretch items go first; then, in order: energy vs number of users, per-layer quantization error, the scheduling-parameter sweep, the full grid (fall back to a small grid), energy entirely, then the policy comparison."
+        },
+        {
+          "kind": "apply",
+          "q": "Which week comes next, and what is it for?",
+          "a": "Week 9, consolidation: each developer reads and quizzes the other two tracks' code, adds property-based tests, drafts design.md and runs the full stack on Colab."
+        }
+      ],
+      "feynman": "In `notes/a/W8D6.md`, write the half-page project summary you'd give at a mid-project review: what Folio does, what's measured, and what's next.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D5",
+            "note": "perplexity"
+          },
+          {
+            "id": "B-W8-D5",
+            "note": "overload test"
+          },
+          {
+            "id": "C-W8-D5",
+            "note": "INT8 memory cap"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "A-W9-D1",
+            "note": "Week 9 (consolidation) starts from v0.8"
+          }
+        ]
+      }
     },
     {
       "id": "A-W9-D1",

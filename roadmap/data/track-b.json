@@ -7604,60 +7604,1089 @@
       "track": "B",
       "week": 8,
       "day": 1,
-      "title": "Client disconnect → abort; freeing blocks on abort",
+      "title": "Disconnects abort cleanly in every state",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "With paged memory, an abandoned request isn't just wasted compute: it holds KV blocks other users are waiting for. Today you make aborts airtight in every state a request can be in (waiting, running, preempted), and prove the blocks come back.",
+      "explainer": "**Where a request can be when its client disappears:**\n- **WAITING** (never admitted): remove it from the queue; it holds no blocks.\n- **RUNNING**: remove it from the batch, free its blocks (`block_manager.free`) and runner state (`runner.free`), emit its final `abort` output.\n- **PREEMPTED** (back in the waiting queue after eviction): it holds no blocks (they were freed at preemption), but it's in the waiting queue and has output already: remove it, emit `abort`.\n- **FINISHED_***: nothing to do (an abort racing with a normal finish must be a no-op, not an error).\n\n**Detecting disconnects** (today's reading). Starlette, the toolkit under FastAPI, exposes `await request.is_disconnected()`, and its docs explain that an app can check for client disconnects by reading the ASGI `receive` channel. Folio already handles the main path: when the client goes away mid-stream, Starlette cancels the streaming generator and Track C's code calls `engine.abort` (C-W3-D5). Today's job is the engine side: whatever the state, abort must leave no blocks, no queue entries and no stale outputs.\n\n**Races to think about.** The bridge applies aborts between steps, so an abort can't interrupt a step halfway. But an abort can arrive for a request that finished during the previous step (its outputs are in flight). The engine must treat abort of an unknown or finished request as a no-op.\n\n**What to test** (with the memory-aware engine and the fake runner):\n- abort in each of the three live states → blocks back to the free list, `allocator.check()` passes, exactly one final output with `abort` (or none if it had already finished);\n- abort during heavy preemption churn (random aborts in the randomized workload from B-W7-D4) → invariants still hold;\n- through HTTP: 10 concurrent streams, close 5 halfway → after 1 second, `stats()` shows no running or waiting requests from the closed streams, and `num_free_blocks` equals the expected value.\n\n**Bridge detail.** Make sure the bridge also drops the request's `RequestStream` on abort so the server doesn't hold the queue object forever.",
+      "eighty_twenty": {
+        "focus": [
+          "Abort in WAITING, RUNNING and PREEMPTED states: free blocks and runner state where held; one final abort output.",
+          "Abort of finished or unknown requests is a no-op (races with normal finishes).",
+          "Test per state, under preemption churn, and through HTTP with closed streams."
+        ],
+        "skip": [
+          "Client-side retries.",
+          "Partial-result delivery after abort.",
+          "Websocket transports."
+        ]
+      },
+      "resource": {
+        "title": "Starlette: Requests",
+        "author": "Starlette documentation (GitHub)",
+        "type": "docs",
+        "url": "https://github.com/encode/starlette/blob/main/docs/requests.md",
+        "locator": "The opening section on the Request class (how `receive` is used to read the body and check for client disconnects) and the \"Body\" section's note on `await request.is_disconnected()`.",
+        "minutes": 6,
+        "focus": [
+          "What `receive` is in an ASGI app.",
+          "`request.is_disconnected()` and when it can be used.",
+          "That FastAPI's Request is Starlette's Request."
+        ],
+        "skip": [
+          "Query/path parameters, cookies and file uploads."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Read docs/requests.md from the encode/starlette repository: line 27 explains passing `receive` to check for client disconnects; line 136 shows `disconnected = await request.is_disconnected()`."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "abort handles every state; no-op for finished/unknown"
+          },
+          {
+            "path": "folio/server/bridge.py",
+            "action": "edit",
+            "note": "drop streams on abort"
+          },
+          {
+            "path": "tests/engine/test_abort_states.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def abort(self, request_id: str) -> None:\n    \"\"\"WAITING/PREEMPTED: remove from queue; RUNNING: free blocks + runner state; FINISHED/unknown: no-op.\"\"\"",
+        "tasks": [
+          {
+            "id": "states",
+            "text": "Make `abort` handle WAITING, RUNNING and PREEMPTED (and be a no-op otherwise).",
+            "minutes": 9
+          },
+          {
+            "id": "bridge",
+            "text": "Drop the RequestStream on abort in the bridge.",
+            "minutes": 4
+          },
+          {
+            "id": "unit",
+            "text": "Test each state on a tiny pool: blocks returned, one abort output, conservation.",
+            "minutes": 11
+          },
+          {
+            "id": "churn",
+            "text": "Add random aborts to the randomized invariant test (B-W7-D4).",
+            "minutes": 7
+          },
+          {
+            "id": "http",
+            "text": "HTTP test: close 5 of 10 streams mid-way; afterwards stats show none of them and free blocks are as expected.",
+            "minutes": 9
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/engine.py (abort sketch)",
+            "lang": "python",
+            "code": "    def abort(self, request_id: str) -> None:\n        seq = self.seqs.get(request_id)\n        if seq is None or seq.is_finished:\n            return                                            # unknown or already finished: no-op\n        sched = self.scheduler\n        if seq in sched.running:\n            sched.running.remove(seq)\n            # TODO: free blocks (block manager) and runner state\n        elif seq in sched.waiting:                            # WAITING or PREEMPTED\n            sched.waiting.remove(seq)\n        seq.set_status(SequenceStatus.FINISHED_ABORTED)\n        seq.finish_time = self.clock()\n        self._aborted.append(seq)                             # final output emitted on the next step()\n"
+          }
+        ],
+        "acceptance": [
+          "Aborting a request in any live state returns its blocks and emits exactly one abort output.",
+          "Aborting finished or unknown requests does nothing.",
+          "Random aborts don't break any invariant; the HTTP test shows closed streams fully cleaned up. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_abort_waiting",
+            "cases": "Pool full, r3 waiting → abort → removed from waiting; free blocks unchanged; one abort output."
+          },
+          {
+            "name": "test_abort_running",
+            "cases": "r1 running with 3 blocks → abort → 3 blocks freed; check() passes."
+          },
+          {
+            "name": "test_abort_preempted",
+            "cases": "Force a preemption of r2, abort it while PREEMPTED → removed from waiting; no double free."
+          },
+          {
+            "name": "test_abort_finished_noop",
+            "cases": "Abort after a request finished → no exception, no extra output."
+          },
+          {
+            "name": "test_http_disconnects_clean",
+            "cases": "10 streams, 5 closed early → stats.running + stats.waiting excludes them within 1 s; num_free_blocks matches."
+          }
+        ],
+        "hints": [
+          "`waiting.remove(seq)` on a deque is O(n); fine at Folio's queue sizes. If profiling shows otherwise, mark aborted sequences and skip them when popping."
+        ]
+      },
+      "git": {
+        "branch": "b/w8d1-abort-states",
+        "commits": [
+          "fix(engine): abort cleanly from waiting, running and preempted states",
+          "fix(server): drop request streams on abort",
+          "test(engine): abort in every state and under churn"
+        ],
+        "pr_title": "fix(engine): airtight aborts (B-W8-D1)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W8-D1 · fix(engine): airtight aborts",
+          "body": "Abort in every state.\n\n- [ ] blocks returned\n- [ ] no-op for finished\n- [ ] HTTP cleanup\n\nMilestone: Week 8 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which states hold KV blocks when an abort arrives?",
+          "a": "Only RUNNING. WAITING never had blocks and PREEMPTED had them freed at preemption."
+        },
+        {
+          "kind": "why",
+          "q": "Why must abort of an already-finished request be a no-op?",
+          "a": "Disconnect detection and normal completion race: the client may hang up just as the last token is produced. Raising or double-freeing in that case would crash or corrupt the engine over a harmless event."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What leaks if the bridge never drops aborted requests' streams?",
+          "a": "Each aborted request leaves a RequestStream (and its queue) in the bridge's dict forever: slow memory growth proportional to the number of disconnects."
+        },
+        {
+          "kind": "apply",
+          "q": "A running request with 37 tokens is aborted. How many blocks return to the free list?",
+          "a": "3 (⌈37/16⌉)."
+        }
+      ],
+      "feynman": "In `notes/b/W8D1.md`, walk through an abort for a request in each state.",
+      "interview": [
+        {
+          "q": "How should an LLM engine handle cancellations?",
+          "a": "Make abort idempotent and state-aware: remove queued (waiting or preempted) requests from the queue; for running ones, remove them from the batch and free their KV blocks and per-request state; treat finished or unknown ids as no-ops to tolerate races. Apply aborts between steps so a forward pass is never interrupted, and test cleanup in every state plus under preemption churn."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W7-D3",
+            "note": "preemption states"
+          },
+          {
+            "id": "C-W3-D5",
+            "note": "disconnect detection"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W8-D5",
+            "note": "overload test relies on clean aborts"
+          }
+        ]
+      }
     },
     {
       "id": "B-W8-D2",
       "track": "B",
       "week": 8,
       "day": 2,
-      "title": "Per-request timeouts and a maximum waiting-queue length",
+      "title": "Request timeouts and a bounded waiting queue",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Under overload, an unbounded queue turns every request into a slow one: latency grows forever and nobody gets served well. Today you bound the system: a maximum waiting-queue length and a per-request time limit, so overload degrades into clear, fast refusals instead of endless waits.",
+      "explainer": "**Why bound the queue?** Little's law (Week 4's Bible section): waiting time = queue length ÷ service rate. If requests arrive faster than Folio serves them, an unbounded queue grows without limit, and so does every newcomer's TTFT. Past some point, a request that will wait 2 minutes is worthless to its user anyway. Better to refuse it immediately so the client can retry later or go elsewhere.\n\n**Two limits.**\n- **max_waiting** (`--max-waiting`, e.g. 64): `add_request` raises `QueueFull` when the waiting queue is at the limit. Preempted sequences re-entering the queue don't count against it (they were already accepted). Track C turns `QueueFull` into HTTP 429 tomorrow.\n- **request_timeout_s** (`--request-timeout`, e.g. 120): a request that hasn't *finished* within this time since arrival is aborted (finish_reason \"abort\", with a timeout counter in stats). Checked at the top of every `step()`, using the engine's injectable clock, so tests are exact.\n\n**Server-side timeouts, too** (today's reading). Python's `asyncio.timeout()` context manager (and `asyncio.wait_for`) cancel an await if it takes too long. Track C can wrap the wait for a request's *first* token with a TTFT timeout as a second safety net, independent of the engine. Both paths end in the same place: `engine.abort`, which you made airtight yesterday.\n\n**Choosing values.** max_waiting relates to capacity: with a service rate of μ requests/s and an acceptable queueing delay D, max_waiting ≈ μ × D. At 2 requests/s and 10 s acceptable delay, about 20. Make both configurable and record them in `/v1/engine/config`; Week 11's experiments can vary them.\n\n**Tests with the fake clock:**\n- the 65th waiting request raises QueueFull, the 64th doesn't, and admitted/preempted requests don't count;\n- a request older than the timeout is aborted on the next step, its blocks freed, exactly one abort output;\n- a request that finishes just before the deadline is not aborted.",
+      "eighty_twenty": {
+        "focus": [
+          "Little's law: an unbounded queue under overload means unbounded waiting.",
+          "max_waiting → QueueFull at add_request (preempted re-entries exempt); request_timeout_s → abort at the next step.",
+          "asyncio.timeout on the server as a second safety net; values recorded in the config."
+        ],
+        "skip": [
+          "Priority-aware queue eviction.",
+          "Adaptive limits.",
+          "Client retry policies (C's side)."
+        ]
+      },
+      "resource": {
+        "title": "Coroutines and Tasks: Timeouts",
+        "author": "Python documentation",
+        "type": "docs",
+        "url": "https://docs.python.org/3/library/asyncio-task.html#timeouts",
+        "locator": "Section \"Timeouts\" (asyncio.timeout, asyncio.timeout_at, asyncio.wait_for).",
+        "minutes": 6,
+        "focus": [
+          "The asyncio.timeout context manager and what it raises.",
+          "Rescheduling a timeout.",
+          "wait_for vs timeout."
+        ],
+        "skip": [
+          "The rest of the page (read in Week 3)."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; section anchor 'timeouts' present (Timeouts, with asyncio.timeout / timeout_at / wait_for)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "max_waiting, request_timeout_s"
+          },
+          {
+            "path": "folio/server/__main__.py",
+            "action": "edit",
+            "note": "--max-waiting, --request-timeout"
+          },
+          {
+            "path": "tests/engine/test_limits.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class QueueFull(RuntimeError): ...\n\nclass LLMEngine:\n    def __init__(self, runner, scheduler=None, tokenizer=None, clock=time.monotonic,\n                 max_waiting: int | None = None, request_timeout_s: float | None = None) -> None: ...",
+        "tasks": [
+          {
+            "id": "queue",
+            "text": "Implement max_waiting → QueueFull in add_request (count only never-admitted requests).",
+            "minutes": 8
+          },
+          {
+            "id": "timeout",
+            "text": "Implement request timeouts at the top of step() via abort; count timeouts in stats.",
+            "minutes": 9
+          },
+          {
+            "id": "flags",
+            "text": "Add the server flags and report both limits in /v1/engine/config.",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below with the fake clock.",
+            "minutes": 13
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR.",
+            "minutes": 5
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/engine.py (limits sketch)",
+            "lang": "python",
+            "code": "    def add_request(self, request_id, prompt_token_ids, params, arrival_time=None):\n        if self.max_waiting is not None:\n            new_waiting = sum(1 for s in self.scheduler.waiting if s.status is SequenceStatus.WAITING)\n            if new_waiting >= self.max_waiting:\n                raise QueueFull(f\"waiting queue is full ({self.max_waiting})\")\n        ...\n\n    def _expire_timeouts(self) -> None:\n        if self.request_timeout_s is None:\n            return\n        now = self.clock()\n        for seq in list(self.seqs.values()):\n            if not seq.is_finished and now - seq.arrival_time > self.request_timeout_s:\n                # TODO: self.abort(seq.request_id); self._timeouts += 1\n                ...\n"
+          }
+        ],
+        "acceptance": [
+          "The (max_waiting + 1)th never-admitted request raises QueueFull; preempted re-entries never trigger it.",
+          "Requests exceeding request_timeout_s are aborted on the next step with blocks freed and one abort output.",
+          "Both limits are configurable and reported. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_queue_full",
+            "cases": "max_waiting 3 with no free slots: 3 waiting OK, the 4th raises QueueFull."
+          },
+          {
+            "name": "test_preempted_exempt",
+            "cases": "A preempted sequence re-entering a full waiting queue doesn't raise."
+          },
+          {
+            "name": "test_timeout_aborts",
+            "cases": "Fake clock: timeout 10 s; advance 11 s → next step aborts the request; blocks freed; stats timeouts 1."
+          },
+          {
+            "name": "test_finish_before_deadline",
+            "cases": "A request finishing at 9.9 s with timeout 10 s → reason 'length', not 'abort'."
+          }
+        ],
+        "hints": [
+          "Run timeout expiry before scheduling in step(), so expired sequences free their blocks before admission decisions are made."
+        ]
+      },
+      "git": {
+        "branch": "b/w8d2-limits",
+        "commits": [
+          "feat(engine): bound the waiting queue and time out stale requests",
+          "feat(server): add queue and timeout flags"
+        ],
+        "pr_title": "feat(engine): queue limit and request timeouts (B-W8-D2)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W8-D2 · feat(engine): queue limit and request timeouts",
+          "body": "max_waiting + request_timeout_s.\n\n- [ ] QueueFull\n- [ ] timeouts abort cleanly\n- [ ] flags + config\n\nMilestone: Week 8 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which requests count toward max_waiting?",
+          "a": "Only never-admitted (WAITING) requests; preempted ones re-entering the queue were already accepted and don't count."
+        },
+        {
+          "kind": "why",
+          "q": "Why is refusing a request better than queueing it under sustained overload?",
+          "a": "With arrivals exceeding service, the queue (and every newcomer's wait) grows without bound, so all users get slow, useless responses. Fast refusals keep accepted requests' latency bounded and tell clients to back off or retry."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if timeouts are checked after scheduling in step()?",
+          "a": "Expired sequences keep their blocks during admission, so new requests may be refused or others preempted unnecessarily, and the expired ones run one more step for nothing."
+        },
+        {
+          "kind": "apply",
+          "q": "Service rate 1.5 requests/s; acceptable queueing delay 8 s. Rough max_waiting?",
+          "a": "About 1.5 × 8 = 12."
+        }
+      ],
+      "feynman": "In `notes/b/W8D2.md`, explain with Little's law why bounded queues make an overloaded server better for users.",
+      "interview": [
+        {
+          "q": "How do you keep latency bounded when an inference server is overloaded?",
+          "a": "Bound the admission queue (refuse with 429 when full), time out requests that can't finish within a useful window, and size limits from capacity via Little's law (queue length ≈ service rate × acceptable delay). Refused work fails fast and clients back off, while accepted requests keep predictable latency instead of everyone waiting forever."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W8-D1",
+            "note": "airtight aborts"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W8-D3",
+            "note": "QueueFull → 429"
+          }
+        ]
+      }
     },
     {
       "id": "B-W8-D3",
       "track": "B",
       "week": 8,
       "day": 3,
-      "title": "Backpressure: reject with HTTP 429 when the queue is full",
+      "title": "Backpressure: HTTP 429 with Retry-After",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 35
+      },
+      "why": "When the queue is full, the client needs a clear signal: \"not now, try again in a few seconds\". HTTP 429 with a Retry-After header is the standard way. Today you return it in OpenAI's error format, with a Retry-After estimate based on how fast the engine is actually draining.",
+      "explainer": "**HTTP 429 Too Many Requests** (today's reading, MDN) means the client sent too many requests in a given time. A server may include a **Retry-After** header saying how long to wait (in seconds, or as a date). Well-behaved clients, including the OpenAI SDK, back off and retry on 429. That's **backpressure**: the overload signal travels back to whoever is generating the load.\n\n**OpenAI-compatible error body.** OpenAI's API returns errors as:\n\n```json\n{\"error\": {\"message\": \"Folio is at capacity: 64 requests waiting. Retry in 6 s.\",\n           \"type\": \"server_overloaded\", \"param\": null, \"code\": \"queue_full\"}}\n```\n\nUse the same shape so clients parse it. (Track C formalizes all error responses on C-W8-D2; coordinate the helper.)\n\n**Estimating Retry-After.** A useful hint is roughly how long until the queue has room: `waiting ÷ recent completion rate`. Track completions over the last 30 seconds in the engine (`completions_per_s()`), then\n\n```\nretry_after = clamp(ceil(waiting / max(rate, 0.1)), 1, 60)\n```\n\nA constant (\"retry in 5 s\") also works, but an estimate tied to real drain speed spreads retries out better and avoids synchronized retry storms.\n\n**Where QueueFull surfaces.** `AsyncEngine.generate` applies commands in the loop task, so `add_request` (and its QueueFull) runs inside the loop, not in the HTTP handler. Make the bridge check capacity *synchronously* when the request arrives (ask the engine `can_accept()`, or have the loop resolve a future with success/QueueFull before the handler starts streaming), so the handler can return 429 *before* any stream begins. A 429 after a 200 has already started streaming isn't possible.\n\n**Tests:** fill the queue with slow fake requests; the next HTTP request gets 429, the JSON error body, and a Retry-After between 1 and 60; the OpenAI SDK raises its rate-limit error type for it (with retries disabled in the test).",
+      "eighty_twenty": {
+        "focus": [
+          "429 + Retry-After is the standard overload signal; clients back off (backpressure).",
+          "OpenAI-style error body: {error: {message, type, param, code}}.",
+          "Decide admission before streaming starts; Retry-After ≈ waiting ÷ recent completion rate, clamped to 1–60 s."
+        ],
+        "skip": [
+          "Per-user rate limits.",
+          "Token-bucket rate limiting.",
+          "Load shedding by priority."
+        ]
+      },
+      "resource": {
+        "title": "429 Too Many Requests",
+        "author": "MDN Web Docs",
+        "type": "docs",
+        "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429",
+        "locator": "The status description, \"Status\" and \"Examples\" sections.",
+        "minutes": 4,
+        "focus": [
+          "What 429 means and that Retry-After may accompany it.",
+          "The example response with Retry-After.",
+          "That clients decide how to retry."
+        ],
+        "skip": [
+          "Specifications table."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page; sections Status, Examples, Specifications, See also."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "completions_per_s, can_accept"
+          },
+          {
+            "path": "folio/server/bridge.py",
+            "action": "edit",
+            "note": "admission decided before streaming"
+          },
+          {
+            "path": "folio/server/errors.py",
+            "action": "create",
+            "note": "OpenAI error helper (shared with C-W8-D2)"
+          },
+          {
+            "path": "tests/server/test_backpressure.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "def can_accept(self) -> bool: ...\ndef completions_per_s(self, window_s: float = 30.0) -> float: ...\ndef retry_after_s(waiting: int, rate: float) -> int: ...\ndef openai_error(status: int, message: str, type_: str, code: str | None = None, headers: dict | None = None) -> JSONResponse: ...",
+        "tasks": [
+          {
+            "id": "engine",
+            "text": "Add `completions_per_s` (sliding window of finish times) and `can_accept`.",
+            "minutes": 7
+          },
+          {
+            "id": "bridge",
+            "text": "Make the bridge reject before streaming when the engine can't accept (raise a QueueFull the handler sees).",
+            "minutes": 8
+          },
+          {
+            "id": "http",
+            "text": "Return 429 with the OpenAI error body and Retry-After from both endpoints.",
+            "minutes": 8
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below (HTTP and OpenAI SDK with max_retries=0).",
+            "minutes": 9
+          },
+          {
+            "id": "ship",
+            "text": "Run checks, commit, push, open the PR (reviewer: C).",
+            "minutes": 3
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/server/errors.py",
+            "lang": "python",
+            "code": "\"\"\"OpenAI-compatible error responses.\"\"\"\n\nfrom __future__ import annotations\n\nimport math\n\nfrom fastapi.responses import JSONResponse\n\n\ndef openai_error(status, message, type_, code=None, headers=None) -> JSONResponse:\n    return JSONResponse(status_code=status, headers=headers or {},\n                        content={\"error\": {\"message\": message, \"type\": type_, \"param\": None, \"code\": code}})\n\n\ndef retry_after_s(waiting: int, rate: float) -> int:\n    # TODO: clamp(ceil(waiting / max(rate, 0.1)), 1, 60)\n    raise NotImplementedError\n"
+          }
+        ],
+        "acceptance": [
+          "When the waiting queue is full, both endpoints return 429 before streaming, with an OpenAI-style error body and a Retry-After header in [1, 60].",
+          "The OpenAI SDK raises its rate-limit error for it.",
+          "Retry-After reflects the recent completion rate. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_retry_after",
+            "cases": "waiting 20, rate 4/s → 5; rate 0 → 60 (clamped); waiting 0 → 1."
+          },
+          {
+            "name": "test_429_body_and_header",
+            "cases": "Full queue → status 429; JSON error.code 'queue_full'; Retry-After present."
+          },
+          {
+            "name": "test_sdk_rate_limit_error",
+            "cases": "OpenAI(max_retries=0, http_client=TestClient(app)) → raises openai.RateLimitError."
+          },
+          {
+            "name": "test_accepts_after_drain",
+            "cases": "After requests finish, a new request is accepted (200)."
+          }
+        ],
+        "hints": [
+          "To keep the check race-free, let the loop task decide: generate() submits the command with an asyncio.Future; the loop sets QueueFull or accepted on it; the handler awaits that future before returning the StreamingResponse."
+        ]
+      },
+      "git": {
+        "branch": "b/w8d3-backpressure",
+        "commits": [
+          "feat(server): return 429 with Retry-After when the queue is full",
+          "feat(engine): track completion rate for retry hints"
+        ],
+        "pr_title": "feat(server): backpressure with 429 (B-W8-D3)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W8-D3 · feat(server): backpressure with 429",
+          "body": "429 + Retry-After.\n\n- [ ] before streaming\n- [ ] OpenAI error body\n- [ ] SDK RateLimitError\n\nMilestone: Week 8 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which header tells a client when to retry after a 429?",
+          "a": "Retry-After (seconds or an HTTP date)."
+        },
+        {
+          "kind": "why",
+          "q": "Why compute Retry-After from the completion rate instead of always saying 5 seconds?",
+          "a": "A fixed value makes all refused clients retry at the same moment (a synchronized retry storm) and ignores how fast capacity is actually freeing. An estimate from the drain rate spreads retries and matches reality."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if admission is decided only after the StreamingResponse starts?",
+          "a": "The HTTP status (200) and headers are already sent, so the server can't return 429; the client sees a successful response that then errors mid-stream."
+        },
+        {
+          "kind": "apply",
+          "q": "35 waiting, 7 completions/s. Retry-After?",
+          "a": "ceil(35 / 7) = 5 seconds."
+        }
+      ],
+      "feynman": "In `notes/b/W8D3.md`, explain backpressure with an analogy, then map it to 429 and Retry-After.",
+      "interview": [
+        {
+          "q": "How does an LLM API signal overload to clients?",
+          "a": "Refuse new work with HTTP 429 (Too Many Requests) in the API's standard error format, with a Retry-After header estimated from the current backlog and drain rate, decided before any streaming starts. Clients (e.g. the OpenAI SDK) back off and retry; the server keeps accepted requests' latency bounded."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W8-D2",
+            "note": "QueueFull"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W8-D2",
+            "note": "shared error helper"
+          },
+          {
+            "id": "B-W8-D5",
+            "note": "overload test expects 429s"
+          }
+        ]
+      }
     },
     {
       "id": "B-W8-D4",
       "track": "B",
       "week": 8,
       "day": 4,
-      "title": "Per-step engine stats (running, waiting, free blocks, preemptions) for experiments",
+      "title": "Per-step engine logs for experiments",
       "tier": "Must",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 40
+      },
+      "why": "Track C's charts show what clients experienced; explaining *why* needs the engine's side of the story: batch sizes, free blocks, preemptions, step times, step by step. Today you add a structured per-step log that every experiment can record and analyse.",
+      "explainer": "**What vLLM records** (today's reading). vLLM's metrics design separates per-request metrics (TTFT, TPOT, E2E, measured on the client or front end) from **scheduler stats** sampled each iteration: number of running and waiting requests, KV-cache usage, preemptions, prefix-cache hits. Those iteration-level numbers explain request-level behaviour: a TTFT spike lines up with a full waiting queue; an ITL spike with a large prefill step or a preemption.\n\n**Folio's step log.** With `--step-log path.jsonl`, the engine appends one JSON object per step:\n\n```json\n{\"step\": 1834, \"t\": 412.031, \"kind\": \"D\", \"batch\": 14, \"tokens\": 14, \"duration_s\": 0.0281,\n \"running\": 14, \"waiting\": 6, \"free_blocks\": 112, \"num_blocks\": 4531,\n \"preempted\": 0, \"admitted\": 0, \"finished\": 1, \"aborted\": 0}\n```\n\nJSON Lines (one object per line) is append-only, streamable and trivially loaded with `pandas.read_json(path, lines=True)` or a plain loop. Write with buffering and flush every N steps; never let logging slow the engine noticeably (measure: < 1% of step time).\n\n**Derived engine metrics** (computed from the log, added to results by Track C):\n- KV utilization over time: `1 − free_blocks / num_blocks`;\n- batch size distribution (mean, p50, p90): how full steps really are;\n- prefill share of steps and of time;\n- preemptions per 1,000 tokens (B-W7-D5).\n\n**Tie it to runs.** The server writes the log; `bench.run` passes `--step-log` via a POST to a small endpoint or the server is started with it, and the results file records the log's path and a summary of the derived metrics. On the T4 runs from now on, every results file comes with its step log.\n\n**Keep the format stable.** Add a `\"v\": 1` field and document every key in `docs/benchmarking.md`. Analysis scripts in Weeks 10–11 depend on it.",
+      "eighty_twenty": {
+        "focus": [
+          "Iteration-level scheduler stats explain request-level latency (vLLM's split).",
+          "One JSON object per step (JSON Lines): kind, batch, tokens, duration, running, waiting, free blocks, preemptions…",
+          "Derived metrics: KV utilization, batch-size distribution, prefill share; logging overhead < 1%."
+        ],
+        "skip": [
+          "Prometheus export (/metrics is Stretch).",
+          "Grafana dashboards.",
+          "Distributed tracing."
+        ]
+      },
+      "resource": {
+        "title": "Metrics (design document)",
+        "author": "vLLM documentation",
+        "type": "docs",
+        "url": "https://docs.vllm.ai/en/latest/design/metrics.html",
+        "locator": "Sections \"Objectives\", \"Metrics Overview\" and, under \"Metrics Collection\", \"Scheduler Stats\".",
+        "minutes": 10,
+        "focus": [
+          "The split between server-level and request-level metrics.",
+          "Which scheduler stats are recorded per iteration.",
+          "Why interval calculations (latencies) are measured where they are."
+        ],
+        "skip": [
+          "Prometheus client, multi-process mode, Grafana and the PR history."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Objectives, Background, Metrics Overview, v1 Metrics, …, Metrics Collection, Interval Calculations, Scheduler Stats)."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "folio/engine/steplog.py",
+            "action": "create"
+          },
+          {
+            "path": "folio/engine/engine.py",
+            "action": "edit",
+            "note": "emit step records"
+          },
+          {
+            "path": "folio/bench/steplog_summary.py",
+            "action": "create",
+            "note": "derived metrics (C uses)"
+          },
+          {
+            "path": "tests/engine/test_steplog.py",
+            "action": "create"
+          }
+        ],
+        "signatures": "class StepLogger:\n    def __init__(self, path: str | Path, flush_every: int = 50) -> None: ...\n    def log(self, record: dict) -> None: ...\n    def close(self) -> None: ...\n\ndef summarize_steplog(path: str | Path) -> dict: ...   # kv_utilization mean/max, batch p50/p90, prefill share, preemptions",
+        "tasks": [
+          {
+            "id": "logger",
+            "text": "Implement `StepLogger` (buffered JSONL, v: 1, flush every N, close on shutdown).",
+            "minutes": 8
+          },
+          {
+            "id": "emit",
+            "text": "Emit one record per step from the engine (only when a logger is configured).",
+            "minutes": 8
+          },
+          {
+            "id": "summary",
+            "text": "Implement `summarize_steplog`.",
+            "minutes": 9
+          },
+          {
+            "id": "overhead",
+            "text": "Measure logging overhead on 1,000 fake steps (< 1% of step time) and note it.",
+            "minutes": 5
+          },
+          {
+            "id": "tests",
+            "text": "Write the tests below; document every key in docs/benchmarking.md.",
+            "minutes": 10
+          }
+        ],
+        "starter": [
+          {
+            "path": "folio/engine/steplog.py",
+            "lang": "python",
+            "code": "\"\"\"Append one JSON object per engine step (JSON Lines).\"\"\"\n\nfrom __future__ import annotations\n\nimport json\nfrom pathlib import Path\n\n\nclass StepLogger:\n    def __init__(self, path, flush_every: int = 50) -> None:\n        self.f = open(Path(path), \"a\", buffering=1 << 16)\n        self.flush_every, self.n = flush_every, 0\n\n    def log(self, record: dict) -> None:\n        self.f.write(json.dumps({\"v\": 1, **record}, separators=(\",\", \":\")) + \"\\n\")\n        self.n += 1\n        # TODO: flush every self.flush_every records\n\n    def close(self) -> None:\n        self.f.flush(); self.f.close()\n"
+          }
+        ],
+        "acceptance": [
+          "With --step-log, every step appends one valid JSON line with the documented keys.",
+          "summarize_steplog computes KV utilization, batch-size percentiles, prefill share and preemptions.",
+          "Logging overhead < 1% of step time; keys documented. CI green."
+        ],
+        "tests": [
+          {
+            "name": "test_one_line_per_step",
+            "cases": "Fake engine, 50 steps → 50 lines, each json.loads-able with v == 1."
+          },
+          {
+            "name": "test_summary_values",
+            "cases": "Hand-written 4-line log → known utilization mean, batch p50 and prefill share."
+          },
+          {
+            "name": "test_no_logger_no_file",
+            "cases": "Without --step-log, no file is created and step() makes no logging calls."
+          }
+        ],
+        "hints": [
+          "Get free_blocks from the block manager after the step's allocations, so the record describes the state the step ran with."
+        ]
+      },
+      "git": {
+        "branch": "b/w8d4-step-log",
+        "commits": [
+          "feat(engine): add per-step JSONL engine log",
+          "feat(bench): summarize engine step logs"
+        ],
+        "pr_title": "feat(engine): per-step engine logs (B-W8-D4)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W8-D4 · feat(engine): per-step engine logs",
+          "body": "StepLogger + summary.\n\n- [ ] one line per step\n- [ ] derived metrics\n- [ ] overhead < 1%\n\nMilestone: Week 8 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Name four fields of Folio's step log.",
+          "a": "Any of: step, t, kind (P/D), batch, tokens, duration_s, running, waiting, free_blocks, num_blocks, preempted, admitted, finished, aborted."
+        },
+        {
+          "kind": "why",
+          "q": "Why log engine state per step when the benchmark already measures latency per request?",
+          "a": "Request metrics show *what* users experienced; per-step engine state shows *why* (queue length, KV utilization, prefill steps, preemptions at that moment), which is needed to explain spikes and compare policies."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What breaks if the logger writes and flushes on every step synchronously?",
+          "a": "Disk I/O on every step adds latency to the engine loop, distorting the very timings being measured (especially on slow disks). Buffering and periodic flushes keep overhead negligible."
+        },
+        {
+          "kind": "apply",
+          "q": "free_blocks 900 of 4,531. KV utilization?",
+          "a": "1 − 900/4,531 ≈ 80.1%."
+        }
+      ],
+      "feynman": "In `notes/b/W8D4.md`, explain how you'd use the step log to explain a TTFT spike in one of Track C's charts.",
+      "interview": [
+        {
+          "q": "What would you instrument in an LLM serving engine?",
+          "a": "Per request: TTFT, inter-token latency, end-to-end latency, tokens. Per scheduler iteration: batch size and tokens, step duration, running and waiting counts, KV-cache utilization (free blocks), admissions, preemptions, finishes and aborts, written as structured logs (e.g. JSON Lines) or metrics, cheap enough not to perturb timing. Iteration-level data explains request-level latency."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W7-D5",
+            "note": "preemption counters"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "C-W8-D1",
+            "note": "latency chart annotations"
+          },
+          {
+            "id": "B-W11-D3",
+            "note": "scheduling sweeps analysed from step logs"
+          }
+        ]
+      }
     },
     {
       "id": "B-W8-D5",
       "track": "B",
       "week": 8,
       "day": 5,
-      "title": "Overload stress test; stable under overload",
+      "title": "Overload stress test: stable when pushed past capacity",
       "tier": "Should",
       "kind": "build",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 15,
+        "build_min": 40
+      },
+      "why": "Real servers get pushed past capacity: a burst, a viral demo, a retry storm. The question isn't whether Folio slows down (it will) but whether it stays stable: responsive, under its memory cap, refusing work cleanly, and serving accepted requests to completion. Today you prove it.",
+      "explainer": "**Google's SRE lessons on overload** (today's reading):\n- Capacity isn't a simple \"queries per second\" number; different requests cost different amounts (for Folio: prompt and output lengths).\n- Servers should reject excess work early and cheaply rather than accept it and fail slowly.\n- **Client-side throttling** and well-behaved retries matter as much as server limits; overload errors should tell clients what to do.\n- A server should keep serving what it can under overload instead of collapsing; requests already accepted deserve to finish.\n\n**Folio's overload test.** Run on the T4 (or locally with the tiny model and a tiny pool, scaled down):\n1. Find capacity: the goodput rate from C's sweep (C-W6-D5), say 2 req/s.\n2. Replay BurstGPT at **3× that rate** for 3 minutes, with `--max-waiting 32 --request-timeout 120`.\n3. During the run, poll `/health` every 500 ms and record its latency; poll `/v1/engine/memory` and `/v1/engine/stats`; keep the step log.\n\n**Pass criteria (assertions in the script):**\n- **responsive**: `/health` p99 latency < 100 ms throughout (the event loop never blocks);\n- **bounded memory**: peak allocated ≤ cap;\n- **clean refusals**: every request ends as completed, 429 (queue full), 400 (too large) or timeout; zero 5xx errors, zero hung connections;\n- **accepted work finishes**: accepted requests' completion rate ≥ 99% (excluding timeouts, which are counted separately);\n- **bounded latency for accepted requests**: TTFT p99 of accepted requests stays below `max_waiting / goodput + prefill` (Little's law bound), instead of growing over the run;\n- **no leaks**: after the burst, free blocks return to the full pool and memory returns to the pre-burst level.\n\n**Record and explain.** Write a short report in `docs/design.md` (\"Overload behaviour\") with the numbers and one chart from the step log (waiting queue and free blocks over time, with the 429s marked). This is evidence for a claim most student projects can't make: the system degrades gracefully.",
+      "eighty_twenty": {
+        "focus": [
+          "Overload: reject early and cheaply, keep serving accepted work, tell clients when to retry.",
+          "3× capacity BurstGPT for 3 minutes with queue and timeout limits.",
+          "Assertions: /health p99 < 100 ms, peak ≤ cap, only completed/429/400/timeout outcomes, accepted work finishes, bounded TTFT, no leaks."
+        ],
+        "skip": [
+          "Multi-server load balancing.",
+          "Criticality classes.",
+          "Autoscaling."
+        ]
+      },
+      "resource": {
+        "title": "Site Reliability Engineering, Chapter 21 \"Handling Overload\"",
+        "author": "Google (sre.google)",
+        "type": "article",
+        "url": "https://sre.google/sre-book/handling-overload/",
+        "locator": "Sections \"The Pitfalls of 'Queries per Second'\", \"Per-Customer Limits\", \"Client-Side Throttling\" and \"Handling Overload Errors\".",
+        "minutes": 12,
+        "focus": [
+          "Why request cost varies and QPS is a poor capacity measure.",
+          "Rejecting excess load early vs failing slowly.",
+          "Client-side throttling and how clients should treat overload errors."
+        ],
+        "skip": [
+          "Criticality and utilization-signal details.",
+          "Load from connections."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the chapter; it contains the sections The Pitfalls of \"Queries per Second\", Per-Customer Limits, Client-Side Throttling, Criticality, Utilization Signals, Handling Overload Errors, Deciding to Retry, Load from Connections."
+        }
+      },
+      "implementation": {
+        "files": [
+          {
+            "path": "scripts/overload_test.py",
+            "action": "create"
+          },
+          {
+            "path": "docs/design.md",
+            "action": "edit",
+            "note": "Overload behaviour"
+          }
+        ],
+        "signatures": "async def overload_run(base_url: str, rate: float, duration_s: float, trace_start: int = 0) -> dict:\n    \"\"\"Replay BurstGPT at `rate`, poll /health, stats and memory; return outcome counts, health latencies, memory peak.\"\"\"\n\ndef check_overload(report: dict, cap_bytes: int, ttft_bound_s: float) -> list[str]:\n    \"\"\"Return the list of failed criteria (empty = pass).\"\"\"",
+        "tasks": [
+          {
+            "id": "run",
+            "text": "Write `overload_run` (BurstGPT replay at a given rate + health/stats/memory pollers).",
+            "minutes": 12
+          },
+          {
+            "id": "checks",
+            "text": "Write `check_overload` implementing every pass criterion.",
+            "minutes": 8
+          },
+          {
+            "id": "local",
+            "text": "Run it locally with the tiny model and a tiny pool; fix anything that fails.",
+            "minutes": 10
+          },
+          {
+            "id": "t4",
+            "text": "Run the full version on the T4 (3× goodput); write the Overload behaviour section with numbers and a step-log chart.",
+            "minutes": 8
+          },
+          {
+            "id": "ship",
+            "text": "Commit script, report and results; push; open the PR.",
+            "minutes": 2
+          }
+        ],
+        "starter": [
+          {
+            "path": "scripts/overload_test.py (check sketch)",
+            "lang": "python",
+            "code": "def check_overload(report, cap_bytes, ttft_bound_s) -> list[str]:\n    failed = []\n    if report[\"health_p99_s\"] >= 0.1:\n        failed.append(f\"/health p99 {report['health_p99_s']:.3f}s >= 0.1s\")\n    if report[\"memory\"][\"peak_allocated\"] > cap_bytes:\n        failed.append(\"memory peak above cap\")\n    outcomes = report[\"outcomes\"]                       # counts by: completed, 429, 400, timeout, 5xx, hung\n    if outcomes.get(\"5xx\", 0) or outcomes.get(\"hung\", 0):\n        failed.append(f\"5xx={outcomes.get('5xx', 0)} hung={outcomes.get('hung', 0)}\")\n    # TODO: accepted completion rate >= 0.99; accepted TTFT p99 <= ttft_bound_s; free blocks back to full after\n    return failed\n"
+          }
+        ],
+        "acceptance": [
+          "The overload script passes every criterion locally (tiny model) and on the T4 at 3× goodput.",
+          "docs/design.md has an Overload behaviour section with outcome counts, /health latency, memory peak and a queue/free-blocks chart.",
+          "**Track B Week 8: stable under overload.**"
+        ],
+        "tests": [
+          {
+            "name": "test_check_overload_criteria",
+            "cases": "Synthetic reports: a passing one → []; one with a 5xx → that criterion listed; one with peak > cap → listed."
+          },
+          {
+            "name": "local run (slow)",
+            "cases": "Tiny model, tiny pool, 3× rate for 60 s: check_overload returns []."
+          },
+          {
+            "name": "T4 run (manual)",
+            "cases": "Report JSON committed; criteria pass."
+          }
+        ],
+        "hints": [
+          "Run the pollers as separate asyncio tasks so a slow server response delays only that poller, and record send times so you can measure health latency accurately."
+        ]
+      },
+      "git": {
+        "branch": "b/w8d5-overload-test",
+        "commits": [
+          "test(engine): add overload stress test with pass criteria",
+          "docs(engine): document overload behaviour with measurements"
+        ],
+        "pr_title": "test(engine): stable under overload (B-W8-D5)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W8-D5 · test(engine): stable under overload",
+          "body": "Overload stress test.\n\n- [ ] criteria pass locally and on T4\n- [ ] design.md section\n\nMilestone: Week 8 · Labels: track-b"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "List three pass criteria of the overload test.",
+          "a": "Any three of: /health p99 < 100 ms; memory peak ≤ cap; only completed/429/400/timeout outcomes (no 5xx or hangs); ≥ 99% of accepted requests complete; bounded TTFT for accepted requests; no leaked blocks or memory afterwards."
+        },
+        {
+          "kind": "why",
+          "q": "Why is /health latency during overload an important criterion?",
+          "a": "It shows the event loop never blocks: the server stays responsive to control traffic and new requests even when the engine is saturated. A slow /health means everything (including refusals) is stuck."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "What would accepted requests' TTFT look like without a queue limit at 3× capacity?",
+          "a": "It would grow steadily over the run (queue length growing at ~2× capacity per second), reaching minutes; with max_waiting it plateaus near max_waiting / service rate."
+        },
+        {
+          "kind": "apply",
+          "q": "Goodput 2 req/s, max_waiting 32. Rough TTFT bound for accepted requests (ignoring prefill)?",
+          "a": "32 / 2 = 16 seconds."
+        }
+      ],
+      "feynman": "In `notes/b/W8D5.md`, describe how Folio behaves at 3× capacity and why, using your measured numbers.",
+      "interview": [
+        {
+          "q": "How does your server behave under overload?",
+          "a": "It stays responsive and within its memory cap: it rejects excess requests early with 429 and a Retry-After estimate (bounded queue), times out stale ones, preempts within the KV budget, and completes accepted requests with bounded latency. We verified it by replaying a bursty trace at 3× measured goodput and asserting health latency, memory peak, outcome types, completion rate and post-burst cleanup."
+        }
+      ],
+      "deps": {
+        "needs": [
+          {
+            "id": "B-W8-D3",
+            "note": "429 backpressure"
+          },
+          {
+            "id": "B-W8-D4",
+            "note": "step log"
+          },
+          {
+            "id": "C-W6-D5",
+            "note": "goodput"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W8-D6",
+            "note": "Week 8 milestone"
+          }
+        ]
+      }
     },
     {
       "id": "B-W8-D6",
       "track": "B",
       "week": 8,
       "day": 6,
-      "title": "Integration day",
+      "title": "Integration: all Must items done, INT8 and perplexity, latency and memory charts, tag v0.8",
       "tier": "Must",
       "kind": "integration",
-      "status": "planned"
+      "status": "ready",
+      "time": {
+        "learn_min": 10,
+        "build_min": 50
+      },
+      "why": "Week 8 completes every Must item in the plan: INT8 KV cache with measured perplexity, the memory-cap experiment for FP16 vs INT8, the latency chart, robust serving under overload, and a README backed by reproducible results. Today you verify it on main and tag v0.8.",
+      "resource": {
+        "title": "Semantic Versioning 2.0.0",
+        "author": "semver.org",
+        "type": "docs",
+        "url": "https://semver.org/",
+        "locator": "Sections \"Summary\" and \"Introduction\", plus the FAQ entries \"How should I deal with revisions in the 0.y.z initial development phase?\" and \"How do I know when to release 1.0.0?\".",
+        "minutes": 8,
+        "focus": [
+          "MAJOR.MINOR.PATCH and what each signals.",
+          "What 0.y.z means (initial development; anything may change).",
+          "When a project is ready for 1.0.0."
+        ],
+        "skip": [
+          "The formal specification list and the BNF grammar."
+        ],
+        "verified": {
+          "date": "2026-11-29",
+          "how": "Fetched the page and listed its headings (Summary, Introduction, Semantic Versioning Specification, BNF grammar, Why Use Semantic Versioning?, FAQ with the two named questions)."
+        }
+      },
+      "integration": {
+        "checklist": [
+          {
+            "id": "merge",
+            "text": "Merge approved Week 8 PRs (squash).",
+            "minutes": 8
+          },
+          {
+            "id": "pull-test",
+            "text": "Pull main, reinstall, `pytest -q && ruff check .` (and `pytest -m model` with the weights).",
+            "minutes": 5
+          },
+          {
+            "id": "own",
+            "text": "Run the overload test on main (tiny model locally) and confirm it passes after merges.",
+            "minutes": 7
+          },
+          {
+            "id": "teach",
+            "text": "Teach-back call (agenda below), then 5 minutes deciding what to cut first if Weeks 10–11 slip (see the cut list).",
+            "minutes": 20
+          },
+          {
+            "id": "review",
+            "text": "Review A's INT8 read path (A-W8-D4).",
+            "minutes": 10
+          }
+        ],
+        "teach_back": [
+          "**A (6 min):** INT8 quantization from scale to pool; KIVI's key/value finding vs your measurements; teacher-forced agreement; WikiText-2 FP16 vs INT8 perplexity.",
+          "**B (6 min):** airtight aborts; queue limits, timeouts and 429 with Retry-After; the step log; the overload test's numbers.",
+          "**C (6 min):** the latency chart and goodput; API errors; one command for every chart; the README results; the FP16 vs INT8 memory-cap table."
+        ],
+        "cross_review": "A reviews C's capacity/quality table, B reviews A's INT8 read path, C reviews B's backpressure. Walk the Must list in PLAN.md together and tick each item with a link to its evidence.",
+        "milestone": "**Week 8 milestone: all Must items done.** INT8 KV cache with WikiText-2 FP16 vs INT8 perplexity (A); memory-cap experiment FP16 vs INT8 and the latency chart (C); robust, observable serving under overload (B). C tags **v0.8**, still 0.y.z per today's reading: Weeks 10–11 add the Should items before 1.0."
+      },
+      "git": {
+        "branch": "b/w8d6-week8-wrap",
+        "commits": [
+          "docs(notes): add B-W8-D6 week summary"
+        ],
+        "pr_title": "docs(notes): Week 8 summary (B-W8-D6)",
+        "reviewer": "C",
+        "ci": [
+          "ci / lint (ruff check + ruff format --check)",
+          "ci / unit tests (pytest -m \"not model and not slow\")"
+        ],
+        "issue": {
+          "title": "B-W8-D6 · docs(notes): Week 8 summary",
+          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 8 · Labels: integration"
+        }
+      },
+      "check": [
+        {
+          "kind": "recall",
+          "q": "Which three numbers answer Folio's minimum research question?",
+          "a": "Max simultaneous users under the cap (FP16 vs INT8), the latency at a fixed rate (e.g. TTFT p99), and WikiText-2 perplexity (FP16 vs INT8)."
+        },
+        {
+          "kind": "why",
+          "q": "Why is the release v0.8 and not 1.0.0, even though all Must items are done?",
+          "a": "Semantic versioning reserves 0.y.z for initial development where anything may change; Folio still adds Should items (policies, energy, the grid) and may change interfaces. 1.0 marks the finished, stable project in Week 13."
+        },
+        {
+          "kind": "what-breaks",
+          "q": "If Week 10 slips, what's dropped first according to the cut list?",
+          "a": "Week 12's Stretch items go first; then, in order: energy vs number of users, per-layer quantization error, the scheduling-parameter sweep, the full grid (fall back to a small grid), energy entirely, then the policy comparison."
+        },
+        {
+          "kind": "apply",
+          "q": "Which week comes next, and what is it for?",
+          "a": "Week 9, consolidation: each developer reads and quizzes the other two tracks' code, adds property-based tests, drafts design.md and runs the full stack on Colab."
+        }
+      ],
+      "feynman": "In `notes/b/W8D6.md`, write the half-page project summary you'd give at a mid-project review: what Folio does, what's measured, and what's next.",
+      "deps": {
+        "needs": [
+          {
+            "id": "A-W8-D5",
+            "note": "perplexity"
+          },
+          {
+            "id": "B-W8-D5",
+            "note": "overload test"
+          },
+          {
+            "id": "C-W8-D5",
+            "note": "INT8 memory cap"
+          }
+        ],
+        "unblocks": [
+          {
+            "id": "B-W9-D1",
+            "note": "Week 9 (consolidation) starts from v0.8"
+          }
+        ]
+      }
     },
     {
       "id": "B-W9-D1",
