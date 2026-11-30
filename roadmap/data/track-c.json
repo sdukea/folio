@@ -90,8 +90,8 @@
         "learn_min": 20,
         "build_min": 40
       },
-      "why": "Everything Folio measures is counted in [[token|tokens]]: memory (12,288 bytes of KV cache per token), speed (tokens per second), limits (`max_tokens`) and cost. Before touching any model code, you need to see what a token actually is for Qwen2.5 and why the same sentence can cost very different amounts.\n\n**Track C today:** you own the repo, so before anyone else can open a proper PR you give Folio a Python package, a `pyproject.toml` and a first test.",
-      "explainer": "**Intuition.** A language model can't read letters; it reads a sequence of integers. A [[tokenizer]] chops text into pieces it has seen often (whole common words, fragments of rare ones, punctuation, single digits) and looks each piece up in a fixed vocabulary. Qwen2.5's vocabulary has **151,936** entries.\n\n**Real examples from Qwen2.5's tokenizer:**\n\n| Text | Tokens | Ids |\n|---|---|---|\n| `Hello, world!` | `Hello` `,` ` world` `!` | 9707, 11, 1879, 0 |\n| `unbelievably` | `un` `belie` `vably` | 359, 31798, 88134 |\n| `12345678` | one token per digit | 16 … 23 |\n| `hello` vs ` hello` | different tokens | 14990 vs 23811 |\n\nNotice that the leading space is part of the token (` world`), that numbers split digit by digit, and that a word can become several tokens.\n\n**How the vocabulary is built.** [[bpe|Byte-pair encoding]] starts from the 256 possible bytes and repeatedly merges the most frequent adjacent pair into a new token, until the vocabulary is full. Frequent strings end up as single tokens; rare ones stay split.\n\n**Special tokens.** Some ids aren't text at all. Qwen2.5 uses `<|im_start|>` (151644) and `<|im_end|>` (151645) to mark chat turns, and `<|endoftext|>` (151643). The [[chat-template|chat template]] wraps a conversation in these markers: a one-word user message (\"Hello!\") becomes **31 tokens** once the default system prompt and markers are added. That overhead is real memory and real prefill time on every request.\n\n**Why Folio cares.** A request's size is its token count, not its character count. The scheduler admits requests by tokens, the KV cache grows by 12,288 bytes per token, and every benchmark reports tokens per second. Getting a feel for tokens now makes every later number meaningful.",
+      "why": "Everything Folio measures is counted in [[token|tokens]]: memory (12,288 bytes of [[kv-cache|KV cache]] per token), speed (tokens per second), limits (`max_tokens`) and cost. Before touching any model code, you need to see what a token actually is for Qwen2.5 and why the same sentence can cost very different amounts.\n\n**Track C today:** you own the repo, so before anyone else can open a proper PR you give Folio a Python package, a `pyproject.toml` and a first test.",
+      "explainer": "**Intuition.** A language model can't read letters; it reads a sequence of integers. A [[tokenizer]] chops text into pieces it has seen often (whole common words, fragments of rare ones, punctuation, single digits) and looks each piece up in a fixed vocabulary. Qwen2.5's vocabulary has **151,936** entries.\n\n**Real examples from Qwen2.5's tokenizer:**\n\n| Text | Tokens | Ids |\n|---|---|---|\n| `Hello, world!` | `Hello` `,` ` world` `!` | 9707, 11, 1879, 0 |\n| `unbelievably` | `un` `belie` `vably` | 359, 31798, 88134 |\n| `12345678` | one token per digit | 16 … 23 |\n| `hello` vs ` hello` | different tokens | 14990 vs 23811 |\n\nNotice that the leading space is part of the token (` world`), that numbers split digit by digit, and that a word can become several tokens.\n\n**How the vocabulary is built.** [[bpe|Byte-pair encoding]] starts from the 256 possible bytes and repeatedly merges the most frequent adjacent pair into a new token, until the vocabulary is full. Frequent strings end up as single tokens; rare ones stay split.\n\n**Special tokens.** Some ids aren't text at all. Qwen2.5 uses `<|im_start|>` (151644) and `<|im_end|>` (151645) to mark chat turns, and `<|endoftext|>` (151643). The [[chat-template|chat template]] wraps a conversation in these markers: a one-word user message (\"Hello!\") becomes **31 tokens** once the default system prompt and markers are added. That overhead is real memory and real [[prefill|prefill]] time on every request.\n\n**Why Folio cares.** A request's size is its token count, not its character count. The [[scheduler|scheduler]] admits requests by tokens, the KV cache grows by 12,288 bytes per token, and every benchmark reports tokens per second. Getting a feel for tokens now makes every later number meaningful.",
       "eighty_twenty": {
         "focus": [
           "A token is an integer id for a common chunk of text; the model only ever sees ids.",
@@ -261,12 +261,16 @@
         "needs": [],
         "unblocks": [
           {
-            "id": "C-W1-D2",
-            "note": "CI runs on top of this package"
+            "id": "A-W1-D2",
+            "note": "the package and pytest setup"
           },
           {
             "id": "B-W1-D2",
             "note": "interfaces.py goes inside the folio package"
+          },
+          {
+            "id": "C-W1-D2",
+            "note": "CI runs on top of this package"
           }
         ]
       }
@@ -286,7 +290,7 @@
         "build_min": 40
       },
       "why": "A model turns token ids into vectors at the start and back into token probabilities at the end. Those two ends, the [[embedding]] table and the [[logits]], are the model's interface to the outside world. Understanding them (and [[temperature]]) explains what Folio's sampler does and why Qwen2.5 has no separate output matrix.\n\n**Track C today:** you add the safety net. From tonight, every push and PR is linted and tested automatically, so nobody merges broken code into `main`.",
-      "explainer": "**Embeddings: ids become vectors.** The first layer is a lookup table with one row per vocabulary token. For Qwen2.5-0.5B it has shape **[151,936, 896]**: every token id selects a vector of 896 numbers. A prompt of *T* tokens becomes a matrix of shape `[T, 896]`. The table alone holds 136,134,656 parameters, **27.6% of the whole model**. Directions in this space carry meaning: tokens used in similar contexts end up with similar vectors.\n\n**Unembedding: vectors become scores.** After all 24 layers, each position still holds an 896-number vector. To predict the next token, the model compares that vector with every token's vector by a dot product, giving **151,936 scores**, the logits. Qwen2.5-0.5B **ties** these two ends together: the output step reuses the embedding table (transposed), so there's no separate `lm_head` weight in the checkpoint.\n\n**Softmax: scores become probabilities.** [[softmax|Softmax]] exponentiates each score and divides by the total, so the results are positive and sum to 1. Bigger scores win exponentially.\n\n**Temperature: how sharp.** Dividing the logits by a temperature *T* before softmax changes how peaked the distribution is. For three tokens with logits [2.0, 1.0, 0.1]:\n\n| T | probabilities |\n|---|---|\n| 1.0 | 0.659, 0.242, 0.099 |\n| 0.5 | 0.864, 0.117, 0.019 (sharper) |\n| 2.0 | 0.502, 0.304, 0.194 (flatter) |\n\n*T* → 0 approaches always picking the top token ([[greedy-decoding|greedy]]). Qwen2.5-Instruct's `generation_config.json` defaults to temperature 0.7, top_p 0.8 and top_k 20: mildly creative. Folio's correctness tests use greedy, so outputs are deterministic and comparable.\n\n**In Folio.** `SamplingParams.temperature` (Track B, today) carries this knob from the API request to the [[sampler]] (Track A, Week 4), which applies it to exactly these logits.",
+      "explainer": "**Embeddings: ids become vectors.** The first layer is a lookup table with one row per vocabulary token. For [[qwen|Qwen2.5-0.5B]] it has shape **[151,936, 896]**: every token id selects a vector of 896 numbers. A prompt of *T* tokens becomes a matrix of shape `[T, 896]`. The table alone holds 136,134,656 parameters, **27.6% of the whole model**. Directions in this space carry meaning: tokens used in similar contexts end up with similar vectors.\n\n**Unembedding: vectors become scores.** After all 24 layers, each position still holds an 896-number vector. To predict the next token, the model compares that vector with every token's vector by a dot product, giving **151,936 scores**, the logits. Qwen2.5-0.5B **ties** these two ends together: the output step reuses the embedding table (transposed), so there's no separate `lm_head` weight in the checkpoint.\n\n**Softmax: scores become probabilities.** [[softmax|Softmax]] exponentiates each score and divides by the total, so the results are positive and sum to 1. Bigger scores win exponentially.\n\n**Temperature: how sharp.** Dividing the logits by a temperature *T* before softmax changes how peaked the distribution is. For three tokens with logits [2.0, 1.0, 0.1]:\n\n| T | probabilities |\n|---|---|\n| 1.0 | 0.659, 0.242, 0.099 |\n| 0.5 | 0.864, 0.117, 0.019 (sharper) |\n| 2.0 | 0.502, 0.304, 0.194 (flatter) |\n\n*T* → 0 approaches always picking the top token ([[greedy-decoding|greedy]]). Qwen2.5-Instruct's `generation_config.json` defaults to temperature 0.7, top_p 0.8 and top_k 20: mildly creative. Folio's correctness tests use greedy, so outputs are deterministic and comparable.\n\n**In Folio.** `SamplingParams.temperature` (Track B, today) carries this knob from the API request to the [[sampler]] (Track A, Week 4), which applies it to exactly these logits.",
       "eighty_twenty": {
         "focus": [
           "The embedding table is [151,936, 896]; looking up rows turns ids into vectors.",
@@ -476,7 +480,7 @@
         "learn_min": 20,
         "build_min": 40
       },
-      "why": "[[attention|Attention]] is the one operation where tokens exchange information, and it's what the KV cache exists to speed up. Every later component (the KV cache, paged memory, batching masks) only makes sense once you can picture queries, keys and values moving through it.\n\n**Track C today:** you make the repo pleasant and consistent to work in: VS Code settings, PR and issue templates, ownership rules and contribution notes.",
+      "why": "[[attention|Attention]] is the one operation where tokens exchange information, and it's what the KV cache exists to speed up. Every later component (the KV cache, paged memory, [[batching|batching]] masks) only makes sense once you can picture queries, keys and values moving through it.\n\n**Track C today:** you make the repo pleasant and consistent to work in: VS Code settings, PR and issue templates, ownership rules and contribution notes.",
       "explainer": "**Intuition.** Read the sentence \"the fluffy blue creature\". To understand \"creature\", it helps to look back at \"fluffy\" and \"blue\". Attention lets each token ask a question of the earlier tokens and pull in information from the ones that answer best.\n\n**Mechanics, for one head.** Each token's 896-number vector is multiplied by three learned matrices to get three 64-number vectors ([[query-key-value|Q, K, V]]):\n- the **query**: what this token is looking for;\n- the **key**: what this token offers to others;\n- the **value**: the information it passes on if chosen.\n\nFor a 5-token prompt, `q`, `k` and `v` each have shape `[5, 64]`. Then:\n\n```\nscores  = q @ k.T / sqrt(64)        # [5, 5]: how well each query matches each key\nscores  = scores + causal_mask      # -inf above the diagonal: no peeking ahead\nweights = softmax(scores, dim=-1)   # each row sums to 1\nout     = weights @ v               # [5, 64]: a weighted mix of earlier values\n```\n\nThe division by √64 = 8 keeps the scores from growing with the vector size, which would make softmax too peaked.\n\n**The [[causal-mask|causal mask]].** Row *i* of `scores` may only use keys 0…*i*. During generation, later tokens don't exist yet, so the model is trained never to look at them. Entries above the diagonal are set to −∞ before softmax, which turns them into exactly 0 weight.\n\n**Why this matters for Folio.** Look at what a *new* token needs: its own query, plus the keys and values of **every earlier token**. Those earlier keys and values never change. Storing them instead of recomputing them is the [[kv-cache|KV cache]], and storing them efficiently for many users is what most of Folio is about.\n\nQwen2.5-0.5B runs this in 14 heads per layer, across 24 layers. Tomorrow covers how those heads share keys and values.",
       "eighty_twenty": {
         "focus": [
@@ -686,7 +690,7 @@
         "build_min": 40
       },
       "why": "Qwen2.5-0.5B uses 14 query heads but only 2 key/value heads. That single design choice ([[gqa|grouped-query attention]]) shrinks the KV cache 7×, and it's why serving many users on a small device is possible at all. Today you also see how attention fits into a full [[transformer-block|decoder block]].\n\n**Track C today:** you switch on the rules that keep `main` healthy (branch protection) and set up the board, milestones and labels the team will use every day.",
-      "explainer": "**Many heads.** One attention pattern can only capture one kind of relationship at a time. So each layer runs several heads in parallel, each with its own projections, on its own 64-number slice: Qwen2.5-0.5B has 896 ÷ 64 = **14 query heads** per layer. Their outputs are concatenated back to 896 numbers and mixed by an output matrix (`o_proj`).\n\n**Sharing keys and values.** In plain [[mha|multi-head attention]], every head also has its own keys and values. But K and V are exactly what the KV cache stores, so each extra KV head costs memory for every token of every user. GQA lets groups of query heads share one K/V head:\n\n| Variant | Query heads | KV heads | KV cache per token (Qwen2.5-0.5B, FP16) |\n|---|---|---|---|\n| MHA | 14 | 14 | 86,016 B |\n| **GQA (actual)** | **14** | **2** | **12,288 B** |\n| MQA (all share one) | 14 | 1 | 6,144 B |\n\nEach of Qwen's 2 KV heads serves a group of 7 query heads. In code, the 2 K/V heads are repeated 7 times (`repeat_kv`) so every query head has a partner. Studies (the GQA paper, Llama 2) found GQA keeps quality close to MHA, while MQA can lose some.\n\n**The decoder block.** One layer of Qwen2 is:\n\n```\nh = x + Attention(RMSNorm(x))      # tokens exchange information\ny = h + MLP(RMSNorm(h))            # each token is processed on its own\n```\n\nThe `x + …` additions are [[residual-connection|residual connections]]: each sub-layer adds a correction to the stream instead of replacing it. [[rmsnorm|RMSNorm]] rescales each vector before the sub-layer. The MLP ([[swiglu|SwiGLU]]) widens each token to 4,864 numbers and back.\n\n**Real parameter counts per block:** attention 1,836,160 (q/o 802,816 each, k/v 114,688 each, plus biases on q, k and v), MLP 13,074,432, norms 1,792: **14,912,384** in total, × 24 blocks = 357.9 M. The MLP holds 88% of each block.",
+      "explainer": "**Many heads.** One attention pattern can only capture one kind of relationship at a time. So each layer runs several heads in parallel, each with its own projections, on its own 64-number slice: Qwen2.5-0.5B has 896 ÷ 64 = **14 query heads** per layer. Their outputs are concatenated back to 896 numbers and mixed by an output matrix (`o_proj`).\n\n**Sharing keys and values.** In plain [[mha|multi-head attention]], every head also has its own keys and values. But K and V are exactly what the KV cache stores, so each extra KV head costs memory for every token of every user. GQA lets groups of query heads share one K/V head:\n\n| Variant | Query heads | KV heads | KV cache per token (Qwen2.5-0.5B, [[fp16|FP16]]) |\n|---|---|---|---|\n| MHA | 14 | 14 | 86,016 B |\n| **GQA (actual)** | **14** | **2** | **12,288 B** |\n| MQA (all share one) | 14 | 1 | 6,144 B |\n\nEach of Qwen's 2 KV heads serves a group of 7 query heads. In code, the 2 K/V heads are repeated 7 times (`repeat_kv`) so every query head has a partner. Studies (the GQA paper, Llama 2) found GQA keeps quality close to MHA, while MQA can lose some.\n\n**The decoder block.** One layer of Qwen2 is:\n\n```\nh = x + Attention(RMSNorm(x))      # tokens exchange information\ny = h + MLP(RMSNorm(h))            # each token is processed on its own\n```\n\nThe `x + …` additions are [[residual-connection|residual connections]]: each sub-layer adds a correction to the stream instead of replacing it. [[rmsnorm|RMSNorm]] rescales each vector before the sub-layer. The MLP ([[swiglu|SwiGLU]]) widens each token to 4,864 numbers and back.\n\n**Real parameter counts per block:** attention 1,836,160 (q/o 802,816 each, k/v 114,688 each, plus biases on q, k and v), MLP 13,074,432, norms 1,792: **14,912,384** in total, × 24 blocks = 357.9 M. The MLP holds 88% of each block.",
       "eighty_twenty": {
         "focus": [
           "14 query heads, 2 KV heads: each KV head serves 7 query heads.",
@@ -1529,12 +1533,12 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W2-D1",
-            "note": "app factory and FakeEngine"
-          },
-          {
             "id": "B-W1-D2",
             "note": "SamplingParams"
+          },
+          {
+            "id": "C-W2-D1",
+            "note": "app factory and FakeEngine"
           }
         ],
         "unblocks": [
@@ -1746,6 +1750,10 @@
           {
             "id": "C-W2-D2",
             "note": "CompletionRequest schema and the non-streaming path"
+          },
+          {
+            "id": "B-W2-D4",
+            "note": "finish_reason values (lands Thursday; FakeEngine's canned 'stop'/'length' stand in until then)"
           }
         ],
         "unblocks": [
@@ -1938,6 +1946,10 @@
       ],
       "deps": {
         "needs": [
+          {
+            "id": "B-W2-D1",
+            "note": "finish_reason comes from the FINISHED_* states"
+          },
           {
             "id": "C-W2-D3",
             "note": "sse_event and the streaming pattern"
@@ -2286,7 +2298,7 @@
         "learn_min": 20,
         "build_min": 38
       },
-      "why": "The server must hold many open streams while the engine works in the background, handing each request its own tokens as they appear. That's an asyncio problem. Today you learn the three pieces you need (event loop, tasks, queues) and build `RequestStream`, the per-request channel the bridge uses tomorrow.",
+      "why": "The server must hold many open streams while the engine works in the background, handing each request its own tokens as they appear. That's an asyncio problem. Today you learn the three pieces you need (event loop, tasks, queues) and build `RequestStream`, the per-request channel [[async-bridge|the bridge]] uses tomorrow.",
       "explainer": "**The event loop.** asyncio runs many coroutines on one thread by switching between them whenever one *awaits* something: a network read, a sleep, a queue. Nothing runs in parallel; it just never sits idle waiting. That fits Folio's server: hundreds of HTTP streams mostly waiting for the next token.\n\n**Coroutines and tasks.** An `async def` function returns a coroutine when called; it only runs when awaited or wrapped in a **task**: `asyncio.create_task(coro)` schedules it to run concurrently. The engine loop tomorrow is one long-running task; each HTTP request handler is another.\n\n**Queues: the hand-off.** `asyncio.Queue` is a FIFO for passing items between coroutines:\n- `await q.put(item)` (or `q.put_nowait(item)`) adds an item;\n- `await q.get()` waits until an item is available, without blocking the loop.\n\nSo the engine task can drop each `RequestOutput` into the right request's queue, and that request's handler awaits `q.get()` and streams it. Each request gets its own queue; that's the core of the bridge.\n\n**RequestStream.** A small wrapper with a clear protocol:\n\n```python\nstream = RequestStream(request_id)\nstream.put(output)          # engine side, non-blocking\nstream.finish()             # engine side: no more outputs\nasync for out in stream:    # server side: ends after finish()\n    ...\n```\n\nInternally it's a queue plus a sentinel marking the end, and an `__aiter__`/`__anext__` that raises `StopAsyncIteration` when the sentinel arrives. It also records errors: if the engine fails, `stream.fail(exc)` makes the consumer raise instead of hanging forever.\n\n**The golden rule.** Never call blocking code (a long computation, `time.sleep`, a synchronous model forward) directly in a coroutine: it freezes every other request. Tomorrow you'll run the engine's `step()` in a worker thread for exactly this reason.",
       "eighty_twenty": {
         "focus": [
@@ -2650,12 +2662,12 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W3-D1",
-            "note": "RequestStream"
-          },
-          {
             "id": "B-W2-D3",
             "note": "LLMEngine"
+          },
+          {
+            "id": "C-W3-D1",
+            "note": "RequestStream"
           }
         ],
         "unblocks": [
@@ -3034,6 +3046,10 @@
           {
             "id": "C-W4-D5",
             "note": "baseline numbers use this workload"
+          },
+          {
+            "id": "A-W8-D5",
+            "note": "WikiText-2 preprocessing"
           }
         ]
       }
@@ -3212,22 +3228,30 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W3-D5",
-            "note": "NoCacheRunner (use A's branch until merged)"
-          },
-          {
             "id": "C-W3-D3",
             "note": "lifespan and AsyncEngine"
+          },
+          {
+            "id": "B-W3-D4",
+            "note": "the real-model server streams clean text"
+          },
+          {
+            "id": "A-W3-D5",
+            "note": "NoCacheRunner (use A's branch until merged)"
           }
         ],
         "unblocks": [
+          {
+            "id": "C-W4-D5",
+            "note": "naive baseline numbers"
+          },
           {
             "id": "B-W5-D4",
             "note": "continuous batching through the API"
           },
           {
-            "id": "C-W4-D5",
-            "note": "naive baseline numbers"
+            "id": "B-W8-D1",
+            "note": "disconnect detection"
           }
         ]
       }
@@ -3378,8 +3402,8 @@
         "learn_min": 20,
         "build_min": 38
       },
-      "why": "Every claim Folio makes (\"continuous batching is faster\", \"INT8 fits more users\") will be backed by these numbers. Today you define them precisely and implement them as pure functions over timestamps, so the load generator only has to record when things happened.",
-      "explainer": "**The client's view of one request.** The load generator records three kinds of timestamps (`time.perf_counter()`): when it sent the request, when each streamed chunk arrived, and when the stream ended. Everything else is derived:\n\n- **[[ttft|TTFT]]**: first content chunk − send. Includes queueing, prefill and network. It's what makes a chat feel responsive.\n- **[[itl|ITL]]** (inter-token latencies): the gaps between consecutive chunks. One request has many.\n- **[[tpot|TPOT]]**: (last chunk − first chunk) ÷ (output tokens − 1), the average decode speed this user saw. Worked example: TTFT 0.35 s, E2E 3.00 s, 120 tokens → (3.00 − 0.35) ÷ 119 = **22.3 ms**, about 45 tokens/s.\n- **[[e2e-latency|E2E]]**: last chunk − send.\n\n**Across a run:**\n- **[[throughput|Output throughput]]** = total output tokens ÷ wall-clock duration of the run (tokens/s), and requests completed ÷ duration (requests/s).\n- **[[goodput|Goodput]]** (later, C-W6-D5): requests per second that met TTFT and TPOT targets.\n\n**Tokens vs chunks.** One SSE chunk usually carries one token, but not always: the incremental detokenizer holds back incomplete characters, and the server skips empty deltas. So TPOT should divide by the real token count. OpenAI's API has a standard way to get it in a stream: request `\"stream_options\": {\"include_usage\": true}` and the server sends a final chunk with `usage` before `[DONE]`. Folio's server adds that tomorrow; today's functions take the token count as an input.\n\n**TPOT vs ITL.** TPOT is one number per request (its average); ITL is every gap. A request with smooth 20 ms gaps and one with 19 gaps of 1 ms and one of 400 ms have similar TPOT but feel very different. Report ITL percentiles too.\n\n**Design: pure functions.** `RequestRecord` holds raw timestamps; `ttft(r)`, `tpot(r)`, `itls(r)`, `e2e(r)` compute from it; `aggregate(records, duration)` totals the run. No I/O, no clocks, so every metric is unit-testable with hand-made timestamps.",
+      "why": "Every claim Folio makes (\"[[continuous-batching|continuous batching]] is faster\", \"INT8 fits more users\") will be backed by these numbers. Today you define them precisely and implement them as pure functions over timestamps, so the load generator only has to record when things happened.",
+      "explainer": "**The client's view of one request.** The load generator records three kinds of timestamps (`time.perf_counter()`): when it sent the request, when each streamed chunk arrived, and when the stream ended. Everything else is derived:\n\n- **[[ttft|TTFT]]**: first content chunk − send. Includes queueing, prefill and network. It's what makes a chat feel responsive.\n- **[[itl|ITL]]** (inter-token latencies): the gaps between consecutive chunks. One request has many.\n- **[[tpot|TPOT]]**: (last chunk − first chunk) ÷ (output tokens − 1), the average decode speed this user saw. Worked example: TTFT 0.35 s, E2E 3.00 s, 120 tokens → (3.00 − 0.35) ÷ 119 = **22.3 ms**, about 45 tokens/s.\n- **[[e2e-latency|E2E]]**: last chunk − send.\n\n**Across a run:**\n- **[[throughput|Output throughput]]** = total output tokens ÷ wall-clock duration of the run (tokens/s), and requests completed ÷ duration (requests/s).\n- **[[goodput|Goodput]]** (later, C-W6-D5): requests per second that met TTFT and TPOT targets.\n\n**Tokens vs chunks.** One SSE chunk usually carries one token, but not always: the incremental detokenizer holds back incomplete characters, and the server skips empty deltas. So TPOT should divide by the real token count. OpenAI's API has a standard way to get it in a stream: request `\"stream_options\": {\"include_usage\": true}` and the server sends a final chunk with `usage` before `[DONE]`. Folio's server adds that tomorrow; today's functions take the token count as an input.\n\n**TPOT vs ITL.** TPOT is one number per request (its average); ITL is every gap. A request with smooth 20 ms gaps and one with 19 gaps of 1 ms and one of 400 ms have similar TPOT but feel very different. Report ITL [[percentile|percentiles]] too.\n\n**Design: pure functions.** `RequestRecord` holds raw timestamps; `ttft(r)`, `tpot(r)`, `itls(r)`, `e2e(r)` compute from it; `aggregate(records, duration)` totals the run. No I/O, no clocks, so every metric is unit-testable with hand-made timestamps.",
       "eighty_twenty": {
         "focus": [
           "Record raw timestamps; derive everything else.",
@@ -3568,7 +3592,7 @@
         "build_min": 40
       },
       "why": "To measure Folio you need a client that sends many streaming requests concurrently and records exactly when every chunk arrives. Today you build that client with httpx's async API, and teach the server OpenAI's `include_usage` option so the client gets exact token counts.",
-      "explainer": "**One request, timed.**\n\n```python\nasync def send(client, url, payload) -> RequestRecord:\n    rec = RequestRecord(request_id=..., send_time=time.perf_counter())\n    async with client.stream(\"POST\", url, json=payload) as resp:\n        async for line in resp.aiter_lines():\n            if not line.startswith(\"data: \"): continue\n            data = line[6:]\n            if data == \"[DONE]\": break\n            chunk = json.loads(data)\n            if chunk.get(\"usage\"): rec.output_tokens = chunk[\"usage\"][\"completion_tokens\"]\n            if has_text(chunk): rec.chunk_times.append(time.perf_counter())\n    return rec\n```\n\nTimestamps are taken the moment each line arrives, and only for chunks that carry text. Errors (connection refused, HTTP 500, timeout) are caught and recorded in the record (`ok=False`), never raised: one failed request must not crash a 500-request benchmark.\n\n**Concurrency.** Many `send` coroutines run at once on one event loop, sharing one `httpx.AsyncClient` (connection pooling). Set its timeout generously (e.g. 600 s for slow CPU runs) and raise `max_connections` above the number of concurrent requests, or requests queue inside the client and corrupt TTFT.\n\n**`include_usage`.** Add to Folio's server: when a streaming request has `\"stream_options\": {\"include_usage\": true}`, send one extra chunk before `[DONE]` with empty `choices` and a `usage` object (`prompt_tokens`, `completion_tokens`, `total_tokens`). This follows OpenAI's convention, so the official SDK understands it too. The engine knows the exact count, and the client no longer has to guess from chunks.\n\n**Testing without a server.** `httpx.ASGITransport(app=app)` lets an `AsyncClient` call the FastAPI app in-process. The load generator's tests run against `create_app(fake=True)` (FakeEngine) or the real engine with a fake model, with no ports and no flakiness.\n\n**Where it goes.** `folio/bench/loadgen.py` holds `send_request` and `run_concurrent(payloads, concurrency)`. Tomorrow adds Poisson arrival times on top.",
+      "explainer": "**One request, timed.**\n\n```python\nasync def send(client, url, payload) -> RequestRecord:\n    rec = RequestRecord(request_id=..., send_time=time.perf_counter())\n    async with client.stream(\"POST\", url, json=payload) as resp:\n        async for line in resp.aiter_lines():\n            if not line.startswith(\"data: \"): continue\n            data = line[6:]\n            if data == \"[DONE]\": break\n            chunk = json.loads(data)\n            if chunk.get(\"usage\"): rec.output_tokens = chunk[\"usage\"][\"completion_tokens\"]\n            if has_text(chunk): rec.chunk_times.append(time.perf_counter())\n    return rec\n```\n\nTimestamps are taken the moment each line arrives, and only for chunks that carry text. Errors (connection refused, HTTP 500, timeout) are caught and recorded in the record (`ok=False`), never raised: one failed request must not crash a 500-request benchmark.\n\n**Concurrency.** Many `send` coroutines run at once on one event loop, sharing one `httpx.AsyncClient` (connection pooling). Set its timeout generously (e.g. 600 s for slow CPU runs) and raise `max_connections` above the number of concurrent requests, or requests queue inside the client and corrupt TTFT.\n\n**`include_usage`.** Add to Folio's server: when a streaming request has `\"stream_options\": {\"include_usage\": true}`, send one extra chunk before `[DONE]` with empty `choices` and a `usage` object (`prompt_tokens`, `completion_tokens`, `total_tokens`). This follows OpenAI's convention, so the official SDK understands it too. The engine knows the exact count, and the client no longer has to guess from chunks.\n\n**Testing without a server.** `httpx.ASGITransport(app=app)` lets an `AsyncClient` call the FastAPI app in-process. The load generator's tests run against `create_app(fake=True)` (FakeEngine) or the real engine with a fake model, with no ports and no flakiness.\n\n**Where it goes.** `folio/bench/loadgen.py` holds `send_request` and `run_concurrent(payloads, concurrency)`. Tomorrow adds [[poisson-arrivals|Poisson]] arrival times on top.",
       "eighty_twenty": {
         "focus": [
           "Timestamp each SSE data line on arrival with perf_counter; only text chunks count.",
@@ -3763,7 +3787,7 @@
         "build_min": 40
       },
       "why": "Real users don't send requests all at once, or at perfectly regular intervals. A benchmark that does either misjudges latency. Today you generate arrival times the standard way, as a Poisson process (with optional burstiness, like vLLM's benchmark), and make the load generator follow them.",
-      "explainer": "**A Poisson process.** If requests arrive independently at an average rate of λ per second, the gaps between arrivals follow an **exponential distribution** with mean 1/λ. Draw gaps `g_i ~ Exponential(1/λ)` and arrival times are their running sum. At λ = 2 requests/s, gaps average 0.5 s, but individual gaps vary a lot: some under 0.1 s, some over 1.5 s. That randomness creates the short bursts and lulls real servers see.\n\n**Why not send everything at once, or every 0.5 s?** All at once measures a worst-case burst, not steady service. A fixed interval never produces bursts, so queues never form and latency looks better than it will be. Poisson is the standard middle ground and what vLLM's `benchmark_serving` uses by default.\n\n**Burstiness, the vLLM way.** vLLM generalizes the exponential to a **gamma distribution** with shape *k* (its `burstiness`) and scale θ = 1 / (λ·k). The mean gap stays 1/λ for any k. The variability changes: the coefficient of variation (std ÷ mean) of the gaps is **1/√k**.\n- k = 1: exponential, CV = 1 (Poisson);\n- k = 0.25: CV = 2, much burstier;\n- k → ∞: CV → 0, nearly regular.\n\nComparing CV values connects to Folio's data: the Azure conversation trace you preprocessed has CV ≈ 1.09 (close to Poisson), while the Azure code trace has CV ≈ 13, far burstier than any gamma with a reasonable k. That's why Track C also replays real traces (BurstGPT next week).\n\n**Seeds.** Use `numpy.random.default_rng(seed)`, a private generator, so the same seed gives the same arrival times on every run.\n\n**Following the schedule.** `run_with_arrivals(payloads, arrival_times)` starts each request's task at `start + arrival_times[i]` using `await asyncio.sleep(...)`, without waiting for earlier requests to finish. That's an **open-loop** benchmark: load doesn't slow down when the server does, exactly as with real users. (A closed-loop benchmark, where each client waits for its reply before sending the next request, hides overload.)",
+      "explainer": "**A Poisson process.** If requests arrive independently at an average rate of λ per second, the gaps between arrivals follow an **exponential distribution** with mean 1/λ. Draw gaps `g_i ~ Exponential(1/λ)` and arrival times are their running sum. At λ = 2 requests/s, gaps average 0.5 s, but individual gaps vary a lot: some under 0.1 s, some over 1.5 s. That randomness creates the short bursts and lulls real servers see.\n\n**Why not send everything at once, or every 0.5 s?** All at once measures a worst-case burst, not steady service. A fixed interval never produces bursts, so queues never form and latency looks better than it will be. Poisson is the standard middle ground and what vLLM's `benchmark_serving` uses by default.\n\n**Burstiness, the vLLM way.** vLLM generalizes the exponential to a **gamma distribution** with shape *k* (its `burstiness`) and scale θ = 1 / (λ·k). The mean gap stays 1/λ for any k. The variability changes: the coefficient of variation (std ÷ mean) of the gaps is **1/√k**.\n- k = 1: exponential, CV = 1 (Poisson);\n- k = 0.25: CV = 2, much burstier;\n- k → ∞: CV → 0, nearly regular.\n\nComparing CV values connects to Folio's data: the Azure conversation trace you preprocessed has CV ≈ 1.09 (close to Poisson), while the Azure code trace has CV ≈ 13, far burstier than any gamma with a reasonable k. That's why Track C also replays real traces (BurstGPT next week).\n\n**Seeds.** Use `numpy.random.default_rng(seed)`, a private generator, so the same seed gives the same arrival times on every run.\n\n**Following the schedule.** `run_with_arrivals(payloads, arrival_times)` starts each request's task at `start + arrival_times[i]` using `await asyncio.sleep(...)`, without waiting for earlier requests to finish. That's an **[[open-loop|open-loop]]** benchmark: load doesn't slow down when the server does, exactly as with real users. (A closed-loop benchmark, where each client waits for its reply before sending the next request, hides overload.)",
       "eighty_twenty": {
         "focus": [
           "Poisson process ⇒ exponential gaps with mean 1/λ; arrival times are the cumulative sum.",
@@ -4113,12 +4137,12 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W4-D1",
-            "note": "metrics"
-          },
-          {
             "id": "C-W1-D5",
             "note": "environment()"
+          },
+          {
+            "id": "C-W4-D1",
+            "note": "metrics"
           }
         ],
         "unblocks": [
@@ -4307,16 +4331,16 @@
       "deps": {
         "needs": [
           {
+            "id": "C-W3-D4",
+            "note": "ShareGPT loader"
+          },
+          {
             "id": "A-W4-D4",
             "note": "CachedRunner"
           },
           {
             "id": "C-W4-D4",
             "note": "results files"
-          },
-          {
-            "id": "C-W3-D4",
-            "note": "ShareGPT loader"
           }
         ],
         "unblocks": [
@@ -4475,7 +4499,7 @@
         "build_min": 40
       },
       "why": "Poisson arrivals are a useful idealization; real traffic is burstier. BurstGPT is a trace of real ChatGPT and GPT-4 requests (timestamps and token counts). Today you replay a window of it against Folio, scaled to a rate your hardware can serve, which is what Track B's memory cap must survive in Week 7.",
-      "explainer": "**What BurstGPT contains.** Each row is one real request to a production service: `Timestamp` (seconds), `Model`, `Request tokens`, `Response tokens`, `Total tokens`, `Log Type`. Folio uses the v1.1 file without failed requests; `scripts/preprocess_data.py` writes `data/processed/burstgpt.parquet` with `t` (seconds since the first request) and the token counts.\n\n**Why replay a trace.** Real arrivals have bursts and lulls that Poisson doesn't capture. The BurstGPT paper's point is exactly that LLM traffic is bursty. Track C's preprocessing already showed the Azure code trace has an inter-arrival coefficient of variation near 13 (Poisson is 1).\n\n**Picking a window.** The trace spans weeks; Folio needs minutes. Choose a window (e.g. the first N requests after an offset, or the densest 10 minutes), and shift times so the window starts at 0.\n\n**Time scaling.** The original rate is far above what a laptop serves. Multiply all times by a factor s so the replay's mean rate hits your target: `s = original_rate / target_rate`. Scaling stretches the gaps uniformly, so the *shape* of bursts (relative timing) is preserved while the average load fits your hardware.\n\n**Turning rows into requests.** Folio doesn't have the original prompts, only their lengths. Two options:\n1. **synthetic prompts of the right length**: repeat a word whose spacing makes one token each. In Qwen's tokenizer `\" hello\"` is a single token (id 23811), so `\"hello\" + \" hello\" × (n − 1)` is exactly n tokens. Response tokens → `max_tokens` (capped, e.g. 256).\n2. ShareGPT prompts matched by length (more realistic text, approximate lengths).\n\nUse option 1 by default: exact lengths matter more than prompt content for memory and latency experiments.\n\n**Output.** `folio/bench/traces.py` returns `(payloads, arrival_times)`, which plug straight into `run_with_arrivals` from Week 4.",
+      "explainer": "**What BurstGPT contains.** Each row is one real request to a production service: `Timestamp` (seconds), `Model`, `Request tokens`, `Response tokens`, `Total tokens`, `Log Type`. Folio uses the v1.1 file without failed requests; `scripts/preprocess_data.py` writes `data/processed/burstgpt.parquet` with `t` (seconds since the first request) and the token counts.\n\n**Why [[trace-replay|replay a trace]].** Real arrivals have bursts and lulls that Poisson doesn't capture. The BurstGPT paper's point is exactly that LLM traffic is bursty. Track C's preprocessing already showed the Azure code trace has an inter-arrival coefficient of variation near 13 (Poisson is 1).\n\n**Picking a window.** The trace spans weeks; Folio needs minutes. Choose a window (e.g. the first N requests after an offset, or the densest 10 minutes), and shift times so the window starts at 0.\n\n**Time scaling.** The original rate is far above what a laptop serves. Multiply all times by a factor s so the replay's mean rate hits your target: `s = original_rate / target_rate`. Scaling stretches the gaps uniformly, so the *shape* of bursts (relative timing) is preserved while the average load fits your hardware.\n\n**Turning rows into requests.** Folio doesn't have the original prompts, only their lengths. Two options:\n1. **synthetic prompts of the right length**: repeat a word whose spacing makes one token each. In Qwen's tokenizer `\" hello\"` is a single token (id 23811), so `\"hello\" + \" hello\" × (n − 1)` is exactly n tokens. Response tokens → `max_tokens` (capped, e.g. 256).\n2. ShareGPT prompts matched by length (more realistic text, approximate lengths).\n\nUse option 1 by default: exact lengths matter more than prompt content for memory and latency experiments.\n\n**Output.** `folio/bench/traces.py` returns `(payloads, arrival_times)`, which plug straight into `run_with_arrivals` from Week 4.",
       "eighty_twenty": {
         "focus": [
           "BurstGPT rows: timestamp + request/response token counts from real traffic.",
@@ -4661,7 +4685,7 @@
         "build_min": 40
       },
       "why": "One benchmark at one rate says little: every system looks fine at low load. The interesting part is how latency grows as load rises, and where it explodes. Today you build a sweep that runs the same workload at several rates and records every point, the input for Folio's latency chart.",
-      "explainer": "**Why sweep.** Throughput rises with request rate until the server saturates; after that, throughput flattens and queues grow without bound, so TTFT shoots up. The knee of that curve is a system's real capacity. Comparing systems at one rate can mislead: below both knees they look the same, above one knee the difference looks infinite.\n\n**The sweep.** For rates r₁ < r₂ < … (e.g. 0.25, 0.5, 1, 2, 4 req/s), run the same workload (same seed, same requests, same cap) with Poisson arrivals at each rate and write one results file per rate:\n\n```\nresults/sweep-<tag>/rate-0.25.json, rate-0.5.json, …\nresults/sweep-<tag>/index.json   # {tag, rates: [...], files: [...], server config}\n```\n\n**Stopping early.** Past the knee, runs get slow and uninformative. Stop the sweep when p99 TTFT exceeds a limit (e.g. 30 s), or the failure rate exceeds 5%, and record why in the index.\n\n**Warm-up and cool-down.** Warm the server up once before the sweep. Between rates, wait until the server is idle (poll `/v1/engine/stats` until running == waiting == 0), so one rate's backlog doesn't leak into the next.\n\n**What the Anyscale post shows** (today's reading): throughput vs latency curves for several engines on the same workload, the standard way to compare serving systems. You'll produce the same kind of curve for Folio's own variants: naive, KV cache, static, continuous.\n\n**Hardware realism.** On a laptop CPU with the real model, the knee may be well below 1 req/s. That's fine: the *shape* is what matters, and the same sweep runs unchanged on Colab's T4 in Week 6.",
+      "explainer": "**Why sweep.** Throughput rises with request rate until the server saturates; after that, throughput flattens and queues grow without bound, so TTFT shoots up. The knee of that curve is a system's real capacity. Comparing systems at one rate can mislead: below both knees they look the same, above one knee the difference looks infinite.\n\n**The sweep.** For rates r₁ < r₂ < … (e.g. 0.25, 0.5, 1, 2, 4 req/s), run the same workload (same seed, same requests, same cap) with Poisson arrivals at each rate and write one results file per rate:\n\n```\nresults/sweep-<tag>/rate-0.25.json, rate-0.5.json, …\nresults/sweep-<tag>/index.json   # {tag, rates: [...], files: [...], server config}\n```\n\n**Stopping early.** Past the knee, runs get slow and uninformative. Stop the sweep when p99 TTFT exceeds a limit (e.g. 30 s), or the failure rate exceeds 5%, and record why in the index.\n\n**[[warmup|Warm-up]] and cool-down.** Warm the server up once before the sweep. Between rates, wait until the server is idle (poll `/v1/engine/stats` until running == waiting == 0), so one rate's backlog doesn't leak into the next.\n\n**What the Anyscale post shows** (today's reading): throughput vs latency curves for several engines on the same workload, the standard way to compare serving systems. You'll produce the same kind of curve for Folio's own variants: naive, KV cache, static, continuous.\n\n**Hardware realism.** On a laptop CPU with the real model, the knee may be well below 1 req/s. That's fine: the *shape* is what matters, and the same sweep runs unchanged on Colab's T4 in Week 6.",
       "eighty_twenty": {
         "focus": [
           "Sweep rates on a fixed workload; find the knee where queues explode.",
@@ -4817,8 +4841,12 @@
             "note": "bench.run"
           },
           {
+            "id": "B-W5-D1",
+            "note": "ITL percentiles in rate sweeps"
+          },
+          {
             "id": "B-W5-D4",
-            "note": "stats endpoint for wait_idle"
+            "note": "stats endpoint for wait_idle (lands Thursday; wait_idle sleeps 5 s between rates until then)"
           }
         ],
         "unblocks": [
@@ -4847,7 +4875,7 @@
         "build_min": 40
       },
       "why": "Track B proved continuous batching wins on step counts with a fake model. Today you measure it on the real model, through the real server, with the batched runner: the third and fourth points of the progression chart, and the first chart-worthy evidence that Folio's scheduler matters.",
-      "explainer": "**The experiment.** Same workload, same arrival process, same hardware; only the scheduler changes:\n- `--scheduler static --max-num-seqs 8`\n- `--scheduler continuous --max-num-seqs 8`\n\nBoth with `--runner batched` (A-W5-D5), so a step really is one forward pass for the whole batch. Run a short rate sweep for each (yesterday's tool) on the same rates.\n\n**What to expect, and why.** At very low rates, requests rarely overlap, so both behave like one-at-a-time serving. As the rate rises:\n- **static** batches wait for their longest member, so short requests finish late and newcomers wait for the whole batch. TTFT rises early; throughput is capped by idle slots.\n- **continuous** refills slots every step, so throughput keeps rising until the batch is full, and TTFT stays low for longer.\n\nThe Databricks post's section on batch size and the latency-throughput trade-off (today's reading) shows the same tension: bigger batches raise throughput but each step gets slower. Continuous batching gets the throughput without making requests wait for others to finish.\n\n**Report.** For each scheduler and rate: output tokens/s, TTFT p50/p99, TPOT p50. In `results/README.md`, add a table and one paragraph: at which rate does static's TTFT p99 exceed, say, 10 s, and where does continuous's? That rate ratio is a concrete, defensible number for the README and resume.\n\n**Keep it reproducible.** Record the server command line in each results file's config (`--scheduler`, `--runner`, `--max-num-seqs`, model path, dtype). Without it, a results file can't be interpreted later.",
+      "explainer": "**The experiment.** Same workload, same arrival process, same hardware; only the scheduler changes:\n- `--scheduler static --max-num-seqs 8`\n- `--scheduler continuous --max-num-seqs 8`\n\nBoth with `--runner batched` (A-W5-D5), so a step really is one forward pass for the whole batch. A's BatchedRunner lands Friday: until it merges, run both with `--runner cached` (the scheduler comparison still holds; only absolute throughput changes) and rerun with `batched` before Saturday's integration. Run a short rate sweep for each (yesterday's tool) on the same rates.\n\n**What to expect, and why.** At very low rates, requests rarely overlap, so both behave like one-at-a-time serving. As the rate rises:\n- **static** batches wait for their longest member, so short requests finish late and newcomers wait for the whole batch. TTFT rises early; throughput is capped by idle slots.\n- **continuous** refills slots every step, so throughput keeps rising until the batch is full, and TTFT stays low for longer.\n\nThe Databricks post's section on batch size and the latency-throughput trade-off (today's reading) shows the same tension: bigger batches raise throughput but each step gets slower. Continuous batching gets the throughput without making requests wait for others to finish.\n\n**Report.** For each scheduler and rate: output tokens/s, TTFT p50/p99, TPOT p50. In `results/README.md`, add a table and one paragraph: at which rate does static's TTFT p99 exceed, say, 10 s, and where does continuous's? That rate ratio is a concrete, defensible number for the README and resume.\n\n**Keep it reproducible.** Record the server command line in each results file's config (`--scheduler`, `--runner`, `--max-num-seqs`, model path, dtype). Without it, a results file can't be interpreted later.",
       "eighty_twenty": {
         "focus": [
           "Change only the scheduler; batched runner for both.",
@@ -4911,7 +4939,7 @@
           },
           {
             "id": "runs",
-            "text": "Run sweeps for static and continuous (batched runner) at the same 3–4 rates.",
+            "text": "Run sweeps for static and continuous (batched runner if merged, else cached) at the same 3–4 rates.",
             "minutes": 16
           },
           {
@@ -5004,8 +5032,8 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W5-D5",
-            "note": "BatchedRunner"
+            "id": "B-W3-D2",
+            "note": "static vs continuous benchmark"
           },
           {
             "id": "B-W4-D2",
@@ -5014,9 +5042,17 @@
           {
             "id": "C-W5-D2",
             "note": "sweeps"
+          },
+          {
+            "id": "A-W5-D5",
+            "note": "BatchedRunner (lands Friday; run with --runner cached until it merges)"
           }
         ],
         "unblocks": [
+          {
+            "id": "B-W5-D4",
+            "note": "the --scheduler and --runner server flags"
+          },
           {
             "id": "C-W5-D4",
             "note": "progression chart points"
@@ -5195,12 +5231,12 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W5-D3",
-            "note": "static and continuous results"
-          },
-          {
             "id": "C-W4-D5",
             "note": "naive and kv-cache results"
+          },
+          {
+            "id": "C-W5-D3",
+            "note": "static and continuous results"
           }
         ],
         "unblocks": [
@@ -5508,16 +5544,16 @@
       "deps": {
         "needs": [
           {
+            "id": "C-W5-D4",
+            "note": "progression chart"
+          },
+          {
             "id": "A-W5-D5",
             "note": "BatchedRunner"
           },
           {
             "id": "B-W5-D5",
             "note": "e2e equality"
-          },
-          {
-            "id": "C-W5-D4",
-            "note": "progression chart"
           }
         ],
         "unblocks": [
@@ -5716,7 +5752,7 @@
         "learn_min": 10,
         "build_min": 40
       },
-      "why": "Folio's central claims are about memory: how many users fit under a cap, how much paging and INT8 save. Those claims need measured memory, not estimates. Today you add a memory monitor to the server and record peak memory in every results file.",
+      "why": "Folio's central claims are about memory: how many users fit under a cap, how much [[paging|paging]] and INT8 save. Those claims need measured memory, not estimates. Today you add a memory monitor to the server and record peak memory in every results file.",
       "explainer": "**Three kinds of memory, three tools.**\n- **CUDA GPU memory (Colab/Kaggle):** PyTorch's caching allocator tracks what it hands out. `torch.cuda.memory_allocated()` is memory held by live tensors; `torch.cuda.memory_reserved()` is what the allocator has taken from the GPU (allocated + cached free space); `torch.cuda.max_memory_allocated()` is the peak since the last `torch.cuda.reset_peak_memory_stats()`. `nvidia-smi` shows more than `reserved`: it includes the CUDA context (often a few hundred MB) that PyTorch doesn't count.\n- **Apple MPS:** `torch.mps.current_allocated_memory()` and `torch.mps.driver_allocated_memory()`.\n- **CPU:** the process's resident set size (RSS), from `psutil.Process().memory_info().rss`. It includes the Python interpreter, libraries and the model weights when running on CPU.\n\n**Which number answers Folio's questions?** For \"does the engine stay under the cap?\", use what PyTorch allocates (`max_memory_allocated` on CUDA): that's what Folio's budget controls (weights + KV pool + activations). Report the CUDA context and `reserved` separately so readers see the full picture.\n\n**Sampling peaks.** Peak counters exist on CUDA; elsewhere you sample. A small background thread samples every 50 ms and keeps the maximum. The server owns the monitor (it measures the *server's* memory, not the benchmark client's):\n\n```\nPOST /v1/engine/memory/reset   → resets peaks (called by bench.run at the start)\nGET  /v1/engine/memory         → {\"device\": \"cuda\", \"allocated\": …, \"reserved\": …,\n                                   \"peak_allocated\": …, \"rss\": …, \"peak_rss\": …}\n```\n\nbench.run fetches it at the end of a run and stores it under `memory` in the results file.\n\n**Known pitfalls.** `torch.cuda.memory_allocated()` only counts the current device; RSS can include memory the OS hasn't reclaimed; the first CUDA call creates the context, so measure after warm-up. psutil's README (today's reading) shows the basic process-memory calls.",
       "eighty_twenty": {
         "focus": [
@@ -5895,6 +5931,10 @@
           {
             "id": "B-W7-D4",
             "note": "cap invariant checked against measured memory"
+          },
+          {
+            "id": "A-W7-D5",
+            "note": "memory measurement methods"
           }
         ]
       }
@@ -5912,7 +5952,7 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Run the same benchmark twice and you get two different numbers. Before claiming continuous batching is 2.5× better, you need to know how much numbers wobble on their own. Today you aggregate repeats into means with confidence intervals and flag runs that are too noisy to trust.",
+      "why": "Run the same benchmark twice and you get two different numbers. Before claiming continuous batching is 2.5× better, you need to know how much numbers wobble on their own. Today you aggregate repeats into means with [[confidence-interval|confidence intervals]] and flag runs that are too noisy to trust.",
       "explainer": "**Run-to-run variation.** Even with identical settings, results vary: CPU frequency scaling, background processes, thermal throttling, Python's garbage collector, network jitter. A single run can't tell a real 5% improvement from noise.\n\n**Summarize repeats.** For a metric measured in *n* repeats (e.g. TTFT p50 from each of 3 runs):\n- **mean** x̄ = Σxᵢ / n (`statistics.fmean`);\n- **sample standard deviation** s (`statistics.stdev`, which divides by n − 1);\n- **coefficient of variation** CV = s / x̄: noise relative to size.\n\n**A 95% confidence interval** for the mean: `x̄ ± t × s / √n`, where *t* comes from Student's t-distribution with n − 1 degrees of freedom. With few repeats, t is large:\n\n| repeats n | t (95%) |\n|---|---|\n| 3 | 4.303 |\n| 5 | 2.776 |\n| 10 | 2.262 |\n\nExample: TTFT p50 over 3 runs = 0.82, 0.88, 0.85 s → x̄ = 0.850, s = 0.030, CI = 0.850 ± 4.303 × 0.030 / √3 = 0.850 ± **0.075** s. With 3 repeats the interval is wide; that's honest. (Folio hard-codes the small t table instead of adding SciPy as a dependency.)\n\n**Comparing two configurations.** If the 95% intervals don't overlap, the difference is very likely real. If they overlap, run more repeats before claiming anything. (Non-overlap is a conservative rule of thumb, not a formal test; it's what Folio's charts will use.)\n\n**A noise gate.** The protocol (C-W6-D1) adds: if any headline metric's CV across repeats exceeds 10%, the configuration is flagged `noisy` in the aggregate and its numbers aren't used for claims until investigated (active benchmarking: what was the machine doing?).\n\n**Aggregate file.** Alongside `<name>-r1.json … -rN.json`, write `<name>.json` with `schema: folio.results/v1`, `repeats: [paths]` and `aggregate: {metric: {mean, stdev, cv, ci95, n}}`. Charts read aggregates and draw error bars.",
       "eighty_twenty": {
         "focus": [
@@ -6104,7 +6144,7 @@
         "build_min": 40
       },
       "why": "Laptops differ; Folio's official numbers come from one GPU type everyone can access: the T4 on Colab or Kaggle. Today you build the notebook that turns a fresh Colab session into a benchmark run following the protocol, and finalize `docs/benchmarking.md` around it.",
-      "explainer": "**Why Colab/Kaggle.** Free T4 GPUs (16 GB, ~320 GB/s) give every teammate identical hardware for official runs, the most important control in the protocol. The trade-offs, from Colab's FAQ: resources aren't guaranteed, usage limits fluctuate, GPU types can vary, and idle or long sessions get disconnected. Plan for interruptions.\n\n**Design for disconnection.**\n- Each configuration writes its results file as soon as it finishes; a sweep never holds results only in memory.\n- Copy `results/` to Google Drive (or download a zip) after every configuration, not at the end.\n- Make sweeps resumable: skip configurations whose results file already exists (`--skip-existing`).\n\n**The notebook, cell by cell** (kept in the repo as a percent-format script, `notebooks/colab_benchmark.py`, convertible to `.ipynb` with jupytext):\n1. Check the GPU: `!nvidia-smi`; assert the name contains \"T4\" (record it; abort if not, unless deliberately overridden).\n2. Clone the repo at a given commit or tag; `pip install -e .`.\n3. Download the model and data: `bash scripts/download_data.sh --model`, then `python scripts/preprocess_data.py`. On Colab, bandwidth is high, so this takes a minute or two.\n4. Start the server in the background with the configuration under test; wait for `/health`.\n5. Run the sweep or repeats with `--skip-existing`; copy results to Drive after each.\n6. Capture `nvidia-smi` and `/v1/engine/memory` at the end.\n7. Stop the server.\n\n**GPU-specific settings.** On CUDA, run the model in FP16 (or BF16 where supported; the T4 lacks fast BF16, so FP16 is the right choice). Record the dtype in the server config. Remember `torch.cuda.synchronize()` is already handled inside the engine's timing (A-W1-D5's lesson).\n\n**Finalize the protocol.** `docs/benchmarking.md` gets an \"Official runs\" section: the notebook, the exact commands, where results go, and how to label laptop (informal) vs T4 (official) results.",
+      "explainer": "**Why Colab/Kaggle.** Free T4 GPUs (16 GB, ~320 GB/s) give every teammate identical hardware for official runs, the most important control in the protocol. The trade-offs, from Colab's FAQ: resources aren't guaranteed, usage limits fluctuate, GPU types can vary, and idle or long sessions get disconnected. Plan for interruptions.\n\n**Design for disconnection.**\n- Each configuration writes its results file as soon as it finishes; a sweep never holds results only in memory.\n- Copy `results/` to Google Drive (or download a zip) after every configuration, not at the end.\n- Make sweeps resumable: skip configurations whose results file already exists (`--skip-existing`).\n\n**The notebook, cell by cell** (kept in the repo as a percent-format script, `notebooks/colab_benchmark.py`, convertible to `.ipynb` with jupytext):\n1. Check the GPU: `!nvidia-smi`; assert the name contains \"T4\" (record it; abort if not, unless deliberately overridden).\n2. Clone the repo at a given commit or tag; `pip install -e .`.\n3. Download the model and data: `bash scripts/download_data.sh --model`, then `python scripts/preprocess_data.py`. On Colab, bandwidth is high, so this takes a minute or two.\n4. Start the server in the background with the configuration under test; wait for `/health`.\n5. Run the sweep or repeats with `--skip-existing`; copy results to Drive after each.\n6. Capture `nvidia-smi` and `/v1/engine/memory` at the end.\n7. Stop the server.\n\n**GPU-specific settings.** On CUDA, run the model in FP16 (or BF16 where supported; the T4 lacks fast BF16, so FP16 is the right choice). Record the dtype in the server config. Remember `torch.cuda.synchronize()` ([[cuda-synchronize|CUDA synchronize]]) is already handled inside the engine's timing (A-W1-D5's lesson).\n\n**Finalize the protocol.** `docs/benchmarking.md` gets an \"Official runs\" section: the notebook, the exact commands, where results go, and how to label laptop (informal) vs T4 (official) results.",
       "eighty_twenty": {
         "focus": [
           "Official numbers: one GPU type (T4), recorded and asserted.",
@@ -6285,8 +6325,8 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Throughput counts every token, even ones that arrived too late to be useful. Real services care about requests that met their latency targets. Today you add SLO attainment and goodput, the metrics Track B's scheduling policies (Week 10) will be judged by.",
-      "explainer": "**Service-level objectives.** An [[slo|SLO]] states what \"fast enough\" means, per request, e.g.:\n- TTFT ≤ 2 s (the answer starts promptly), and\n- TPOT ≤ 100 ms (it streams at ≥ 10 tokens/s, faster than reading speed).\n\nA request **attains** its SLO if it meets both. **SLO attainment** of a run = attained requests ÷ all requests (failed requests count as not attained).\n\n**Goodput, as DistServe defines it.** DistServe argues serving systems should maximize *goodput*, \"defined as the maximum request rate that can be served adhering to the SLO attainment goal (say, 90%)\". It's a property of a *sweep*, not one run: increase the rate until attainment drops below the goal; the highest rate that still meets it is the goodput. Throughput can keep rising past that point while users' experience collapses; goodput can't.\n\n**Folio reports both:**\n- per run: `slo_attainment` and `attained_rps` = attained requests ÷ duration (useful within one run);\n- per sweep: `goodput_rps` = the highest tested rate whose attainment ≥ the goal (90% by default), interpolating between the two bracketing rates for a finer estimate.\n\n**Why it matters for Folio's research question.** Memory caps, INT8 and scheduling policies all trade throughput against latency. A configuration that serves 30% more tokens/s but blows TTFT targets under bursts is worse for users. Goodput turns that judgement into one number per configuration, the fairest way to compare them in Week 11's grid.\n\n**SLO values are configuration, not code.** Pass them per run (`--ttft-slo 2 --tpot-slo 0.1`) and record them in the results, because the right targets depend on the use case (a chat UI vs a batch summarizer). DistServe's §2.3 shows why prefill-heavy and decode-heavy applications need different targets, and that prefill and decode phases interfere when they share a GPU: one reason Folio's token budget and policies exist.",
+      "why": "Throughput counts every token, even ones that arrived too late to be useful. Real services care about requests that met their latency targets. Today you add [[slo-attainment|SLO attainment]] and goodput, the metrics Track B's scheduling policies (Week 10) will be judged by.",
+      "explainer": "**Service-level objectives.** An [[slo|SLO]] states what \"fast enough\" means, per request, e.g.:\n- TTFT ≤ 2 s (the answer starts promptly), and\n- TPOT ≤ 100 ms (it streams at ≥ 10 tokens/s, faster than reading speed).\n\nA request **attains** its SLO if it meets both. **SLO attainment** of a run = attained requests ÷ all requests (failed requests count as not attained).\n\n**Goodput, as DistServe defines it.** DistServe argues serving systems should maximize *goodput*, \"defined as the maximum request rate that can be served adhering to the SLO attainment goal (say, 90%)\". It's a property of a *sweep*, not one run: increase the rate until attainment drops below the goal; the highest rate that still meets it is the goodput. Throughput can keep rising past that point while users' experience collapses; goodput can't.\n\n**Folio reports both:**\n- per run: `slo_attainment` and `attained_rps` = attained requests ÷ duration (useful within one run);\n- per sweep: `goodput_rps` = the highest tested rate whose attainment ≥ the goal (90% by default), interpolating between the two bracketing rates for a finer estimate.\n\n**Why it matters for Folio's research question.** Memory caps, INT8 and scheduling policies all trade throughput against latency. A configuration that serves 30% more tokens/s but blows TTFT targets under bursts is worse for users. Goodput turns that judgement into one number per configuration, the fairest way to compare them in Week 11's grid.\n\n**SLO values are configuration, not code.** Pass them per run (`--ttft-slo 2 --tpot-slo 0.1`) and record them in the results, because the right targets depend on the use case (a chat UI vs a batch summarizer). DistServe's §2.3 shows why prefill-heavy and decode-heavy applications need different targets, and that prefill and decode phases interfere when they share a GPU: one reason Folio's [[token-budget|token budget]] and policies exist.",
       "eighty_twenty": {
         "focus": [
           "SLO = per-request targets (e.g. TTFT ≤ 2 s and TPOT ≤ 100 ms); attainment = fraction meeting both.",
@@ -6462,6 +6502,14 @@
         ],
         "unblocks": [
           {
+            "id": "B-W8-D5",
+            "note": "goodput"
+          },
+          {
+            "id": "B-W9-D5",
+            "note": "goodput"
+          },
+          {
             "id": "B-W10-D4",
             "note": "SLO attainment runs"
           },
@@ -6485,7 +6533,7 @@
         "learn_min": 10,
         "build_min": 50
       },
-      "why": "Week 6 builds paged memory from both sides (Track A's tensors, Track B's allocator and tables) plus the benchmark discipline to measure it. They connect for real next week; today you check each half is solid and that the halves agree on the contract: block tables in, slots out.",
+      "why": "Week 6 builds paged memory from both sides (Track A's tensors, Track B's allocator and tables) plus the benchmark discipline to measure it. They connect for real next week; today you check each half is solid and that the halves agree on the contract: [[block-table|block tables]] in, slots out.",
       "resource": {
         "title": "How to re-run failed tests and maintain state between test runs",
         "author": "pytest documentation",
@@ -6620,7 +6668,7 @@
         "build_min": 40
       },
       "why": "\"Paged memory lets more users fit under the same cap\" is Folio's central measurable claim. Before running anything, you define exactly what \"users that fit\" means, how it's measured, what the formula predicts, and which variables change. A sloppy definition would make the memory chart meaningless.",
-      "explainer": "**The question.** Under a fixed memory cap, how many requests can Folio serve *simultaneously*, with paged KV memory vs contiguous (reserved) KV memory?\n\n**Defining \"simultaneous users\".** Send a burst of N identical requests at once (prompt P tokens, exactly O output tokens), with `max_num_seqs` set far above N so the slot limit never binds. Folio can serve N simultaneously if, during the run, **all N run at the same time** (peak `running == N` in engine stats) **with zero preemptions**. The *maximum simultaneous users* is the largest N for which that holds, found by sweeping N.\n\n**Fixed output length.** Real models stop at EOS unpredictably, which would make lengths (and memory use) random. Benchmarks commonly force exact lengths: add `ignore_eos: bool = False` to `SamplingParams` (an `interfaces.py` change all three approve) so the engine keeps generating until `max_tokens`. vLLM's benchmarks use the same option.\n\n**Predictions from the formula** (so the experiment can confirm or refute them). With P = 512, O = 512, each request ends with 1,024 tokens = 64 blocks:\n- **paged** (blocks allocated on demand): 4,531 blocks at a 2 GiB cap ÷ 64 ≈ **70 users** (minus the watermark);\n- **reserved** (each request reserves `max_model_len` = 2,048 tokens up front, emulating per-request contiguous buffers): 4,531 ÷ 128 = **35 users**.\n\nPaging's win here comes from not reserving for tokens that never exist. If requests used their whole 2,048-token budget, the two would tie, which is why the realistic workload matters.\n\n**Variables.**\n- Independent: cap (1.5, 2, 3 GiB), KV mode (paged, reserved), later precision (FP16, INT8; C-W8-D5).\n- Dependent: max simultaneous users; for a fixed N above the limit, preemptions, throughput and TTFT p99.\n- Controls: T4 GPU, FP16, P = 512, O = 512 (`ignore_eos`), max_model_len 2,048, watermark 1%, same commit.\n\n**A second, realistic variant.** ShareGPT prompts with their real output lengths (`ignore_eos`, capped at 1,024) instead of fixed P/O. Here paged's advantage reflects real length variance.\n\n**Write it down.** `docs/experiments/memory-cap.md`: question, definition, predictions, variables, procedure, what would count as surprising. This document *is* the experiment's spec.",
+      "explainer": "**The question.** Under a fixed memory cap, how many requests can Folio serve *simultaneously*, with paged KV memory vs contiguous (reserved) KV memory?\n\n**Defining \"simultaneous users\".** Send a burst of N identical requests at once (prompt P tokens, exactly O output tokens), with `max_num_seqs` set far above N so the slot limit never binds. Folio can serve N simultaneously if, during the run, **all N run at the same time** (peak `running == N` in engine stats) **with zero preemptions**. The *maximum simultaneous users* is the largest N for which that holds, found by sweeping N.\n\n**Fixed output length.** Real models stop at EOS unpredictably, which would make lengths (and memory use) random. Benchmarks commonly force exact lengths: add `ignore_eos: bool = False` to `SamplingParams` (an `interfaces.py` change all three approve) so the engine keeps generating until `max_tokens`. vLLM's benchmarks use the same option.\n\n**Predictions from the formula** (so the experiment can confirm or refute them). With P = 512, O = 512, each request ends with 1,024 tokens = 64 blocks:\n- **paged** (blocks allocated on demand): 4,531 blocks at a 2 GiB cap ÷ 64 ≈ **70 users** (minus the [[watermark|watermark]]);\n- **reserved** (each request reserves `max_model_len` = 2,048 tokens up front, emulating per-request contiguous buffers): 4,531 ÷ 128 = **35 users**.\n\nPaging's win here comes from not reserving for tokens that never exist. If requests used their whole 2,048-token budget, the two would tie, which is why the realistic workload matters.\n\n**Variables.**\n- Independent: cap (1.5, 2, 3 GiB), KV mode (paged, reserved), later precision (FP16, INT8; C-W8-D5).\n- Dependent: max simultaneous users; for a fixed N above the limit, preemptions, throughput and TTFT p99.\n- Controls: T4 GPU, FP16, P = 512, O = 512 (`ignore_eos`), max_model_len 2,048, watermark 1%, same commit.\n\n**A second, realistic variant.** ShareGPT prompts with their real output lengths (`ignore_eos`, capped at 1,024) instead of fixed P/O. Here paged's advantage reflects real length variance.\n\n**Write it down.** `docs/experiments/memory-cap.md`: question, definition, predictions, variables, procedure, what would count as surprising. This document *is* the experiment's spec.",
       "eighty_twenty": {
         "focus": [
           "Max simultaneous users = largest N where all N run at once with zero preemptions (slot limit not binding).",
@@ -6782,6 +6830,10 @@
       "deps": {
         "needs": [
           {
+            "id": "A-W1-D4",
+            "note": "the memory-cap experiment uses them"
+          },
+          {
             "id": "C-W6-D2",
             "note": "memory endpoint"
           },
@@ -6816,7 +6868,7 @@
         "build_min": 40
       },
       "why": "To show what paging buys, Folio needs a fair baseline: the same engine, but with memory managed the old way, where each request reserves room for its maximum length up front. Today you add that mode as a flag, so the comparison changes exactly one thing.",
-      "explainer": "**What the old way does.** Before PagedAttention, serving systems (Orca, FasterTransformer, as described in the Anyscale post and vLLM §3) allocated each request a contiguous KV buffer sized for the maximum possible sequence length when it started. That reservation is held until the request finishes, even if it ends after 50 tokens.\n\n**Emulating it with blocks.** Folio doesn't need a second cache implementation to model that memory behaviour. In **reserved mode**, the BlockManager allocates `num_blocks_for(max_model_len)` blocks for a request **at admission**, all at once, and never allocates more. Admission therefore asks \"are 128 blocks free?\" (for 2,048 tokens) instead of \"are the prompt's blocks free?\". Same engine, same paged runner, same kernels; only the allocation *policy* differs, which is exactly the variable the experiment isolates.\n\nThis captures the main source of waste the vLLM paper identifies (reserved but unused slots). It doesn't capture *external* fragmentation of a real contiguous allocator, so reserved mode is, if anything, slightly generous to the old approach: a conservative baseline.\n\n**What the Anyscale post adds** (today's reading): its \"PagedAttention and vLLM\" section explains how paged memory lets vLLM batch far more sequences than systems with reserved buffers, which shows up directly as higher throughput. Folio's experiment measures the memory side of that claim on edge hardware.\n\n**Flags.** `--kv-mode paged|reserved` and `--max-model-len 2048` (B-W7-D2 added max_model_len). In reserved mode:\n- requests with `prompt + max_tokens > max_model_len` are rejected (they'd overflow their reservation);\n- `may_append` never allocates (the reservation already covers every position);\n- preemption still works (it frees the whole reservation).\n\n**Report it everywhere.** `GET /v1/engine/config` shows `kv_mode`; every results file records it via the server config. A memory chart with an unlabelled baseline is useless.",
+      "explainer": "**What the old way does.** Before [[paged-attention|PagedAttention]], serving systems (Orca, FasterTransformer, as described in the Anyscale post and vLLM §3) allocated each request a contiguous KV buffer sized for the maximum possible sequence length when it started. That reservation is held until the request finishes, even if it ends after 50 tokens.\n\n**Emulating it with blocks.** Folio doesn't need a second cache implementation to model that memory behaviour. In **reserved mode**, the BlockManager allocates `num_blocks_for(max_model_len)` blocks for a request **at admission**, all at once, and never allocates more. Admission therefore asks \"are 128 blocks free?\" (for 2,048 tokens) instead of \"are the prompt's blocks free?\". Same engine, same paged runner, same kernels; only the allocation *policy* differs, which is exactly the variable the experiment isolates.\n\nThis captures the main source of waste the vLLM paper identifies (reserved but unused slots). It doesn't capture *external* [[fragmentation|fragmentation]] of a real contiguous allocator, so reserved mode is, if anything, slightly generous to the old approach: a conservative baseline.\n\n**What the Anyscale post adds** (today's reading): its \"PagedAttention and vLLM\" section explains how paged memory lets vLLM batch far more sequences than systems with reserved buffers, which shows up directly as higher throughput. Folio's experiment measures the memory side of that claim on edge hardware.\n\n**Flags.** `--kv-mode paged|reserved` and `--max-model-len 2048` (B-W7-D2 added max_model_len). In reserved mode:\n- requests with `prompt + max_tokens > max_model_len` are rejected (they'd overflow their reservation);\n- `may_append` never allocates (the reservation already covers every position);\n- [[preemption|preemption]] still works (it frees the whole reservation).\n\n**Report it everywhere.** `GET /v1/engine/config` shows `kv_mode`; every results file records it via the server config. A memory chart with an unlabelled baseline is useless.",
       "eighty_twenty": {
         "focus": [
           "Reserved mode: allocate num_blocks_for(max_model_len) at admission, never grow.",
@@ -6982,7 +7034,7 @@
           },
           {
             "id": "B-W7-D2",
-            "note": "max_model_len"
+            "note": "max_model_len (same day; work from B's branch until it merges)"
           }
         ],
         "unblocks": [
@@ -7161,12 +7213,12 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W7-D2",
-            "note": "reserved mode"
-          },
-          {
             "id": "A-W7-D2",
             "note": "verified paged engine"
+          },
+          {
+            "id": "C-W7-D2",
+            "note": "reserved mode"
           },
           {
             "id": "B-W7-D3",
@@ -7195,7 +7247,7 @@
         "build_min": 40
       },
       "why": "The memory chart is Folio's headline figure: maximum simultaneous users under each cap, paged vs reserved, with the formula's predictions alongside. Today you build it from the experiment's results, following data-visualization principles so it's honest at a glance.",
-      "explainer": "**Chart type.** You're comparing *amounts* (users) across two categorical variables (cap × mode). Claus Wilke's chapter on visualizing amounts recommends **grouped bars**: x = cap (1.5, 2, 3 GiB), two bars per cap (paged, reserved), y = max simultaneous users. Grouping by cap puts the comparison you care about (paged vs reserved at the same cap) side by side.\n\n**Bar charts must start at zero.** Bar length encodes the value; a truncated axis makes a 10% difference look like 3×. If you need to emphasize small differences, use dots, not bars.\n\n**Show the prediction.** Draw the formula's prediction for each bar as a short horizontal tick or an outlined marker on the bar. Readers see immediately that measurement and theory agree (or where they don't). It also signals that the result isn't luck.\n\n**Label values on the bars** (`ax.bar_label`) so readers don't estimate from gridlines. Use the same two colours for paged and reserved in every Folio chart from now on (pick them once in `plots.py`), and a legend that names them in plain words: \"paged (on-demand blocks)\" and \"reserved (max length up front)\".\n\n**Annotate the context.** A subtitle or footnote: \"Qwen2.5-0.5B, FP16 KV cache, T4, 512-token prompts + 512 output tokens, max_model_len 2,048, block size 16\". Without it the numbers can't be interpreted.\n\n**A second panel (optional but strong):** paged/reserved ratio per cap, a single line around 2×, which states the headline claim directly.\n\n**Where it goes.** `results/charts/memory.png` and `.svg`, generated by the same `python -m folio.bench.plots results/charts/spec.json` command as every other chart (add a `memory` entry to the spec). In Week 8 an INT8 bar joins each group.",
+      "explainer": "**Chart type.** You're comparing *amounts* (users) across two categorical variables (cap × mode). Claus Wilke's chapter on visualizing amounts recommends **grouped bars**: x = cap (1.5, 2, 3 GiB), two bars per cap (paged, reserved), y = max simultaneous users. Grouping by cap puts the comparison you care about (paged vs reserved at the same cap) side by side.\n\n**Bar charts must start at zero.** Bar length encodes the value; a truncated axis makes a 10% difference look like 3×. If you need to emphasize small differences, use dots, not bars.\n\n**Show the prediction.** Draw the formula's prediction for each bar as a short horizontal tick or an outlined marker on the bar. Readers see immediately that measurement and theory agree (or where they don't). It also signals that the result isn't luck.\n\n**Label values on the bars** (`ax.bar_label`) so readers don't estimate from gridlines. Use the same two colours for paged and reserved in every Folio chart from now on (pick them once in `plots.py`), and a legend that names them in plain words: \"paged (on-demand blocks)\" and \"reserved (max length up front)\".\n\n**Annotate the context.** A subtitle or footnote: \"Qwen2.5-0.5B, FP16 KV cache, T4, 512-token prompts + 512 output tokens, max_model_len 2,048, [[block-size|block size]] 16\". Without it the numbers can't be interpreted.\n\n**A second panel (optional but strong):** paged/reserved ratio per cap, a single line around 2×, which states the headline claim directly.\n\n**Where it goes.** `results/charts/memory.png` and `.svg`, generated by the same `python -m folio.bench.plots results/charts/spec.json` command as every other chart (add a `memory` entry to the spec). In Week 8 an INT8 bar joins each group.",
       "eighty_twenty": {
         "focus": [
           "Grouped bars: x = cap, bars = paged vs reserved, y = max users; axis starts at zero.",
@@ -7528,12 +7580,12 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W7-D3",
-            "note": "T4 setup"
-          },
-          {
             "id": "C-W6-D3",
             "note": "aggregates"
+          },
+          {
+            "id": "C-W7-D3",
+            "note": "T4 setup"
           }
         ],
         "unblocks": [
@@ -7847,12 +7899,12 @@
             "note": "goodput"
           },
           {
-            "id": "B-W8-D4",
-            "note": "step log"
-          },
-          {
             "id": "A-W7-D2",
             "note": "paged engine"
+          },
+          {
+            "id": "B-W8-D4",
+            "note": "step log (lands Thursday; annotate the knee from /stats now and refine it with step-log summaries once merged)"
           }
         ],
         "unblocks": [
@@ -8049,12 +8101,12 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W8-D3",
-            "note": "QueueFull and the error helper"
-          },
-          {
             "id": "B-W7-D2",
             "note": "RequestTooLarge"
+          },
+          {
+            "id": "B-W8-D3",
+            "note": "QueueFull and the error helper (lands Wednesday; branch from B's branch until it merges)"
           }
         ],
         "unblocks": [
@@ -8078,7 +8130,7 @@
         "learn_min": 10,
         "build_min": 40
       },
-      "why": "Folio now has a progression chart, a memory chart and a latency chart, soon INT8, energy and the research grid. If any of them is assembled by hand, it will drift from the data. Today one command rebuilds every chart from committed results, and a manually triggered workflow proves it works from a clean checkout.",
+      "why": "Folio now has a progression chart, a memory chart and a latency chart, soon INT8, [[energy|energy]] and the research grid. If any of them is assembled by hand, it will drift from the data. Today one command rebuilds every chart from committed results, and a manually triggered workflow proves it works from a clean checkout.",
       "explainer": "**The chart spec is the single source of truth.** `results/charts/spec.json` lists every chart: its type, which results files or sweep indexes it reads, its title and caption, and its output name:\n\n```json\n{\"charts\": [\n  {\"name\": \"progression\", \"type\": \"progression\", \"aggregates\": [\"results/progression-t4/naive.json\", \"...\"]},\n  {\"name\": \"memory\", \"type\": \"memory\", \"indexes\": {\"2GiB/paged\": \"results/memcap/2GiB-paged/index.json\", \"...\": \"...\"}},\n  {\"name\": \"latency\", \"type\": \"latency\", \"sweeps\": {\"paged FP16\": \"results/sweep-paged-t4\"}, \"goodput\": \"auto\"}\n]}\n```\n\n`python -m folio.bench.plots results/charts/spec.json` renders all of them; `--only memory` renders one. Missing inputs produce a clear error naming the file, never a half-drawn chart.\n\n**Validate the spec.** A JSON Schema for the spec (like the roadmap's own schemas) catches typos in chart types and keys before rendering.\n\n**A charts workflow** (today's reading). GitHub Actions workflows can be started by hand with `on: workflow_dispatch` (from the Actions tab or `gh workflow run charts.yml`). The charts workflow:\n1. checks out the repo, installs Python and the package (CPU only; no model needed);\n2. runs the charts command on the committed results;\n3. uploads the generated PNG/SVG files as an artifact.\n\nIt proves charts can be regenerated from a clean checkout with only what's committed: no files on someone's laptop, no hand edits. Run it before every release (Day 6) and compare the artifact with the committed charts.\n\n**Committed charts.** Keep the PNG/SVG files in `results/charts/` (the README embeds them), and regenerate them in the same PR whenever results change. A test in CI checks that the spec validates and that every input file exists (fast, no rendering).",
       "eighty_twenty": {
         "focus": [
@@ -8244,18 +8296,22 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W8-D1",
-            "note": "latency chart"
-          },
-          {
             "id": "C-W7-D4",
             "note": "memory chart"
+          },
+          {
+            "id": "C-W8-D1",
+            "note": "latency chart"
           }
         ],
         "unblocks": [
           {
             "id": "C-W8-D4",
             "note": "README embeds generated charts"
+          },
+          {
+            "id": "B-W10-D5",
+            "note": "charts command"
           }
         ]
       }
@@ -8457,7 +8513,7 @@
         "build_min": 40
       },
       "why": "The last Must item, and half of Folio's research question in one experiment: how many more users fit under a cap when the KV cache is INT8? Today you rerun the memory-cap experiment with `--kv-dtype int8` and add the INT8 bars to the memory chart, next to the quality cost Track A measured.",
-      "explainer": "**What should happen.** INT8 KV takes 6,336 bytes per token instead of 12,288, so a block is 101,376 bytes instead of 196,608. Under the same 2 GiB budget: 8,788 blocks instead of 4,531. With 1,024-token requests (64 blocks): **137 users** predicted with paged INT8, vs 70 with paged FP16. In reserved mode (2,048 tokens = 128 blocks): 68 vs 35.\n\n**The Databricks perspective** (today's reading): quantization reduces the memory needed for a model's weights and KV cache, which lets the same hardware serve larger batches or longer contexts, at some quality risk that must be measured. Folio isolates the KV-cache part on edge-sized memory.\n\n**Runs.** Same protocol and settings as C-W7-D3 (3 caps, P = O = 512 with ignore_eos, max_model_len 2,048, T4, FP16 compute), now with `--kv-dtype int8`, for paged mode (and reserved for completeness). Bisect around the predictions. Each burst's results file records `kv_dtype`.\n\n**The chart.** Memory chart gets a third bar per cap: paged FP16, paged INT8, reserved FP16 (keep reserved INT8 in the results; the chart stays readable with three bars). Prediction ticks on every bar. Caption: KV dtype, model, hardware, workload.\n\n**Connecting capacity to quality.** In `docs/experiments/memory-cap.md`, add a short table that puts the two halves of the trade-off side by side:\n\n| KV dtype | max users @ 2 GiB (paged) | WikiText-2 PPL | teacher-forced agreement |\n|---|---|---|---|\n| FP16 | (C-W7-D3) | (A-W8-D5) | 1.00 |\n| INT8 | (today) | (A-W8-D5) | (A-W8-D4) |\n\nThat table *is* the minimum version of Folio's research question (\"FP16 vs INT8 KV cache under a fixed memory cap: users served vs latency vs perplexity\"). Add one latency point too: TTFT p99 at the FP16 knee rate for both dtypes (INT8 should still be below its own knee there).\n\n**Check the speed cost.** INT8 dequantization adds work per decode step. Record output tokens/s at a fixed N (e.g. 32 users) for FP16 vs INT8 in this experiment; A-W10-D3 profiles it properly.",
+      "explainer": "**What should happen.** INT8 KV takes 6,336 bytes per token instead of 12,288, so a block is 101,376 bytes instead of 196,608. Under the same 2 GiB budget: 8,788 blocks instead of 4,531. With 1,024-token requests (64 blocks): **137 users** predicted with paged INT8, vs 70 with paged FP16. In reserved mode (2,048 tokens = 128 blocks): 68 vs 35.\n\n**The Databricks perspective** (today's reading): [[quantization|quantization]] reduces the memory needed for a model's weights and KV cache, which lets the same hardware serve larger batches or longer contexts, at some quality risk that must be measured. Folio isolates the KV-cache part on edge-sized memory.\n\n**Runs.** Same protocol and settings as C-W7-D3 (3 caps, P = O = 512 with ignore_eos, max_model_len 2,048, T4, FP16 compute), now with `--kv-dtype int8`, for paged mode (and reserved for completeness). Bisect around the predictions. Each burst's results file records `kv_dtype`.\n\n**The chart.** Memory chart gets a third bar per cap: paged FP16, paged INT8, reserved FP16 (keep reserved INT8 in the results; the chart stays readable with three bars). Prediction ticks on every bar. Caption: KV dtype, model, hardware, workload.\n\n**Connecting capacity to quality.** In `docs/experiments/memory-cap.md`, add a short table that puts the two halves of the trade-off side by side:\n\n| KV dtype | max users @ 2 GiB (paged) | WikiText-2 PPL | [[teacher-forced-agreement|teacher-forced agreement]] |\n|---|---|---|---|\n| FP16 | (C-W7-D3) | (A-W8-D5) | 1.00 |\n| INT8 | (today) | (A-W8-D5) | (A-W8-D4) |\n\nThat table *is* the minimum version of Folio's research question (\"FP16 vs INT8 KV cache under a fixed memory cap: users served vs latency vs [[perplexity|perplexity]]\"). Add one latency point too: TTFT p99 at the FP16 knee rate for both dtypes (INT8 should still be below its own knee there).\n\n**Check the speed cost.** INT8 [[dequantization|dequantization]] adds work per decode step. Record output tokens/s at a fixed N (e.g. 32 users) for FP16 vs INT8 in this experiment; A-W10-D3 profiles it properly.",
       "eighty_twenty": {
         "focus": [
           "INT8: 101,376 B per block → 8,788 blocks at 2 GiB; predicted 137 paged users vs 70 FP16.",
@@ -8611,19 +8667,23 @@
       "deps": {
         "needs": [
           {
+            "id": "C-W7-D4",
+            "note": "memory chart"
+          },
+          {
             "id": "A-W8-D4",
             "note": "INT8 read path"
           },
           {
             "id": "A-W8-D5",
-            "note": "perplexity"
-          },
-          {
-            "id": "C-W7-D4",
-            "note": "memory chart"
+            "note": "perplexity (same day; the memory runs don't need it, add the column once A merges)"
           }
         ],
         "unblocks": [
+          {
+            "id": "A-W10-D3",
+            "note": "measured throughput gap"
+          },
           {
             "id": "C-W11-D2",
             "note": "precision axis of the grid"
@@ -8760,6 +8820,14 @@
           {
             "id": "C-W9-D1",
             "note": "Week 9 (consolidation) starts from v0.8"
+          },
+          {
+            "id": "A-W9-D2",
+            "note": "v0.8 server and bench code"
+          },
+          {
+            "id": "B-W9-D2",
+            "note": "v0.8 bench code"
           }
         ]
       }
@@ -8778,7 +8846,7 @@
         "build_min": 40
       },
       "why": "You benchmark a model you didn't write. Today you read Track A's forward pass layer by layer (with an illustrated guide beside you) and the INT8 cache, so you can explain where time and memory go, and why INT8 changes the numbers you measure.",
-      "explainer": "**One forward pass, top to bottom** (`folio/model/qwen2.py`):\n1. embedding lookup (151,936 × 896 table, tied with the output head);\n2. 24 decoder blocks, each: RMSNorm → attention (Q/K/V projections with biases, RoPE on Q and K, GQA with 14 query heads sharing 2 KV heads, cache write and gather) → residual add → RMSNorm → SwiGLU MLP (896 → 4,864 → 896) → residual add;\n3. final RMSNorm and the LM head → logits; for decode, only the last position's logits.\n\n**The illustrated version** (today's reading). Jay Alammar's Illustrated GPT-2 walks through the same structure for GPT-2: token embeddings plus positions, a stack of decoder blocks with masked self-attention, and the output projection. Part 2 shows self-attention step by step, including \"processing one token at a time\" with cached keys and values: exactly the decode path C's TTFT/TPOT measure. Map each picture to the Qwen code (Qwen uses RoPE instead of learned positions, RMSNorm instead of LayerNorm, SwiGLU instead of GELU, and GQA).\n\n**Where C's metrics come from.** TTFT includes the prefill pass over the whole prompt (compute-heavy: big matrix multiplies); TPOT is one decode pass per token (memory-bound: reading 988 MB of weights plus all cached K/V). INT8 shrinks the K/V part of that traffic but adds dequantization work, which is why C-W8-D5 recorded tokens/s for both dtypes.\n\n**Questions for A** might cover: does the prefill compute logits for every prompt position (wasted work)? Where does dequantization happen, and is it per layer per step? What's the activation memory of a 2,048-token prefill?",
+      "explainer": "**One forward pass, top to bottom** (`folio/model/qwen2.py`):\n1. embedding lookup (151,936 × 896 table, tied with the output head);\n2. 24 decoder blocks, each: RMSNorm → attention (Q/K/V projections with biases, [[rope|RoPE]] on Q and K, GQA with 14 query heads sharing 2 KV heads, cache write and gather) → residual add → RMSNorm → SwiGLU MLP (896 → 4,864 → 896) → residual add;\n3. final RMSNorm and the LM head → logits; for decode, only the last position's logits.\n\n**The illustrated version** (today's reading). Jay Alammar's Illustrated GPT-2 walks through the same structure for GPT-2: token embeddings plus positions, a stack of decoder blocks with masked self-attention, and the output projection. Part 2 shows self-attention step by step, including \"processing one token at a time\" with cached keys and values: exactly the decode path C's TTFT/TPOT measure. Map each picture to the Qwen code (Qwen uses RoPE instead of learned positions, RMSNorm instead of LayerNorm, SwiGLU instead of GELU, and GQA).\n\n**Where C's metrics come from.** TTFT includes the prefill pass over the whole prompt (compute-heavy: big matrix multiplies); TPOT is one decode pass per token (memory-bound: reading 988 MB of weights plus all cached K/V). INT8 shrinks the K/V part of that traffic but adds dequantization work, which is why C-W8-D5 recorded tokens/s for both dtypes.\n\n**Questions for A** might cover: does the prefill compute logits for every prompt position (wasted work)? Where does dequantization happen, and is it per layer per step? What's the activation memory of a 2,048-token prefill?",
       "eighty_twenty": {
         "focus": [
           "Embedding → 24 × (RMSNorm, attention with RoPE/GQA/cache, residual, RMSNorm, SwiGLU, residual) → norm → LM head.",
@@ -8946,7 +9014,7 @@
         "build_min": 40
       },
       "why": "Every latency curve you've plotted is shaped by Track B's scheduler. Today you read it, with the Anyscale continuous-batching post beside you, so you can explain each knee and spike in your charts by what the scheduler did.",
-      "explainer": "**Read with your charts open.** For each part of the scheduler, ask which metric it moves:\n- **admission** (FCFS from the waiting queue while blocks and the token budget allow): controls queueing delay → TTFT;\n- **prefill steps vs decode steps** (separate in Folio): a large prefill step stalls all decoding sequences for its duration → ITL p99 spikes;\n- **preemption** (newest first, recompute): a preempted request restarts its prefill later → its TTFT is unaffected but its E2E grows, and other requests' ITL may spike during the recompute;\n- **max_waiting and timeouts**: produce 429s and aborts → the outcome counts in your results.\n\n**The Anyscale post** (today's reading) explains continuous batching with diagrams of static vs continuous batches, and shows throughput and latency results for several systems. Re-read its explanation of why static batching wastes GPU time (finished sequences wait for the longest one) and map it to Folio's progression chart.\n\n**Explain one spike.** Pick the worst ITL p99 point in C-W8-D1's latency chart. Using the step log of that run, find the steps where long gaps happened and check whether each one is a prefill step, a preemption or something else. Write the explanation in your notes: that's the kind of answer that impresses in an interview.\n\n**Questions for B** might cover: does a preempted request keep its original arrival time for FCFS ordering? Can a prefill step contain several prompts? How is the token budget chosen?",
+      "explainer": "**Read with your charts open.** For each part of the scheduler, ask which metric it moves:\n- **admission** ([[fcfs|FCFS]] from the waiting queue while blocks and the token budget allow): controls queueing delay → TTFT;\n- **prefill steps vs decode steps** (separate in Folio): a large prefill step stalls all decoding sequences for its duration → ITL p99 spikes;\n- **preemption** (newest first, recompute): a preempted request restarts its prefill later → its TTFT is unaffected but its E2E grows, and other requests' ITL may spike during the recompute;\n- **max_waiting and timeouts**: produce 429s and aborts → the outcome counts in your results.\n\n**The Anyscale post** (today's reading) explains continuous batching with diagrams of static vs continuous batches, and shows throughput and latency results for several systems. Re-read its explanation of why [[static-batching|static batching]] wastes GPU time (finished sequences wait for the longest one) and map it to Folio's progression chart.\n\n**Explain one spike.** Pick the worst ITL p99 point in C-W8-D1's latency chart. Using the step log of that run, find the steps where long gaps happened and check whether each one is a prefill step, a preemption or something else. Write the explanation in your notes: that's the kind of answer that impresses in an interview.\n\n**Questions for B** might cover: does a preempted request keep its original arrival time for FCFS ordering? Can a prefill step contain several prompts? How is the token budget chosen?",
       "eighty_twenty": {
         "focus": [
           "Map scheduler parts to metrics: admission → TTFT; prefill steps → ITL spikes; preemption → E2E; limits → 429/aborts.",
@@ -9088,12 +9156,12 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W8-D6",
-            "note": "v0.8 scheduler"
-          },
-          {
             "id": "B-W8-D4",
             "note": "step logs"
+          },
+          {
+            "id": "B-W8-D6",
+            "note": "v0.8 scheduler"
           }
         ],
         "unblocks": [
@@ -9295,7 +9363,7 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Track C's decisions decide whether anyone believes Folio's results: the API shape, the async bridge, the metric definitions, the benchmark protocol. Today you record them as ADRs with evidence, so every number in the README has a documented method behind it.",
+      "why": "Track C's decisions decide whether anyone believes Folio's results: the API shape, the async bridge, the metric definitions, the benchmark protocol. Today you record them as [[adr|ADRs]] with evidence, so every number in the README has a documented method behind it.",
       "explainer": "**Architecture Decision Records** (today's reading). Michael Nygard's format records one decision per short entry with four parts:\n- **Context**: the forces at play (constraints, goals, what was known), stated neutrally;\n- **Decision**: what we chose, in active voice (\"We will…\");\n- **Status**: proposed, accepted, superseded (and by which ADR);\n- **Consequences**: everything that follows, good and bad.\n\nFolio adds a fifth line, **Evidence**: the test, results file or chart that supports the decision. An ADR without evidence is an opinion; with it, it's an answer you can defend in an interview.\n\n**Why now.** Week 9 is the middle of the project. The decisions are fresh, the evidence exists, and the team still has four weeks to revisit bad ones. Written later, the context is forgotten and ADRs become justifications after the fact.\n\n**Track C's decisions:** OpenAI-compatible API (vs a custom one); SSE streaming; one loop task with `to_thread` (vs a separate process); metric definitions (TTFT from send time, TPOT excluding the first token); Poisson arrivals plus BurstGPT replay; 3 repeats with 95% CIs; DistServe's goodput definition with a 90% attainment goal; spec-driven charts; the generated README table.\n\n**For evaluation ADRs, the Evidence line matters most:** link to `docs/benchmarking.md`, the reproducibility audit (C-W9-D3) and the tests that pin metric definitions.\n\n**Format in `docs/design.md`.** One section per track, numbered ADRs (A-01, A-02, …), each under 200 words. Link each ADR's Evidence to a path in the repo. Mark anything you'd now decide differently as \"Revisit\" with a reason: that's a strength, not a weakness.",
       "eighty_twenty": {
         "focus": [
@@ -9459,7 +9527,7 @@
         "build_min": 40
       },
       "why": "Buffer slot first. Then the full official suite (progression, memory cap FP16/INT8, latency sweep) from one notebook on a fresh T4 runtime, regenerating every chart from the new results. If it can't run end to end, it's not reproducible yet.",
-      "explainer": "**Catch up first (up to 15 minutes).**\n\n**The suite as one notebook** (`notebooks/full_suite.ipynb`), in cells that each write results incrementally:\n1. setup from the README (install, model, datasets), env check (GPU name, driver, torch, CUDA);\n2. progression: naive → KV cache → static → continuous → paged at the fixed workload;\n3. memory cap: FP16 and INT8, paged and reserved, at the 2 GiB cap (the other caps optional today);\n4. latency sweep: paged FP16 at 4 rates, 1 repeat (official runs keep 3);\n5. `python -m folio.bench.plots results/charts/spec.json` and `python -m folio.bench.report`.\n\n**Time budget.** Estimate each cell's time from earlier runs and print an estimate before starting; the whole notebook should fit in about 90 minutes of T4 time (run it in the background while you do other work). Colab sessions can end unexpectedly, so each cell must be resumable: skip runs whose results file already exists (`--skip-existing`).\n\n**Writing incrementally to Drive** (optional): mount Drive and point `results/` at it, then copy into the repo at the end. Or commit after each cell from the notebook.\n\n**What to compare.** After regenerating, `git diff --stat results/charts/`: charts should change only within CI noise (the reproducibility audit tells you how much). Large changes need an explanation before the PR merges.",
+      "explainer": "**Catch up first (up to 10 minutes).**\n\n**The suite as one notebook** (`notebooks/full_suite.ipynb`), in cells that each write results incrementally:\n1. setup from the README (install, model, datasets), env check (GPU name, driver, torch, CUDA);\n2. progression: naive → KV cache → static → continuous → paged at the fixed workload;\n3. memory cap: FP16 and INT8, paged and reserved, at the 2 GiB cap (the other caps optional today);\n4. latency sweep: paged FP16 at 4 rates, 1 repeat (official runs keep 3);\n5. `python -m folio.bench.plots results/charts/spec.json` and `python -m folio.bench.report`.\n\n**Time budget.** Estimate each cell's time from earlier runs and print an estimate before starting; the whole notebook should fit in about 90 minutes of T4 time (run it in the background while you do other work). Colab sessions can end unexpectedly, so each cell must be resumable: skip runs whose results file already exists (`--skip-existing`).\n\n**Writing incrementally to Drive** (optional): mount Drive and point `results/` at it, then copy into the repo at the end. Or commit after each cell from the notebook.\n\n**What to compare.** After regenerating, `git diff --stat results/charts/`: charts should change only within CI noise (the reproducibility audit tells you how much). Large changes need an explanation before the PR merges.",
       "eighty_twenty": {
         "focus": [
           "Catch-up first.",
@@ -9927,7 +9995,7 @@
         "build_min": 40
       },
       "why": "Energy needs to be measured the same way in every benchmark, and the code must still run on laptops with no NVIDIA GPU. Today you add an `EnergyMeter` interface with a Zeus/NVML implementation for the T4 and a null one elsewhere, and wire it into the benchmark runner.",
-      "explainer": "**Zeus** (today's reading) is a library from the ML.ENERGY group for GPU (and CPU) energy measurement. `ZeusMonitor` measures **windows**: `begin_window(\"name\")` and `end_window(\"name\")` return the time and energy of the code in between. On Volta or newer GPUs it uses NVML's energy counter directly; on older GPUs it falls back to polling power in a separate process. The docs stress **synchronizing CPU and GPU** at window boundaries (Zeus does this by default for the GPUs it monitors), since CUDA work is asynchronous.\n\n**Folio's interface:**\n\n```python\nclass EnergyMeter(Protocol):\n    available: bool\n    def begin(self, name: str) -> None: ...\n    def end(self, name: str) -> EnergyReading: ...     # seconds, joules, avg_watts, source\n```\n\nImplementations:\n- `ZeusMeter`: wraps `ZeusMonitor(gpu_indices=[0])`;\n- `NvmlMeter`: direct pynvml counter (no extra dependency, fallback if Zeus isn't installed);\n- `NullMeter`: `available = False`, returns no energy; results files record `\"energy\": null` instead of fake zeros.\n\n**Where it lives.** The server side owns the GPU, so measure energy **in the server process**: two small endpoints, `POST /v1/engine/energy/begin` and `/end`, which the benchmark runner calls around its steady-state window. (Measuring from the client process works on Colab too, since it's the same machine, but endpoint-based measurement also works when the client runs elsewhere.)\n\n**Results file.** `energy`: `{\"source\": \"zeus\", \"window_s\": .., \"joules\": .., \"avg_watts\": .., \"output_tokens\": .., \"tokens_per_joule\": .., \"idle_watts\": null}` (idle filled tomorrow). Add it to the `folio.results/v1` schema as optional.\n\n**Window = steady state.** The runner starts the window after the first N requests have been sent and the batch is full (warmup), and ends it before the last requests drain: e.g. from the 20th to the 80th percentile of send times. Record the window bounds.",
+      "explainer": "**Zeus** (today's reading) is a library from the ML.ENERGY group for GPU (and CPU) energy measurement. `ZeusMonitor` measures **windows**: `begin_window(\"name\")` and `end_window(\"name\")` return the time and energy of the code in between. On Volta or newer GPUs it uses NVML's energy counter directly; on older GPUs it falls back to polling power in a separate process. The docs stress **[[cuda-synchronize|synchronizing]] CPU and GPU** at window boundaries (Zeus does this by default for the GPUs it monitors), since CUDA work is asynchronous.\n\n**Folio's interface:**\n\n```python\nclass EnergyMeter(Protocol):\n    available: bool\n    def begin(self, name: str) -> None: ...\n    def end(self, name: str) -> EnergyReading: ...     # seconds, joules, avg_watts, source\n```\n\nImplementations:\n- `ZeusMeter`: wraps `ZeusMonitor(gpu_indices=[0])`;\n- `NvmlMeter`: direct pynvml counter (no extra dependency, fallback if Zeus isn't installed);\n- `NullMeter`: `available = False`, returns no energy; results files record `\"energy\": null` instead of fake zeros.\n\n**Where it lives.** The server side owns the GPU, so measure energy **in the server process**: two small endpoints, `POST /v1/engine/energy/begin` and `/end`, which the benchmark runner calls around its steady-state window. (Measuring from the client process works on Colab too, since it's the same machine, but endpoint-based measurement also works when the client runs elsewhere.)\n\n**Results file.** `energy`: `{\"source\": \"zeus\", \"window_s\": .., \"joules\": .., \"avg_watts\": .., \"output_tokens\": .., \"tokens_per_joule\": .., \"idle_watts\": null}` (idle filled tomorrow). Add it to the `folio.results/v1` schema as optional.\n\n**Window = steady state.** The runner starts the window after the first N requests have been sent and the batch is full (warmup), and ends it before the last requests drain: e.g. from the 20th to the 80th percentile of send times. Record the window bounds.",
       "eighty_twenty": {
         "focus": [
           "ZeusMonitor windows (begin/end) give time and energy; NVML counter on Volta+; synchronize at boundaries.",
@@ -10454,16 +10522,16 @@
       "deps": {
         "needs": [
           {
+            "id": "C-W8-D5",
+            "note": "INT8 max users"
+          },
+          {
             "id": "C-W10-D3",
             "note": "tokens/J"
           },
           {
             "id": "A-W10-D4",
-            "note": "optimized INT8 path"
-          },
-          {
-            "id": "C-W8-D5",
-            "note": "INT8 max users"
+            "note": "optimized INT8 path (same day; work from A's branch until it merges)"
           }
         ],
         "unblocks": [
@@ -10956,16 +11024,20 @@
           {
             "id": "C-W9-D5",
             "note": "resumable runs"
+          },
+          {
+            "id": "A-W10-D4",
+            "note": "grid runs on the faster INT8 path"
           }
         ],
         "unblocks": [
           {
-            "id": "C-W11-D2",
-            "note": "grid runner"
-          },
-          {
             "id": "B-W11-D1",
             "note": "policy × cap YAML"
+          },
+          {
+            "id": "C-W11-D2",
+            "note": "grid runner"
           },
           {
             "id": "B-W11-D3",
@@ -11136,16 +11208,20 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W11-D1",
-            "note": "harness"
+            "id": "A-W10-D5",
+            "note": "grid joins quality"
+          },
+          {
+            "id": "C-W10-D5",
+            "note": "energy"
           },
           {
             "id": "A-W11-D1",
             "note": "quality axis"
           },
           {
-            "id": "C-W10-D5",
-            "note": "energy"
+            "id": "C-W11-D1",
+            "note": "harness"
           }
         ],
         "unblocks": [
@@ -11309,12 +11385,12 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W11-D2",
-            "note": "grid runner"
-          },
-          {
             "id": "B-W11-D1",
             "note": "policy × cap config"
+          },
+          {
+            "id": "C-W11-D2",
+            "note": "grid runner"
           }
         ],
         "unblocks": [
@@ -11483,7 +11559,7 @@
           },
           {
             "id": "A-W11-D4",
-            "note": "quality charts"
+            "note": "quality charts (same day; work from A's branch until it merges)"
           }
         ],
         "unblocks": [
@@ -11652,12 +11728,12 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W11-D1",
-            "note": "harness"
-          },
-          {
             "id": "C-W6-D5",
             "note": "goodput tool"
+          },
+          {
+            "id": "C-W11-D1",
+            "note": "harness"
           }
         ],
         "unblocks": [
@@ -12149,7 +12225,7 @@
         "build_min": 40
       },
       "why": "Folio's step log is perfect for experiments, but operators expect live metrics they can scrape and graph. Today you expose the engine's key numbers at `/metrics` in Prometheus's text format, so Folio can be monitored like any production service.",
-      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**The Prometheus text format** (today's reading) is line-based: each metric family has `# HELP` and `# TYPE` lines, then samples `name{label=\"value\"} number`. Types: **counter** (only goes up: requests served, tokens generated, preemptions), **gauge** (goes up and down: running requests, waiting requests, free KV blocks), **histogram** (bucketed observations with `_bucket{le=\"…\"}`, `_sum`, `_count`: TTFT, ITL, step duration).\n\n**Folio's metrics** (prefix `folio_`):\n- counters: `requests_total{finish_reason}`, `prompt_tokens_total`, `generation_tokens_total`, `preemptions_total`, `rejected_total{reason}`;\n- gauges: `requests_running`, `requests_waiting`, `kv_blocks_free`, `kv_blocks_total`, `kv_utilization`;\n- histograms: `ttft_seconds`, `itl_seconds`, `step_duration_seconds` with buckets suited to a T4 (e.g. 0.01 … 10 s).\n\n**Implementation.** Use the official `prometheus_client` library (its own registry, `generate_latest()` for the response body with content type `text/plain; version=0.0.4`), or write the format by hand (it's simple). Update metrics in the engine loop (counters/gauges per step) and in the server (TTFT/ITL per streamed token). Keep updates cheap: the overload test's step-time budget still applies.\n\n**Test** by parsing the output with `prometheus_client.parser.text_string_to_metric_families` and checking values after a known workload. Optionally run a local Prometheus + Grafana via Docker for a screenshot in the README (Stretch of a Stretch).",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**The Prometheus text format** (today's reading) is line-based: each metric family has `# HELP` and `# TYPE` lines, then samples `name{label=\"value\"} number`. Types: **counter** (only goes up: requests served, tokens generated, preemptions), **gauge** (goes up and down: running requests, waiting requests, free [[kv-block|KV blocks]]), **histogram** (bucketed observations with `_bucket{le=\"…\"}`, `_sum`, `_count`: TTFT, ITL, step duration).\n\n**Folio's metrics** (prefix `folio_`):\n- counters: `requests_total{finish_reason}`, `prompt_tokens_total`, `generation_tokens_total`, `preemptions_total`, `rejected_total{reason}`;\n- gauges: `requests_running`, `requests_waiting`, `kv_blocks_free`, `kv_blocks_total`, `kv_utilization`;\n- histograms: `ttft_seconds`, `itl_seconds`, `step_duration_seconds` with buckets suited to a T4 (e.g. 0.01 … 10 s).\n\n**Implementation.** Use the official `prometheus_client` library (its own registry, `generate_latest()` for the response body with content type `text/plain; version=0.0.4`), or write the format by hand (it's simple). Update metrics in the engine loop (counters/gauges per step) and in the server (TTFT/ITL per streamed token). Keep updates cheap: the overload test's step-time budget still applies.\n\n**Test** by parsing the output with `prometheus_client.parser.text_string_to_metric_families` and checking values after a known workload. Optionally run a local Prometheus + Grafana via Docker for a screenshot in the README (Stretch of a Stretch).",
       "eighty_twenty": {
         "focus": [
           "Text format: # HELP, # TYPE, samples with labels; counter, gauge, histogram.",
@@ -12466,16 +12542,16 @@
       "deps": {
         "needs": [
           {
+            "id": "C-W11-D1",
+            "note": "harness"
+          },
+          {
             "id": "C-W12-D1",
             "note": "LMSYS"
           },
           {
             "id": "C-W12-D2",
             "note": "Azure"
-          },
-          {
-            "id": "C-W11-D1",
-            "note": "harness"
           }
         ],
         "unblocks": [
@@ -12641,12 +12717,16 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W12-D3",
-            "note": "INT4 numbers"
-          },
-          {
             "id": "C-W8-D5",
             "note": "memory-cap protocol"
+          },
+          {
+            "id": "A-W12-D2",
+            "note": "INT4 on the memory chart"
+          },
+          {
+            "id": "A-W12-D3",
+            "note": "INT4 numbers"
           }
         ],
         "unblocks": [
@@ -13092,16 +13172,16 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W13-D1",
-            "note": "final results"
-          },
-          {
             "id": "A-W13-D1",
             "note": "final quality"
           },
           {
             "id": "B-W13-D1",
             "note": "final policy runs"
+          },
+          {
+            "id": "C-W13-D1",
+            "note": "final results"
           }
         ],
         "unblocks": [
@@ -13265,12 +13345,12 @@
       "deps": {
         "needs": [
           {
-            "id": "C-W13-D2",
-            "note": "final charts"
-          },
-          {
             "id": "C-W9-D4",
             "note": "ADRs"
+          },
+          {
+            "id": "C-W13-D2",
+            "note": "final charts"
           }
         ],
         "unblocks": [
@@ -13439,6 +13519,14 @@
         ],
         "unblocks": [
           {
+            "id": "A-W13-D5",
+            "note": "demo script"
+          },
+          {
+            "id": "B-W13-D5",
+            "note": "demo script"
+          },
+          {
             "id": "C-W13-D5",
             "note": "rehearsal"
           }
@@ -13459,16 +13547,16 @@
         "build_min": 40
       },
       "why": "Today you rehearse Track C's interview questions aloud with a teammate as interviewer, then write your resume bullets from the final results, so both the story and the numbers are ready for v1.0.",
-      "explainer": "**Retrieval practice** (today's reading). Pulling information out of memory (answering questions without looking) strengthens learning far more than re-reading. That's why the roadmap has had check questions every day, and why today is a rehearsal, not a review.\n\n**The format** (with one teammate as interviewer, 40 minutes):\n1. **10 questions from the Q&A bank** for your track, chosen at random by the interviewer, answered aloud without notes, 2 minutes each. The interviewer scores each: clear / partly / missed.\n2. **Follow-ups:** for each answer, the interviewer asks one \"why?\" or \"what if?\" from the day cards' check questions.\n3. **Debrief:** for every partly/missed answer, find the day card, reread its explainer, and write a better answer in your notes.\n\n**Topics to make sure you can explain for Track C:** the OpenAI-compatible API and SSE; the async bridge and to_thread; metric definitions (TTFT, TPOT, ITL, E2E); arrival processes and trace replay; percentiles, CIs and the benchmark protocol; SLO attainment and goodput; energy and tokens per joule; the experiment grid and its results.\n\n**Then the resume part (last 10 minutes, shortened rehearsal):** write 3 bullets with numbers from results/final/ (e.g. \"Designed a reproducible benchmark and experiment harness (YAML grid, CIs, energy via NVML) that measured a 1.96× gain in concurrent users and X% goodput gain for INT8 KV under a 2 GiB cap on a T4\"), a project line and a 60-second pitch, in `notes/c/resume.md`.\n\n**Numbers you must know cold:** model shape (24 layers, 14/2 heads, head_dim 64), bytes per token (12,288 / 6,336 / 3,264), block size and bytes per block, max users at 2 GiB per precision, perplexity Δ, goodput, and your track's headline result.",
+      "explainer": "**Retrieval practice** (today's reading). Pulling information out of memory (answering questions without looking) strengthens learning far more than re-reading. That's why the roadmap has had check questions every day, and why today is a rehearsal, not a review.\n\n**The format** (with one teammate as interviewer, 30 minutes):\n1. **8 questions from the Q&A bank** for your track, chosen at random by the interviewer, answered aloud without notes, about 2 minutes each including the follow-up. The interviewer scores each: clear / partly / missed.\n2. **Follow-ups:** for each answer, the interviewer asks one \"why?\" or \"what if?\" from the day cards' check questions.\n3. **Debrief:** for every partly/missed answer, find the day card, reread its explainer, and write a better answer in your notes.\n\n**Topics to make sure you can explain for Track C:** the OpenAI-compatible API and SSE; the async bridge and to_thread; metric definitions (TTFT, TPOT, ITL, E2E); arrival processes and trace replay; percentiles, CIs and the benchmark protocol; SLO attainment and goodput; energy and tokens per joule; the experiment grid and its results.\n\n**Then the resume part (last 10 minutes):** write 3 bullets with numbers from results/final/ (e.g. \"Designed a reproducible benchmark and experiment harness (YAML grid, CIs, energy via NVML) that measured a 1.96× gain in concurrent users and X% goodput gain for INT8 KV under a 2 GiB cap on a T4\"), a project line and a 60-second pitch, in `notes/c/resume.md`.\n\n**Numbers you must know cold:** model shape (24 layers, 14/2 heads, head_dim 64), bytes per token (12,288 / 6,336 / 3,264), block size and bytes per block, max users at 2 GiB per precision, perplexity Δ, goodput, and your track's headline result.",
       "eighty_twenty": {
         "focus": [
           "Retrieval practice: answer without notes, then fix the gaps.",
-          "10 random Q&A-bank questions + follow-ups, scored, then debriefed.",
+          "8 random Q&A-bank questions + follow-ups, scored, then debriefed; then resume bullets.",
           "Know the key numbers cold."
         ],
         "skip": [
           "Memorizing answers word for word.",
-          "Questions from other tracks (tomorrow).",
+          "Questions from other tracks.",
           "New material."
         ]
       },
@@ -13497,34 +13585,48 @@
           {
             "path": "notes/c/qa-rehearsal.md",
             "action": "create"
+          },
+          {
+            "path": "notes/c/resume.md",
+            "action": "create"
           }
         ],
         "tasks": [
           {
             "id": "pick",
-            "text": "Interviewer picks 10 random questions for your track from the Q&A bank.",
-            "minutes": 3
+            "text": "Interviewer picks 8 random questions for your track from the Q&A bank.",
+            "minutes": 2
           },
           {
             "id": "answer",
-            "text": "Answer aloud, 2 minutes each, with one follow-up each; interviewer scores.",
-            "minutes": 25
+            "text": "Answer aloud, about 2 minutes each including one follow-up; interviewer scores.",
+            "minutes": 18
           },
           {
             "id": "debrief",
             "text": "For every partly/missed answer, reread the day card and write a better answer.",
-            "minutes": 12
+            "minutes": 10
+          },
+          {
+            "id": "resume",
+            "text": "Write 3 resume bullets with numbers from results/final/, a project line and a 60-second pitch in notes/c/resume.md.",
+            "minutes": 10
           }
         ],
         "acceptance": [
-          "10 questions answered aloud with scores recorded in qa-rehearsal.md.",
+          "8 questions answered aloud with scores recorded in qa-rehearsal.md.",
           "Every partly/missed answer has a rewritten answer with the day card it came from.",
+          "resume.md has 3 bullets whose every number links to a file in results/final/, a project line and a 60-second pitch.",
           "Key numbers listed from memory and checked."
         ],
         "tests": [
           {
             "name": "rehearsal record",
             "cases": "qa-rehearsal.md lists questions, scores and rewritten answers."
+          },
+          {
+            "name": "resume numbers",
+            "cases": "Every number in resume.md appears in a results/final/ file (a teammate checks two at random)."
           }
         ],
         "hints": [

@@ -88,8 +88,8 @@
         "learn_min": 20,
         "build_min": 38
       },
-      "why": "Everything Folio measures is counted in [[token|tokens]]: memory (12,288 bytes of KV cache per token), speed (tokens per second), limits (`max_tokens`) and cost. Before touching any model code, you need to see what a token actually is for Qwen2.5 and why the same sentence can cost very different amounts.\n\n**Track B today:** you'll own scheduling and memory, so you look at tokens as the unit of *work*: how many tokens real requests have, and what they cost in KV cache.",
-      "explainer": "**Intuition.** A language model can't read letters; it reads a sequence of integers. A [[tokenizer]] chops text into pieces it has seen often (whole common words, fragments of rare ones, punctuation, single digits) and looks each piece up in a fixed vocabulary. Qwen2.5's vocabulary has **151,936** entries.\n\n**Real examples from Qwen2.5's tokenizer:**\n\n| Text | Tokens | Ids |\n|---|---|---|\n| `Hello, world!` | `Hello` `,` ` world` `!` | 9707, 11, 1879, 0 |\n| `unbelievably` | `un` `belie` `vably` | 359, 31798, 88134 |\n| `12345678` | one token per digit | 16 … 23 |\n| `hello` vs ` hello` | different tokens | 14990 vs 23811 |\n\nNotice that the leading space is part of the token (` world`), that numbers split digit by digit, and that a word can become several tokens.\n\n**How the vocabulary is built.** [[bpe|Byte-pair encoding]] starts from the 256 possible bytes and repeatedly merges the most frequent adjacent pair into a new token, until the vocabulary is full. Frequent strings end up as single tokens; rare ones stay split.\n\n**Special tokens.** Some ids aren't text at all. Qwen2.5 uses `<|im_start|>` (151644) and `<|im_end|>` (151645) to mark chat turns, and `<|endoftext|>` (151643). The [[chat-template|chat template]] wraps a conversation in these markers: a one-word user message (\"Hello!\") becomes **31 tokens** once the default system prompt and markers are added. That overhead is real memory and real prefill time on every request.\n\n**Why Folio cares.** A request's size is its token count, not its character count. The scheduler admits requests by tokens, the KV cache grows by 12,288 bytes per token, and every benchmark reports tokens per second. Getting a feel for tokens now makes every later number meaningful.",
+      "why": "Everything Folio measures is counted in [[token|tokens]]: memory (12,288 bytes of [[kv-cache|KV cache]] per token), speed (tokens per second), limits (`max_tokens`) and cost. Before touching any model code, you need to see what a token actually is for Qwen2.5 and why the same sentence can cost very different amounts.\n\n**Track B today:** you'll own scheduling and memory, so you look at tokens as the unit of *work*: how many tokens real requests have, and what they cost in KV cache.",
+      "explainer": "**Intuition.** A language model can't read letters; it reads a sequence of integers. A [[tokenizer]] chops text into pieces it has seen often (whole common words, fragments of rare ones, punctuation, single digits) and looks each piece up in a fixed vocabulary. Qwen2.5's vocabulary has **151,936** entries.\n\n**Real examples from Qwen2.5's tokenizer:**\n\n| Text | Tokens | Ids |\n|---|---|---|\n| `Hello, world!` | `Hello` `,` ` world` `!` | 9707, 11, 1879, 0 |\n| `unbelievably` | `un` `belie` `vably` | 359, 31798, 88134 |\n| `12345678` | one token per digit | 16 … 23 |\n| `hello` vs ` hello` | different tokens | 14990 vs 23811 |\n\nNotice that the leading space is part of the token (` world`), that numbers split digit by digit, and that a word can become several tokens.\n\n**How the vocabulary is built.** [[bpe|Byte-pair encoding]] starts from the 256 possible bytes and repeatedly merges the most frequent adjacent pair into a new token, until the vocabulary is full. Frequent strings end up as single tokens; rare ones stay split.\n\n**Special tokens.** Some ids aren't text at all. Qwen2.5 uses `<|im_start|>` (151644) and `<|im_end|>` (151645) to mark chat turns, and `<|endoftext|>` (151643). The [[chat-template|chat template]] wraps a conversation in these markers: a one-word user message (\"Hello!\") becomes **31 tokens** once the default system prompt and markers are added. That overhead is real memory and real [[prefill|prefill]] time on every request.\n\n**Why Folio cares.** A request's size is its token count, not its character count. The [[scheduler|scheduler]] admits requests by tokens, the KV cache grows by 12,288 bytes per token, and every benchmark reports tokens per second. Getting a feel for tokens now makes every later number meaningful.",
       "eighty_twenty": {
         "focus": [
           "A token is an integer id for a common chunk of text; the model only ever sees ids.",
@@ -257,7 +257,7 @@
         "build_min": 38
       },
       "why": "A model turns token ids into vectors at the start and back into token probabilities at the end. Those two ends, the [[embedding]] table and the [[logits]], are the model's interface to the outside world. Understanding them (and [[temperature]]) explains what Folio's sampler does and why Qwen2.5 has no separate output matrix.\n\n**Track B today:** you start `folio/interfaces.py`, the one file all three tracks share. First up: `SamplingParams` (where temperature lives) and `SequenceStatus`.",
-      "explainer": "**Embeddings: ids become vectors.** The first layer is a lookup table with one row per vocabulary token. For Qwen2.5-0.5B it has shape **[151,936, 896]**: every token id selects a vector of 896 numbers. A prompt of *T* tokens becomes a matrix of shape `[T, 896]`. The table alone holds 136,134,656 parameters, **27.6% of the whole model**. Directions in this space carry meaning: tokens used in similar contexts end up with similar vectors.\n\n**Unembedding: vectors become scores.** After all 24 layers, each position still holds an 896-number vector. To predict the next token, the model compares that vector with every token's vector by a dot product, giving **151,936 scores**, the logits. Qwen2.5-0.5B **ties** these two ends together: the output step reuses the embedding table (transposed), so there's no separate `lm_head` weight in the checkpoint.\n\n**Softmax: scores become probabilities.** [[softmax|Softmax]] exponentiates each score and divides by the total, so the results are positive and sum to 1. Bigger scores win exponentially.\n\n**Temperature: how sharp.** Dividing the logits by a temperature *T* before softmax changes how peaked the distribution is. For three tokens with logits [2.0, 1.0, 0.1]:\n\n| T | probabilities |\n|---|---|\n| 1.0 | 0.659, 0.242, 0.099 |\n| 0.5 | 0.864, 0.117, 0.019 (sharper) |\n| 2.0 | 0.502, 0.304, 0.194 (flatter) |\n\n*T* → 0 approaches always picking the top token ([[greedy-decoding|greedy]]). Qwen2.5-Instruct's `generation_config.json` defaults to temperature 0.7, top_p 0.8 and top_k 20: mildly creative. Folio's correctness tests use greedy, so outputs are deterministic and comparable.\n\n**In Folio.** `SamplingParams.temperature` (Track B, today) carries this knob from the API request to the [[sampler]] (Track A, Week 4), which applies it to exactly these logits.",
+      "explainer": "**Embeddings: ids become vectors.** The first layer is a lookup table with one row per vocabulary token. For [[qwen|Qwen2.5-0.5B]] it has shape **[151,936, 896]**: every token id selects a vector of 896 numbers. A prompt of *T* tokens becomes a matrix of shape `[T, 896]`. The table alone holds 136,134,656 parameters, **27.6% of the whole model**. Directions in this space carry meaning: tokens used in similar contexts end up with similar vectors.\n\n**Unembedding: vectors become scores.** After all 24 layers, each position still holds an 896-number vector. To predict the next token, the model compares that vector with every token's vector by a dot product, giving **151,936 scores**, the logits. Qwen2.5-0.5B **ties** these two ends together: the output step reuses the embedding table (transposed), so there's no separate `lm_head` weight in the checkpoint.\n\n**Softmax: scores become probabilities.** [[softmax|Softmax]] exponentiates each score and divides by the total, so the results are positive and sum to 1. Bigger scores win exponentially.\n\n**Temperature: how sharp.** Dividing the logits by a temperature *T* before softmax changes how peaked the distribution is. For three tokens with logits [2.0, 1.0, 0.1]:\n\n| T | probabilities |\n|---|---|\n| 1.0 | 0.659, 0.242, 0.099 |\n| 0.5 | 0.864, 0.117, 0.019 (sharper) |\n| 2.0 | 0.502, 0.304, 0.194 (flatter) |\n\n*T* → 0 approaches always picking the top token ([[greedy-decoding|greedy]]). Qwen2.5-Instruct's `generation_config.json` defaults to temperature 0.7, top_p 0.8 and top_k 20: mildly creative. Folio's correctness tests use greedy, so outputs are deterministic and comparable.\n\n**In Folio.** `SamplingParams.temperature` (Track B, today) carries this knob from the API request to the [[sampler]] (Track A, Week 4), which applies it to exactly these logits.",
       "eighty_twenty": {
         "focus": [
           "The embedding table is [151,936, 896]; looking up rows turns ids into vectors.",
@@ -445,7 +445,7 @@
         "learn_min": 20,
         "build_min": 38
       },
-      "why": "[[attention|Attention]] is the one operation where tokens exchange information, and it's what the KV cache exists to speed up. Every later component (the KV cache, paged memory, batching masks) only makes sense once you can picture queries, keys and values moving through it.\n\n**Track B today:** you define `Sequence`, the object that represents one request inside the engine, and draw its lifecycle.",
+      "why": "[[attention|Attention]] is the one operation where tokens exchange information, and it's what the KV cache exists to speed up. Every later component (the KV cache, paged memory, [[batching|batching]] masks) only makes sense once you can picture queries, keys and values moving through it.\n\n**Track B today:** you define `Sequence`, the [[sequence|object that represents one request inside the engine]], and draw its lifecycle.",
       "explainer": "**Intuition.** Read the sentence \"the fluffy blue creature\". To understand \"creature\", it helps to look back at \"fluffy\" and \"blue\". Attention lets each token ask a question of the earlier tokens and pull in information from the ones that answer best.\n\n**Mechanics, for one head.** Each token's 896-number vector is multiplied by three learned matrices to get three 64-number vectors ([[query-key-value|Q, K, V]]):\n- the **query**: what this token is looking for;\n- the **key**: what this token offers to others;\n- the **value**: the information it passes on if chosen.\n\nFor a 5-token prompt, `q`, `k` and `v` each have shape `[5, 64]`. Then:\n\n```\nscores  = q @ k.T / sqrt(64)        # [5, 5]: how well each query matches each key\nscores  = scores + causal_mask      # -inf above the diagonal: no peeking ahead\nweights = softmax(scores, dim=-1)   # each row sums to 1\nout     = weights @ v               # [5, 64]: a weighted mix of earlier values\n```\n\nThe division by √64 = 8 keeps the scores from growing with the vector size, which would make softmax too peaked.\n\n**The [[causal-mask|causal mask]].** Row *i* of `scores` may only use keys 0…*i*. During generation, later tokens don't exist yet, so the model is trained never to look at them. Entries above the diagonal are set to −∞ before softmax, which turns them into exactly 0 weight.\n\n**Why this matters for Folio.** Look at what a *new* token needs: its own query, plus the keys and values of **every earlier token**. Those earlier keys and values never change. Storing them instead of recomputing them is the [[kv-cache|KV cache]], and storing them efficiently for many users is what most of Folio is about.\n\nQwen2.5-0.5B runs this in 14 heads per layer, across 24 layers. Tomorrow covers how those heads share keys and values.",
       "eighty_twenty": {
         "focus": [
@@ -609,6 +609,10 @@
           {
             "id": "B-W1-D2",
             "note": "SamplingParams, SequenceStatus"
+          },
+          {
+            "id": "C-W1-D2",
+            "note": "from now on every PR is checked by CI"
           }
         ],
         "unblocks": [
@@ -638,7 +642,7 @@
         "build_min": 38
       },
       "why": "Qwen2.5-0.5B uses 14 query heads but only 2 key/value heads. That single design choice ([[gqa|grouped-query attention]]) shrinks the KV cache 7×, and it's why serving many users on a small device is possible at all. Today you also see how attention fits into a full [[transformer-block|decoder block]].\n\n**Track B today:** you finish the first draft of `interfaces.py`: what the scheduler hands the model each step, what the engine reports back, and the protocols each track implements.",
-      "explainer": "**Many heads.** One attention pattern can only capture one kind of relationship at a time. So each layer runs several heads in parallel, each with its own projections, on its own 64-number slice: Qwen2.5-0.5B has 896 ÷ 64 = **14 query heads** per layer. Their outputs are concatenated back to 896 numbers and mixed by an output matrix (`o_proj`).\n\n**Sharing keys and values.** In plain [[mha|multi-head attention]], every head also has its own keys and values. But K and V are exactly what the KV cache stores, so each extra KV head costs memory for every token of every user. GQA lets groups of query heads share one K/V head:\n\n| Variant | Query heads | KV heads | KV cache per token (Qwen2.5-0.5B, FP16) |\n|---|---|---|---|\n| MHA | 14 | 14 | 86,016 B |\n| **GQA (actual)** | **14** | **2** | **12,288 B** |\n| MQA (all share one) | 14 | 1 | 6,144 B |\n\nEach of Qwen's 2 KV heads serves a group of 7 query heads. In code, the 2 K/V heads are repeated 7 times (`repeat_kv`) so every query head has a partner. Studies (the GQA paper, Llama 2) found GQA keeps quality close to MHA, while MQA can lose some.\n\n**The decoder block.** One layer of Qwen2 is:\n\n```\nh = x + Attention(RMSNorm(x))      # tokens exchange information\ny = h + MLP(RMSNorm(h))            # each token is processed on its own\n```\n\nThe `x + …` additions are [[residual-connection|residual connections]]: each sub-layer adds a correction to the stream instead of replacing it. [[rmsnorm|RMSNorm]] rescales each vector before the sub-layer. The MLP ([[swiglu|SwiGLU]]) widens each token to 4,864 numbers and back.\n\n**Real parameter counts per block:** attention 1,836,160 (q/o 802,816 each, k/v 114,688 each, plus biases on q, k and v), MLP 13,074,432, norms 1,792: **14,912,384** in total, × 24 blocks = 357.9 M. The MLP holds 88% of each block.",
+      "explainer": "**Many heads.** One attention pattern can only capture one kind of relationship at a time. So each layer runs several heads in parallel, each with its own projections, on its own 64-number slice: Qwen2.5-0.5B has 896 ÷ 64 = **14 query heads** per layer. Their outputs are concatenated back to 896 numbers and mixed by an output matrix (`o_proj`).\n\n**Sharing keys and values.** In plain [[mha|multi-head attention]], every head also has its own keys and values. But K and V are exactly what the KV cache stores, so each extra KV head costs memory for every token of every user. GQA lets groups of query heads share one K/V head:\n\n| Variant | Query heads | KV heads | KV cache per token (Qwen2.5-0.5B, [[fp16|FP16]]) |\n|---|---|---|---|\n| MHA | 14 | 14 | 86,016 B |\n| **GQA (actual)** | **14** | **2** | **12,288 B** |\n| MQA (all share one) | 14 | 1 | 6,144 B |\n\nEach of Qwen's 2 KV heads serves a group of 7 query heads. In code, the 2 K/V heads are repeated 7 times (`repeat_kv`) so every query head has a partner. Studies (the GQA paper, Llama 2) found GQA keeps quality close to MHA, while MQA can lose some.\n\n**The decoder block.** One layer of Qwen2 is:\n\n```\nh = x + Attention(RMSNorm(x))      # tokens exchange information\ny = h + MLP(RMSNorm(h))            # each token is processed on its own\n```\n\nThe `x + …` additions are [[residual-connection|residual connections]]: each sub-layer adds a correction to the stream instead of replacing it. [[rmsnorm|RMSNorm]] rescales each vector before the sub-layer. The MLP ([[swiglu|SwiGLU]]) widens each token to 4,864 numbers and back.\n\n**Real parameter counts per block:** attention 1,836,160 (q/o 802,816 each, k/v 114,688 each, plus biases on q, k and v), MLP 13,074,432, norms 1,792: **14,912,384** in total, × 24 blocks = 357.9 M. The MLP holds 88% of each block.",
       "eighty_twenty": {
         "focus": [
           "14 query heads, 2 KV heads: each KV head serves 7 query heads.",
@@ -1522,8 +1526,8 @@
         "learn_min": 20,
         "build_min": 40
       },
-      "why": "This is the heart of Folio: a loop that, on every `step()`, decides what to run, calls the model once and turns the result into per-request outputs. Today's version serves one sequence at a time, first come first served. Batching (Week 3) and continuous batching (Week 4) change only the scheduler; the engine around it stays the same.",
-      "explainer": "**Three methods, one loop.**\n- `add_request(request_id, prompt_token_ids, params)` creates a [[sequence|Sequence]] in WAITING and appends it to the waiting queue. Nothing runs yet.\n- `step()` does exactly one forward pass: ask the [[scheduler]] what to run → call `runner.execute(...)` → append each new token → check whether anything finished → return a `RequestOutput` per sequence that ran.\n- `abort(request_id)` marks a request FINISHED_ABORTED wherever it is. Its final output (with `finish_reason=\"abort\"`) is emitted on the next `step()`, so callers only ever get outputs from `step()`.\n\n**The FIFO scheduler, today.** At most one sequence runs at a time:\n\n```\nif nothing is running and the waiting queue isn't empty:\n    seq = waiting.popleft(); seq.set_status(RUNNING)\n    return SchedulerOutput([seq], is_prefill=True, num_batched_tokens=len(prompt))\nif something is running:\n    return SchedulerOutput([running], is_prefill=False, num_batched_tokens=1)\nreturn None   # idle\n```\n\nThe first step for a request is its [[prefill]] (all prompt tokens); after that every step is a [[decode]] of one token. That's the prefill/decode split from Week 1, made explicit in `SchedulerOutput.is_prefill`.\n\n**Separation of concerns.** The scheduler decides; the engine executes and does the bookkeeping; the runner computes. Keeping them apart is what lets you replace the scheduler later (static → continuous → memory-aware → SLO-aware) without touching the rest. nano-vllm, today's reading, is organized the same way: `LLMEngine.step` calls `scheduler.schedule()`, runs the model, then `scheduler.postprocess()`.\n\n**Timing stamps.** Record `first_token_time` when a sequence gets its first token and `finish_time` when it finishes (`time.monotonic()`). Track C computes TTFT and TPOT from these and from client-side times.\n\n**Detokenization for now.** `RequestOutput.delta_text` needs text. Until real incremental detokenization (B-W3-D4), the engine takes a `detokenize: Callable[[list[int]], str]` and defaults to a stand-in like `lambda ids: \"\".join(f\"<{i}>\" for i in ids)`.",
+      "why": "This is the heart of Folio: a loop that, on every `step()`, decides what to run, calls the model once and turns the result into per-request outputs. Today's version serves one sequence at a time, first come first served. Batching (Week 3) and [[continuous-batching|continuous batching]] (Week 4) change only the scheduler; the engine around it stays the same.",
+      "explainer": "**Three methods, one loop.**\n- `add_request(request_id, prompt_token_ids, params)` creates a [[sequence|Sequence]] in WAITING and appends it to the waiting queue. Nothing runs yet.\n- `step()` does exactly one forward pass: ask the [[scheduler]] what to run → call `runner.execute(...)` → append each new token → check whether anything finished → return a `RequestOutput` per sequence that ran.\n- `abort(request_id)` marks a request FINISHED_ABORTED wherever it is. Its final output (with `finish_reason=\"abort\"`) is emitted on the next `step()`, so callers only ever get outputs from `step()`.\n\n**The FIFO scheduler, today.** At most one sequence runs at a time:\n\n```\nif nothing is running and the waiting queue isn't empty:\n    seq = waiting.popleft(); seq.set_status(RUNNING)\n    return SchedulerOutput([seq], is_prefill=True, num_batched_tokens=len(prompt))\nif something is running:\n    return SchedulerOutput([running], is_prefill=False, num_batched_tokens=1)\nreturn None   # idle\n```\n\nThe first step for a request is its [[prefill]] (all prompt tokens); after that every step is a [[decode]] of one token. That's the prefill/decode split from Week 1, made explicit in `SchedulerOutput.is_prefill`.\n\n**Separation of concerns.** The scheduler decides; the engine executes and does the bookkeeping; the runner computes. Keeping them apart is what lets you replace the scheduler later (static → continuous → memory-aware → [[slo|SLO]]-aware) without touching the rest. nano-vllm, today's reading, is organized the same way: `LLMEngine.step` calls `scheduler.schedule()`, runs the model, then `scheduler.postprocess()`.\n\n**Timing stamps.** Record `first_token_time` when a sequence gets its first token and `finish_time` when it finishes (`time.monotonic()`). Track C computes TTFT and TPOT from these and from client-side times.\n\n**Detokenization for now.** `RequestOutput.delta_text` needs text. Until real incremental detokenization (B-W3-D4), the engine takes a `detokenize: Callable[[list[int]], str]` and defaults to a stand-in like `lambda ids: \"\".join(f\"<{i}>\" for i in ids)`.",
       "eighty_twenty": {
         "focus": [
           "step() = schedule → execute → append → check finish → outputs.",
@@ -2242,7 +2246,7 @@
         "build_min": 38
       },
       "why": "Last week's engine runs one request at a time, so ten users wait in line. [[batching|Batching]] runs many sequences in one forward pass. Before building it, you measure why it works: decoding 16 sequences costs barely more than decoding one.",
-      "explainer": "**One forward pass, many sequences.** In a decode step each sequence contributes one token. Whether the batch holds 1 sequence or 16, the GPU (or CPU) must stream all of the model's weights from memory once: 0.99 GB in BF16 for Qwen2.5-0.5B. Each extra sequence adds only a little compute and its own small KV read. So the time per step barely grows with the batch, while the tokens produced per step grow linearly.\n\n**Rough numbers.** On a T4 (320 GB/s), reading 0.99 GB takes ~3.1 ms. A batch of 16 decode tokens needs 16 GFLOP; at 65 TFLOPS that's 0.25 ms. The step is still memory-bound, so ~16× more tokens come out for nearly the same time. That's the whole reason serving systems batch.\n\n**Where it stops helping.** Eventually compute catches up with memory traffic (intensity near the roofline's ridge, around 200 tokens per step on a T4), and each sequence's KV cache adds memory reads too. Beyond that, adding sequences slows every step. Somewhere between, there's a sweet spot, and memory, not compute, usually limits you first, because every sequence in the batch needs its KV cache resident.\n\n**Today's experiment.** Use HF's model to time one decode-shaped forward pass (one new token per sequence, with a short prefix) for batch sizes 1, 2, 4, 8 and 16, and compute tokens per second for each. On a laptop CPU the curve is less flat than on a GPU, but the trend is visible. Write the numbers into `docs/design.md`. They justify everything the scheduler does next.\n\n**What changes in the engine.** The engine already loops over `sched.seqs`. What's missing is a scheduler that puts more than one sequence in a `SchedulerOutput`, plus the rules for who joins and when. Tomorrow you build the simplest such rule, [[static-batching|static batching]].",
+      "explainer": "**One forward pass, many sequences.** In a decode step each sequence contributes one token. Whether the batch holds 1 sequence or 16, the GPU (or CPU) must stream all of the model's weights from memory once: 0.99 GB in BF16 for Qwen2.5-0.5B. Each extra sequence adds only a little compute and its own small KV read. So the time per step barely grows with the batch, while the tokens produced per step grow linearly.\n\n**Rough numbers.** On a T4 (320 GB/s), reading 0.99 GB takes ~3.1 ms. A batch of 16 decode tokens needs 16 GFLOP; at 65 TFLOPS that's 0.25 ms. The step is still memory-bound, so ~16× more tokens come out for nearly the same time. That's the whole reason serving systems batch.\n\n**Where it stops helping.** Eventually compute catches up with memory traffic ([[arithmetic-intensity|intensity]] near the [[roofline|roofline]]'s ridge, around 200 tokens per step on a T4), and each sequence's KV cache adds memory reads too. Beyond that, adding sequences slows every step. Somewhere between, there's a sweet spot, and memory, not compute, usually limits you first, because every sequence in the batch needs its KV cache resident.\n\n**Today's experiment.** Use HF's model to time one decode-shaped forward pass (one new token per sequence, with a short prefix) for batch sizes 1, 2, 4, 8 and 16, and compute tokens per second for each. On a laptop CPU the curve is less flat than on a GPU, but the trend is visible. Write the numbers into `docs/design.md`. They justify everything the scheduler does next.\n\n**What changes in the engine.** The engine already loops over `sched.seqs`. What's missing is a scheduler that puts more than one sequence in a `SchedulerOutput`, plus the rules for who joins and when. Tomorrow you build the simplest such rule, [[static-batching|static batching]].",
       "eighty_twenty": {
         "focus": [
           "A decode step reads all weights once, whatever the batch size, so batching amortizes that cost.",
@@ -2601,7 +2605,7 @@
         "build_min": 38
       },
       "why": "A batch's first step processes whole prompts; every later step processes one token per sequence. Track A's runner needs to know which it is, and how many tokens are coming, to build its inputs. Today you make `SchedulerOutput` describe batched steps precisely, the way nano-vllm's scheduler does, and keep prefill and decode in separate steps.",
-      "explainer": "**Two kinds of step.**\n- **Prefill step:** each scheduled sequence contributes all of its not-yet-processed tokens (its whole prompt, or prompt + earlier output after a preemption). `num_batched_tokens` = the sum of those lengths.\n- **Decode step:** each scheduled sequence contributes exactly one token, the last one it generated. `num_batched_tokens` = number of sequences.\n\n**Why keep them separate.** Mixing a 500-token prefill with 30 one-token decodes in one forward pass is possible (Sarathi-Serve's chunked prefill does it) but complicates the runner and the attention masks. Folio, like nano-vllm, runs a step as *either* prefill *or* decode. nano-vllm's `schedule()` tries prefills first: if anything can be prefilled, that step is a prefill; otherwise everyone running decodes.\n\n**What the runner derives from it.** Given `SchedulerOutput(seqs, is_prefill, num_batched_tokens)`, Track A's runner (Week 5) builds a packed batch:\n- prefill: `input_ids` = concatenation of each sequence's prompt tokens; `positions` = 0…len−1 for each sequence;\n- decode: `input_ids` = each sequence's last token; `positions` = its current length − 1.\n\nBoth are 1-D vectors of length `num_batched_tokens`, so the runner never pads. Today you write `make_inputs(sched)` in the engine package as the reference implementation, used by tests and by the fake runner. Track A's real runner must produce exactly the same tensors.\n\n**A limit per step.** nano-vllm also caps the work per step with `max_num_batched_tokens` and `max_num_seqs`. Add both as scheduler parameters now; a static batch respects `max_num_seqs` (= its batch size) and refuses to start a group whose total prompt length exceeds `max_num_batched_tokens`. Week 5 makes the token budget central.\n\n**Invariants to check every step:** `num_batched_tokens == len(input_ids) == len(positions)`; decode steps have exactly one token per sequence; a sequence never appears twice in one step.",
+      "explainer": "**Two kinds of step.**\n- **Prefill step:** each scheduled sequence contributes all of its not-yet-processed tokens (its whole prompt, or prompt + earlier output after a preemption). `num_batched_tokens` = the sum of those lengths.\n- **Decode step:** each scheduled sequence contributes exactly one token, the last one it generated. `num_batched_tokens` = number of sequences.\n\n**Why keep them separate.** Mixing a 500-token prefill with 30 one-token decodes in one forward pass is possible (Sarathi-Serve's [[chunked-prefill|chunked prefill]] does it) but complicates the runner and the attention masks. Folio, like nano-vllm, runs a step as *either* prefill *or* decode. nano-vllm's `schedule()` tries prefills first: if anything can be prefilled, that step is a prefill; otherwise everyone running decodes.\n\n**What the runner derives from it.** Given `SchedulerOutput(seqs, is_prefill, num_batched_tokens)`, Track A's runner (Week 5) builds a packed batch:\n- prefill: `input_ids` = concatenation of each sequence's prompt tokens; `positions` = 0…len−1 for each sequence;\n- decode: `input_ids` = each sequence's last token; `positions` = its current length − 1.\n\nBoth are 1-D vectors of length `num_batched_tokens`, so the runner never pads. Today you write `make_inputs(sched)` in the engine package as the reference implementation, used by tests and by the fake runner. Track A's real runner must produce exactly the same tensors.\n\n**A limit per step.** nano-vllm also caps the work per step with `max_num_batched_tokens` and `max_num_seqs`. Add both as scheduler parameters now; a static batch respects `max_num_seqs` (= its batch size) and refuses to start a group whose total prompt length exceeds `max_num_batched_tokens`. Week 5 makes the [[token-budget|token budget]] central.\n\n**Invariants to check every step:** `num_batched_tokens == len(input_ids) == len(positions)`; decode steps have exactly one token per sequence; a sequence never appears twice in one step.",
       "eighty_twenty": {
         "focus": [
           "A step is either prefill (all unprocessed tokens per sequence) or decode (one token each).",
@@ -3286,7 +3290,7 @@
         "build_min": 38
       },
       "why": "Static batching wastes most of its slots because requests can only join or leave when a whole batch ends. The Orca paper's fix, scheduling at the granularity of single iterations, is the core idea behind every modern LLM server. Today you read it and write a tiny simulator that becomes the spec for your continuous scheduler.",
-      "explainer": "**Orca's diagnosis (C1: early-finished and late-joining requests).** In earlier systems, the server hands the engine a batch and waits until *every* request in it is done. A request that finishes early keeps its slot idle; a request that arrives just after a batch starts waits for the whole batch. For language models, where output lengths vary hugely, this wastes both throughput and latency. That's exactly the 62.5% waste you measured last week.\n\n**Orca's fix ([[iteration-level-scheduling|iteration-level scheduling]], S1).** Let the scheduler and engine interact after **every iteration**, one forward pass producing one token per sequence. Before each iteration, the scheduler decides which requests run. A finished request leaves immediately; a new one joins at the next iteration. This is what the industry now calls [[continuous-batching|continuous batching]].\n\n**Folio's continuous rule** (prefill-first, as in nano-vllm), every step:\n1. If there are waiting requests and free slots (`running < max_num_seqs`, token budget allowing): admit as many as fit and run a **prefill step** for just those newcomers. Running sequences pause for this one step.\n2. Otherwise: run a **decode step** for every running sequence.\n3. Sequences that finish leave `running` right away.\n\n**A simulator as the spec.** Before touching the engine, write `simulate(max_tokens, max_num_seqs, policy)`: a 30-line pure function that steps through the rules above (and static batching's) on a list of output lengths, returning total steps and each request's completion step. On workload_8 (`[20, 50, 200, 30, 40, 10, 60, 25]`, 4 slots):\n\n| policy | total steps | mean completion step |\n|---|---|---|\n| static | 260 | 154.4 |\n| continuous | 204 | 74.0 |\n\nContinuous batching halves the average completion time *and* finishes sooner overall. Tomorrow's real scheduler must reproduce the simulator's numbers exactly; that's its acceptance test.\n\n**One surprise to keep in mind.** Continuous isn't strictly better on every workload. Each admission costs a prefill step that pauses everyone's decoding. With 2 slots and lengths [10, 1, 1, 1], static needs 11 steps while continuous needs 12 (but mean completion drops from 8.25 to 4.5). That pause is what chunked prefill (Stretch) removes.",
+      "explainer": "**Orca's diagnosis (C1: early-finished and late-joining requests).** In earlier systems, the server hands the engine a batch and waits until *every* request in it is done. A request that finishes early keeps its slot idle; a request that arrives just after a batch starts waits for the whole batch. For language models, where output lengths vary hugely, this wastes both [[throughput|throughput]] and latency. That's exactly the 62.5% waste you measured last week.\n\n**Orca's fix ([[iteration-level-scheduling|iteration-level scheduling]], S1).** Let the scheduler and engine interact after **every iteration**, one forward pass producing one token per sequence. Before each iteration, the scheduler decides which requests run. A finished request leaves immediately; a new one joins at the next iteration. This is what the industry now calls [[continuous-batching|continuous batching]].\n\n**Folio's continuous rule** (prefill-first, as in nano-vllm), every step:\n1. If there are waiting requests and free slots (`running < max_num_seqs`, token budget allowing): admit as many as fit and run a **prefill step** for just those newcomers. Running sequences pause for this one step.\n2. Otherwise: run a **decode step** for every running sequence.\n3. Sequences that finish leave `running` right away.\n\n**A simulator as the spec.** Before touching the engine, write `simulate(max_tokens, max_num_seqs, policy)`: a 30-line pure function that steps through the rules above (and static batching's) on a list of output lengths, returning total steps and each request's completion step. On workload_8 (`[20, 50, 200, 30, 40, 10, 60, 25]`, 4 slots):\n\n| policy | total steps | mean completion step |\n|---|---|---|\n| static | 260 | 154.4 |\n| continuous | 204 | 74.0 |\n\nContinuous batching halves the average completion time *and* finishes sooner overall. Tomorrow's real scheduler must reproduce the simulator's numbers exactly; that's its acceptance test.\n\n**One surprise to keep in mind.** Continuous isn't strictly better on every workload. Each admission costs a prefill step that pauses everyone's decoding. With 2 slots and lengths [10, 1, 1, 1], static needs 11 steps while continuous needs 12 (but mean completion drops from 8.25 to 4.5). That pause is what chunked prefill (Stretch) removes.",
       "eighty_twenty": {
         "focus": [
           "Orca C1: request-granularity scheduling wastes slots and delays late arrivals.",
@@ -3626,6 +3630,10 @@
       "deps": {
         "needs": [
           {
+            "id": "A-W4-D1",
+            "note": "requests with sampling params flow through the engine"
+          },
+          {
             "id": "B-W4-D1",
             "note": "simulator"
           }
@@ -3656,7 +3664,7 @@
         "build_min": 40
       },
       "why": "Continuous batching only pays off if finished requests leave cleanly and new ones join correctly *while others are mid-generation*. Today you add a step timeline you can read at a glance, release each finished request's model resources (Track A's caches), and test arrivals that happen mid-batch.",
-      "explainer": "**Arrivals don't wait for a convenient moment.** In a real server, requests arrive while others are halfway through. The engine must accept `add_request` between any two steps (the bridge applies commands between steps), and the scheduler admits the newcomer at the next step with a free slot.\n\n**Retirement: three things happen when a sequence finishes:**\n1. the scheduler removes it from `running` (`finish(seq)`), freeing its slot;\n2. the engine emits its final `RequestOutput`;\n3. **resources are released**: Track A's `CachedRunner` holds a KV cache per request, so the engine calls `runner.free(seq)` (when the runner has such a method). From Week 6 the same hook returns KV blocks to the allocator.\n\nForgetting step 3 is a memory leak that only shows up after thousands of requests, exactly the kind of bug a test should catch now.\n\n**Why packing makes this cheap.** Hugging Face's continuous batching post (today's reading) explains the problem with *padded* batches: inserting a new prompt into a decoding batch needs `(n − 1)(B − 1)` padding tokens (693 for B = 8, n = 100). Concatenating sequences instead (**ragged batching**) needs no padding at all. Folio's packed `make_inputs` (W3-D3) is ragged batching, which is why requests can join and leave freely.\n\n**A timeline you can read.** Record one entry per step: step number, kind (P for prefill, D for decode) and which requests ran. Render it as text:\n\n```\nstep  kind  requests\n  1   P     r0 r1 r2 r3\n  2   D     r0 r1 r2 r3\n ...\n 20   D     r0 r1 r2 r3      <- r0 finishes here\n 21   P     r4\n 22   D     r1 r2 r3 r4\n```\n\nWhen a scheduling test fails, the timeline shows *why* in seconds. Keep it in `engine.timeline` (a list of small records) with a `render_timeline()` helper; it costs nothing and Track C can export it for charts later.",
+      "explainer": "**Arrivals don't wait for a convenient moment.** In a real server, requests arrive while others are halfway through. The engine must accept `add_request` between any two steps ([[async-bridge|the bridge]] applies commands between steps), and the scheduler admits the newcomer at the next step with a free slot.\n\n**Retirement: three things happen when a sequence finishes:**\n1. the scheduler removes it from `running` (`finish(seq)`), freeing its slot;\n2. the engine emits its final `RequestOutput`;\n3. **resources are released**: Track A's `CachedRunner` holds a KV cache per request, so the engine calls `runner.free(seq)` (when the runner has such a method). From Week 6 the same hook returns [[kv-block|KV blocks]] to the allocator.\n\nForgetting step 3 is a memory leak that only shows up after thousands of requests, exactly the kind of bug a test should catch now.\n\n**Why packing makes this cheap.** Hugging Face's continuous batching post (today's reading) explains the problem with *padded* batches: inserting a new prompt into a decoding batch needs `(n − 1)(B − 1)` padding tokens (693 for B = 8, n = 100). Concatenating sequences instead (**ragged batching**) needs no padding at all. Folio's packed `make_inputs` (W3-D3) is ragged batching, which is why requests can join and leave freely.\n\n**A timeline you can read.** Record one entry per step: step number, kind (P for prefill, D for decode) and which requests ran. Render it as text:\n\n```\nstep  kind  requests\n  1   P     r0 r1 r2 r3\n  2   D     r0 r1 r2 r3\n ...\n 20   D     r0 r1 r2 r3      <- r0 finishes here\n 21   P     r4\n 22   D     r1 r2 r3 r4\n```\n\nWhen a scheduling test fails, the timeline shows *why* in seconds. Keep it in `engine.timeline` (a list of small records) with a `render_timeline()` helper; it costs nothing and Track C can export it for charts later.",
       "eighty_twenty": {
         "focus": [
           "New requests can arrive between any two steps; they join at the next free slot.",
@@ -4005,12 +4013,12 @@
         ],
         "unblocks": [
           {
-            "id": "A-W5-D1",
-            "note": "packed attention implements the per-sequence part of selective batching"
-          },
-          {
             "id": "B-W4-D6",
             "note": "Week 4 milestone"
+          },
+          {
+            "id": "A-W5-D1",
+            "note": "packed attention implements the per-sequence part of selective batching"
           }
         ]
       }
@@ -4192,10 +4200,6 @@
         ],
         "unblocks": [
           {
-            "id": "C-W4-D1",
-            "note": "engine-side metrics complement client-side ones"
-          },
-          {
             "id": "B-W10-D4",
             "note": "SLO attainment uses these timestamps"
           }
@@ -4349,7 +4353,7 @@
         "build_min": 38
       },
       "why": "Continuous batching has a hidden cost: when a newcomer's long prompt is prefilled, every running sequence waits. Users see it as a stutter in their stream. Today you read Sarathi-Serve's analysis, measure the stall in Folio with realistic fake timings, and make `max_num_batched_tokens` a first-class knob.",
-      "explainer": "**The asymmetry.** A prefill step processes hundreds of tokens; a decode step processes one per sequence. Sarathi-Serve's §3.1 measures it: prefill is compute-bound and fast *per token*, decode is memory-bound and slow per token but cheap per step. With Folio's prefill-first rule, a step that prefills a 1,500-token prompt might take 3 s on a laptop CPU, and every running sequence's next token waits those 3 s. That's a **decode stall**: a huge inter-token latency spike.\n\n**The trade-off (Sarathi §3.2).** Prefill-first maximizes how quickly newcomers start (good TTFT) at the cost of running users' smoothness (bad ITL). Decode-first does the opposite. There's no free lunch with whole-prompt prefills; the real fix is to split prompts into chunks (Sarathi's chunked prefill, Stretch in Week 12).\n\n**The token budget.** `max_num_batched_tokens` caps how many tokens one step may process. With prefill-first admission, it bounds how big a prefill step can be: admit newcomers only while their total prompt tokens fit. A smaller budget means shorter stalls but slower admission (newcomers queue longer). A single prompt bigger than the budget is still admitted alone (W4-D2), so the budget can't starve it.\n\n**Measuring the stall with the fake.** Configure FakeModelRunner to cost `prefill_s_per_token = 0.002` (2 ms per prompt token) and `decode_s = 0.025` per step, roughly a laptop's ratio. Run 4 long-running requests, then submit one with a 1,000-token prompt mid-stream. With the engine's clock-stamped timeline, compute each running request's inter-token gaps: most are 25 ms, and one is ~2 s (the prefill step). Then set `max_num_batched_tokens = 512` and submit two 400-token prompts: they're admitted in two separate steps, giving two ~0.8 s stalls instead of one 1.6 s stall.\n\n**Why this matters for Folio's research question.** Every admission policy shifts latency between TTFT and ITL. Track C's p99 ITL and TTFT charts will show it; Week 10's scheduling policies build on it.",
+      "explainer": "**The asymmetry.** A prefill step processes hundreds of tokens; a decode step processes one per sequence. Sarathi-Serve's §3.1 measures it: prefill is compute-bound and fast *per token*, decode is memory-bound and slow per token but cheap per step. With Folio's prefill-first rule, a step that prefills a 1,500-token prompt might take 3 s on a laptop CPU, and every running sequence's next token waits those 3 s. That's a **decode stall**: a huge inter-token latency spike.\n\n**The trade-off (Sarathi §3.2).** Prefill-first maximizes how quickly newcomers start (good TTFT) at the cost of running users' smoothness (bad [[itl|ITL]]). Decode-first does the opposite. There's no free lunch with whole-prompt prefills; the real fix is to split prompts into chunks (Sarathi's chunked prefill, Stretch in Week 12).\n\n**The token budget.** `max_num_batched_tokens` caps how many tokens one step may process. With prefill-first admission, it bounds how big a prefill step can be: admit newcomers only while their total prompt tokens fit. A smaller budget means shorter stalls but slower admission (newcomers queue longer). A single prompt bigger than the budget is still admitted alone (W4-D2), so the budget can't [[starvation|starve]] it.\n\n**Measuring the stall with the fake.** Configure FakeModelRunner to cost `prefill_s_per_token = 0.002` (2 ms per prompt token) and `decode_s = 0.025` per step, roughly a laptop's ratio. Run 4 long-running requests, then submit one with a 1,000-token prompt mid-stream. With the engine's clock-stamped timeline, compute each running request's inter-token gaps: most are 25 ms, and one is ~2 s (the prefill step). Then set `max_num_batched_tokens = 512` and submit two 400-token prompts: they're admitted in two separate steps, giving two ~0.8 s stalls instead of one 1.6 s stall.\n\n**Why this matters for Folio's research question.** Every admission policy shifts latency between TTFT and ITL. Track C's p99 ITL and TTFT charts will show it; Week 10's scheduling policies build on it.",
       "eighty_twenty": {
         "focus": [
           "A prefill step stalls every running sequence's next token (an ITL spike).",
@@ -4719,7 +4723,7 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "The engine now has four interchangeable runners (fake, no-cache, cached, batched) and will get paged and quantized ones. Each must behave identically from the engine's point of view. Today you write one contract test suite that every runner must pass, so swapping runners is safe by construction.",
+      "why": "The engine now has four interchangeable runners (fake, no-cache, cached, batched) and will get paged and [[quantization|quantized]] ones. Each must behave identically from the engine's point of view. Today you write one contract test suite that every runner must pass, so swapping runners is safe by construction.",
       "explainer": "**Structural typing has a gap.** `ModelRunner` is a `typing.Protocol` (PEP 544): any class with matching methods satisfies it, without inheriting from anything. That's what lets fakes and real runners be swapped. But a protocol only checks *names and signatures*, not *behaviour*. A runner could have `execute(sched)` and still return tokens in the wrong order, or forget to handle a sequence that joined mid-batch.\n\n**A conformance suite closes the gap.** One set of tests, parametrized over runner factories:\n\n```python\nRUNNERS = {\n    \"fake\":    lambda: FakeModelRunner(),\n    \"nocache\": lambda: NoCacheRunner(tiny_model()),\n    \"cached\":  lambda: CachedRunner(tiny_model()),\n    \"batched\": lambda: BatchedRunner(tiny_model()),   # once A-W5-D5 lands\n}\n\n@pytest.fixture(params=sorted(RUNNERS))\ndef runner(request): return RUNNERS[request.param]()\n```\n\n**The contract:**\n1. `execute` returns exactly `len(sched.seqs)` ints, each in `[0, vocab)`.\n2. A prefill step followed by decode steps works for a single sequence.\n3. A batch of sequences with different prompt lengths works, and **staggered** joins (a new prefill while others are decoding) work.\n4. The result for a sequence doesn't depend on what else is in the batch (greedy): its tokens alone equal its tokens in a batch. (Exact for the model runners on the tiny float32 model; the fake trivially satisfies it.)\n5. `free(seq)`, if present, can be called once per finished sequence and the runner keeps working.\n6. Real-model runners agree with each other: `nocache`, `cached` and `batched` give identical greedy tokens.\n\n**Who owns what.** B owns the suite (it encodes what the engine relies on); A adds factories for new runners and must make them pass. When Week 6's paged runner and Week 8's INT8 runner arrive, they join the list and the suite tells you immediately whether they break the engine's assumptions.",
       "eighty_twenty": {
         "focus": [
@@ -4887,6 +4891,10 @@
           {
             "id": "A-W5-D5",
             "note": "BatchedRunner must pass this suite"
+          },
+          {
+            "id": "A-W8-D4",
+            "note": "conformance suite"
           }
         ]
       }
@@ -5075,12 +5083,16 @@
           {
             "id": "B-W4-D3",
             "note": "timeline"
+          },
+          {
+            "id": "C-W5-D3",
+            "note": "the --scheduler and --runner server flags"
           }
         ],
         "unblocks": [
           {
-            "id": "C-W5-D3",
-            "note": "static vs continuous benchmark"
+            "id": "C-W5-D2",
+            "note": "stats endpoint for wait_idle"
           }
         ]
       }
@@ -5099,7 +5111,7 @@
         "build_min": 40
       },
       "why": "The Week 5 milestone is real continuous batching end to end. The strongest proof is that it changes *when* tokens are produced, never *which*: 8 concurrent requests through the server must produce the same text as running them one at a time. Today you write that test, and learn why it can fail for reasons that aren't bugs.",
-      "explainer": "**The test.** Run 8 greedy requests (different prompts and max_tokens) through the full stack twice:\n- **sequential**: `--max-num-seqs 1` (one at a time);\n- **batched**: `--max-num-seqs 8` with the continuous scheduler and the batched runner.\n\nCollect each request's output tokens. They must be identical, request by request.\n\n**Why it can fail without a bug: batch invariance.** Thinking Machines' post (today's reading) shows that LLM inference servers are often nondeterministic *because of batching*. The \"original sin\" is floating-point non-associativity: `(a + b) + c ≠ a + (b + c)` in the last bits. Kernels such as matrix multiplication, RMSNorm and attention may choose different reduction orders depending on the batch size. So the same request can get slightly different logits alone vs in a batch of 8, and when two top logits are nearly tied, a different token. The post calls the fix *batch-invariant kernels*: kernels whose reduction order doesn't depend on batch size.\n\n**What that means for Folio's test:**\n- On the tiny float32 model on CPU, Folio's reference kernels are effectively batch-invariant: require **exact** equality.\n- On the real model, require exact equality in float32 on CPU; on GPU or in FP16, measure agreement instead: report per request the first divergence and the top-2 logit gap there (A-W4-D4's helper). Divergences only at tiny gaps are numerical ties; any divergence at a large gap is a bug.\n\n**What a real bug looks like.** Divergence at the very first generated token, or at a large logit gap, or text that's clearly mixing two prompts. Those point to wrong positions, wrong cache slices or a mask leak, exactly what the conformance suite and A's isolation tests target.\n\n**Make it a permanent guard.** The tiny-model version runs in CI; the real-model version is marked `model` and runs nightly. Every future change to scheduling, batching, paging or quantization must keep it green.",
+      "explainer": "**The test.** Run 8 greedy requests (different prompts and max_tokens) through the full stack twice:\n- **sequential**: `--max-num-seqs 1` (one at a time);\n- **batched**: `--max-num-seqs 8` with the continuous scheduler and the batched runner.\n\nCollect each request's output tokens. They must be identical, request by request.\n\n**Why it can fail without a bug: batch invariance.** Thinking Machines' post (today's reading) shows that LLM inference servers are often nondeterministic *because of batching*. The \"original sin\" is floating-point non-associativity: `(a + b) + c ≠ a + (b + c)` in the last bits. Kernels such as matrix multiplication, RMSNorm and attention may choose different reduction orders depending on the batch size. So the same request can get slightly different logits alone vs in a batch of 8, and when two top logits are nearly tied, a different token. The post calls the fix *batch-invariant kernels*: kernels whose reduction order doesn't depend on batch size.\n\n**What that means for Folio's test:**\n- On the tiny float32 model on CPU, Folio's reference kernels are effectively batch-invariant: require **exact** equality.\n- On the real model, require exact equality in float32 on CPU; on GPU or in FP16, measure agreement instead: report per request the first divergence and the top-2 logit gap there (A-W4-D4's helper). Divergences only at tiny gaps are numerical ties; any divergence at a large gap is a bug.\n\n**What a real bug looks like.** Divergence at the very first generated token, or at a large logit gap, or text that's clearly mixing two prompts. Those point to wrong positions, wrong cache slices or a mask leak, exactly what the conformance suite and A's isolation tests target.\n\n**Make it a permanent guard.** The tiny-model version runs in CI; the real-model version is marked `model` and runs nightly. Every future change to scheduling, batching, [[paging|paging]] or quantization must keep it green.",
       "eighty_twenty": {
         "focus": [
           "Batching may change when tokens appear, never which: concurrent == sequential.",
@@ -5250,12 +5262,12 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W5-D5",
-            "note": "BatchedRunner (use A's branch until merged)"
-          },
-          {
             "id": "B-W5-D3",
             "note": "conformance suite"
+          },
+          {
+            "id": "A-W5-D5",
+            "note": "BatchedRunner (use A's branch until merged)"
           }
         ],
         "unblocks": [
@@ -5378,16 +5390,16 @@
       "deps": {
         "needs": [
           {
+            "id": "C-W5-D4",
+            "note": "progression chart"
+          },
+          {
             "id": "A-W5-D5",
             "note": "BatchedRunner"
           },
           {
             "id": "B-W5-D5",
             "note": "e2e equality"
-          },
-          {
-            "id": "C-W5-D4",
-            "note": "progression chart"
           }
         ],
         "unblocks": [
@@ -5411,8 +5423,8 @@
         "learn_min": 20,
         "build_min": 38
       },
-      "why": "PagedAttention borrows its central idea from operating systems: virtual memory pages. Before building Folio's block manager, you read how an OS translates virtual addresses to physical frames through a page table, so every Folio term (block, block table, slot) has a precise ancestor you can explain.",
-      "explainer": "**The OS problem.** Each program wants a large, contiguous address space; physical memory is shared, limited and fragmented. Paging solves it by chopping both into fixed-size pieces:\n- the **virtual address space** is split into *pages* (e.g. 4 KiB);\n- **physical memory** is split into *frames* of the same size;\n- a per-process **page table** maps virtual page number (VPN) → physical frame number (PFN).\n\n**Address translation.** A virtual address splits into `VPN = address // page_size` and `offset = address % page_size`. The physical address is `page_table[VPN] × page_size + offset`. OSTEP §18.1 works through it with a tiny 64-byte address space and 16-byte pages.\n\n**Folio's mapping, term by term:**\n\n| OS | Folio | Example |\n|---|---|---|\n| process | sequence (request) | request r42 |\n| virtual address | token position | 37 |\n| page size | block size | 16 tokens |\n| virtual page number | logical block = pos // 16 | 2 |\n| offset | pos % 16 | 5 |\n| page table | block table | [7, 2, 9] |\n| physical frame | physical KV block | 9 |\n| physical address | slot = 9 × 16 + 5 | 149 |\n| free frame list | block allocator's free list | (B-W6-D2) |\n\n**Why this works so well for KV caches.** Like processes, sequences grow unpredictably and need memory only as they go. Any free block serves any sequence, so there's no external fragmentation, and the only waste is the unused tail of each sequence's last block.\n\n**Where the analogy ends.** OS page tables live in memory and need hardware (TLBs) to be fast (OSTEP §18.2–18.4). Folio's block tables are small Python lists passed to the runner each step. And Folio never needs to translate on every memory access; it computes slot mappings once per step.\n\n**Today's build.** Pure functions in `folio/engine/blocks.py` (number of blocks for n tokens, logical block, offset, slot) plus the mapping table above in `docs/design.md`. These functions are shared with Track A's `slots_for`: one definition of the arithmetic.",
+      "why": "[[paged-attention|PagedAttention]] borrows its central idea from operating systems: virtual memory pages. Before building Folio's block manager, you read how an OS translates virtual addresses to physical frames through a page table, so every Folio term (block, [[block-table|block table]], slot) has a precise ancestor you can explain.",
+      "explainer": "**The OS problem.** Each program wants a large, contiguous address space; physical memory is shared, limited and fragmented. Paging solves it by chopping both into fixed-size pieces:\n- the **virtual address space** is split into *pages* (e.g. 4 KiB);\n- **physical memory** is split into *frames* of the same size;\n- a per-process **page table** maps virtual page number (VPN) → physical frame number (PFN).\n\n**Address translation.** A virtual address splits into `VPN = address // page_size` and `offset = address % page_size`. The physical address is `page_table[VPN] × page_size + offset`. OSTEP §18.1 works through it with a tiny 64-byte address space and 16-byte pages.\n\n**Folio's mapping, term by term:**\n\n| OS | Folio | Example |\n|---|---|---|\n| process | sequence (request) | request r42 |\n| virtual address | token position | 37 |\n| page size | [[block-size|block size]] | 16 tokens |\n| virtual page number | logical block = pos // 16 | 2 |\n| offset | pos % 16 | 5 |\n| page table | block table | [7, 2, 9] |\n| physical frame | physical KV block | 9 |\n| physical address | slot = 9 × 16 + 5 | 149 |\n| free frame list | [[block-allocator|block allocator]]'s free list | (B-W6-D2) |\n\n**Why this works so well for KV caches.** Like processes, sequences grow unpredictably and need memory only as they go. Any free block serves any sequence, so there's no external [[fragmentation|fragmentation]], and the only waste is the unused tail of each sequence's last block.\n\n**Where the analogy ends.** OS page tables live in memory and need hardware (TLBs) to be fast (OSTEP §18.2–18.4). Folio's block tables are small Python lists passed to the runner each step. And Folio never needs to translate on every memory access; it computes slot mappings once per step.\n\n**Today's build.** Pure functions in `folio/engine/blocks.py` (number of blocks for n tokens, logical block, offset, slot) plus the mapping table above in `docs/design.md`. These functions are shared with Track A's `slots_for`: one definition of the arithmetic.",
       "eighty_twenty": {
         "focus": [
           "Virtual address → (VPN, offset) → page_table[VPN] × page_size + offset.",
@@ -5575,12 +5587,12 @@
         ],
         "unblocks": [
           {
-            "id": "B-W6-D2",
-            "note": "block allocator"
-          },
-          {
             "id": "A-W6-D1",
             "note": "shared slot arithmetic"
+          },
+          {
+            "id": "B-W6-D2",
+            "note": "block allocator"
           }
         ]
       }
@@ -5784,7 +5796,7 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "The allocator hands out blocks; the block table records which ones belong to which sequence, in order, and grows as the sequence generates. Today you build it and connect it to slot mapping, the exact information Track A's paged runner reads every step.",
+      "why": "The allocator hands out blocks; the block table records which ones belong to which sequence, in order, and grows as the sequence generates. Today you build it and connect it to [[slot-mapping|slot mapping]], the exact information Track A's paged runner reads every step.",
       "explainer": "**vLLM's KV cache manager (§4.2).** vLLM keeps, for each request, a *block table* mapping logical KV blocks (0, 1, 2, … in token order) to physical blocks, plus how many slots of each block are filled. New physical blocks are allocated only when needed, as the request generates tokens. That's on-demand allocation: memory follows actual use.\n\n**Folio's BlockTable.**\n\n```\ntable.blocks      = [7, 2, 9]     # physical ids in logical order (stored on Sequence.block_table)\ntable.num_tokens  = 37            # tokens with K/V stored\ncapacity          = 3 × 16 = 48 slots\n```\n\nOperations:\n- `ensure_capacity(n, allocator)`: allocate blocks until capacity ≥ n tokens (all-or-nothing through the allocator). For a 37-token prompt: 3 blocks.\n- `blocks_needed(n)`: how many *new* blocks reaching n tokens would take (used by admission checks before allocating anything).\n- `slots(start, end)`: slots for positions start…end−1 (via B-W6-D1's `slot`). For a prefill: `slots(0, 37)`; for a decode at position 37: `slots(37, 38)` → `[149]`.\n- `release(allocator)`: return all blocks.\n\n**When does a decode step need a new block?** The token fed in a decode step sits at position `num_tokens − 1` (it was generated last step; its K/V is written this step). If that position equals the current capacity, a block is needed first. Positions run 0…n−1, so take the off-by-one slowly. At `num_tokens = 48` the fed token is at position 47, which fits (capacity 48). At `num_tokens = 49` it's at position 48, which needs block 4. So: **new block needed iff `num_tokens − 1 ≥ capacity`**, i.e. `num_tokens > capacity`.\n\n**Where the table lives.** The physical ids go in `Sequence.block_table` (the field from Week 1), so the runner sees them via `sched.seqs`. The table object adds bookkeeping; the list is the contract with Track A.",
       "eighty_twenty": {
         "focus": [
@@ -5944,18 +5956,22 @@
       "deps": {
         "needs": [
           {
+            "id": "A-W6-D1",
+            "note": "B's block tables produce the slots"
+          },
+          {
             "id": "B-W6-D2",
             "note": "BlockAllocator"
           }
         ],
         "unblocks": [
           {
-            "id": "B-W6-D4",
-            "note": "BlockManager wraps allocator + tables"
-          },
-          {
             "id": "A-W6-D4",
             "note": "slots come from these tables"
+          },
+          {
+            "id": "B-W6-D4",
+            "note": "BlockManager wraps allocator + tables"
           }
         ]
       }
@@ -5974,7 +5990,7 @@
         "build_min": 40
       },
       "why": "The scheduler needs a single place to ask \"does this request fit?\" and \"can this sequence take one more token?\", and to clean up when a sequence leaves. Today you build that `BlockManager`, and test the uncomfortable case on purpose: what happens when memory runs out.",
-      "explainer": "**Why memory management is the problem (vLLM §3).** The paper's §3 explains why KV memory, not compute, limits serving: the KV cache grows and shrinks unpredictably with each request, and existing systems reserved a contiguous chunk per request sized for the maximum length. Its profiling found that only **20.4%–38.2%** of KV memory in those systems held actual token states; the rest was reserved-but-unused space and fragmentation. Paging plus on-demand allocation is the fix, and the BlockManager is where Folio applies it.\n\n**The BlockManager API (shape borrowed from nano-vllm):**\n\n```\ncan_allocate(seq) -> bool     # enough free blocks for all of seq's current tokens (+ watermark)?\nallocate(seq)                 # create its BlockTable, allocate, set seq.block_table\ncan_append(seq) -> bool       # if seq needs a new block for its next decode, is one free?\nmay_append(seq)               # allocate that block if needed (called before each decode step)\nfree(seq)                     # release all its blocks; clear seq.block_table\nnum_free_blocks, num_blocks\n```\n\n**The watermark.** Admitting a request that exactly fills memory means the very next decode step of *anyone* may find no free block. Keep a small reserve: `can_allocate` requires `free − needed ≥ watermark` (e.g. 1% of blocks, at least 1). It reduces how often Week 7's preemption must kick in.\n\n**Running out, on purpose.** What should happen when `can_append` is False for a running sequence? In Week 7 the answer is preemption. Today, make it explicit and safe: `may_append` raises `OutOfBlocks`, and nothing is half-updated. Tests drive a tiny pool (e.g. 6 blocks) into exhaustion and check that:\n- `can_allocate` refuses a request that doesn't fit;\n- `may_append` refuses cleanly when no block is free;\n- after `free`, capacity returns exactly;\n- allocator conservation (`check()`) holds after every operation.\n\n**Abort and finish.** Both must call `free(seq)`. The engine's `runner.free` hook (B-W4-D3) gets a sibling: `block_manager.free(seq)`. Tests count frees per request: exactly one, whatever the exit path.",
+      "explainer": "**Why memory management is the problem (vLLM §3).** The paper's §3 explains why KV memory, not compute, limits serving: the KV cache grows and shrinks unpredictably with each request, and existing systems reserved a contiguous chunk per request sized for the maximum length. Its profiling found that only **20.4%–38.2%** of KV memory in those systems held actual token states; the rest was reserved-but-unused space and fragmentation. Paging plus on-demand allocation is the fix, and the BlockManager is where Folio applies it.\n\n**The BlockManager API (shape borrowed from nano-vllm):**\n\n```\ncan_allocate(seq) -> bool     # enough free blocks for all of seq's current tokens (+ watermark)?\nallocate(seq)                 # create its BlockTable, allocate, set seq.block_table\ncan_append(seq) -> bool       # if seq needs a new block for its next decode, is one free?\nmay_append(seq)               # allocate that block if needed (called before each decode step)\nfree(seq)                     # release all its blocks; clear seq.block_table\nnum_free_blocks, num_blocks\n```\n\n**The [[watermark|watermark]].** Admitting a request that exactly fills memory means the very next decode step of *anyone* may find no free block. Keep a small reserve: `can_allocate` requires `free − needed ≥ watermark` (e.g. 1% of blocks, at least 1). It reduces how often Week 7's preemption must kick in.\n\n**Running out, on purpose.** What should happen when `can_append` is False for a running sequence? In Week 7 the answer is preemption. Today, make it explicit and safe: `may_append` raises `OutOfBlocks`, and nothing is half-updated. Tests drive a tiny pool (e.g. 6 blocks) into exhaustion and check that:\n- `can_allocate` refuses a request that doesn't fit;\n- `may_append` refuses cleanly when no block is free;\n- after `free`, capacity returns exactly;\n- allocator conservation (`check()`) holds after every operation.\n\n**Abort and finish.** Both must call `free(seq)`. The engine's `runner.free` hook (B-W4-D3) gets a sibling: `block_manager.free(seq)`. Tests count frees per request: exactly one, whatever the exit path.",
       "eighty_twenty": {
         "focus": [
           "vLLM §3: reservation and fragmentation left only 20.4%–38.2% of KV memory holding real tokens.",
@@ -6159,7 +6175,7 @@
         "build_min": 40
       },
       "why": "Today memory becomes part of scheduling: a request is admitted only if its blocks fit, every decode step reserves the next block first, and finished sequences give their blocks back. After today every SchedulerOutput carries valid block tables, ready for Track A's paged runner in Week 7.",
-      "explainer": "**What nano-vllm's BlockManager does** (today's reading): `can_allocate` / `allocate` at admission, `can_append` / `may_append` before each decode, `deallocate` when a sequence finishes. (It also hashes blocks for prefix caching; skip that part.) Folio's scheduler calls its manager at the same points.\n\n**The continuous scheduler, now memory-aware:**\n\n```\nadmission (prefill step):\n    while waiting and slots free:\n        seq = waiting[0]\n        if not block_manager.can_allocate(seq): break     # wait for memory, keep FIFO order\n        block_manager.allocate(seq); admit(seq)\n\ndecode step:\n    for seq in running:\n        if block_manager.can_append(seq): block_manager.may_append(seq)\n        else: ???                                          # Week 7: preempt. Today: raise.\n\nfinish/abort (engine):\n    block_manager.free(seq)                                # alongside runner.free(seq)\n```\n\n**Today's \"???\".** Until preemption lands, a decode that can't get a block raises a clear `OutOfBlocks`. Tests size pools so it doesn't happen except in one test that checks the error is raised cleanly. That keeps the failure visible instead of silently corrupting memory.\n\n**Block tables in every step.** Because `allocate` and `may_append` update `seq.block_table`, every `SchedulerOutput.seqs` entry carries a table covering every position the runner will write this step. Add a step invariant: for each scheduled sequence, `capacity ≥ num_tokens` (the tokens whose K/V exist after this step).\n\n**Make the fake runner check it.** Give `FakeModelRunner` an optional `check_tables=True` mode that asserts each sequence's table covers its positions, so the engine tests catch table bugs today, a week before the real paged runner exists.\n\n**End state test.** Drain workload_8 through a memory-aware engine with a pool large enough for everything: every request completes, and afterwards `num_free_blocks == num_blocks`. Then a pool sized so only 2 requests fit at once: the scheduler admits 2, the rest wait for memory, and everyone still completes.",
+      "explainer": "**What nano-vllm's BlockManager does** (today's reading): `can_allocate` / `allocate` at admission, `can_append` / `may_append` before each decode, `deallocate` when a sequence finishes. (It also hashes blocks for [[prefix-caching|prefix caching]]; skip that part.) Folio's scheduler calls its manager at the same points.\n\n**The continuous scheduler, now memory-aware:**\n\n```\nadmission (prefill step):\n    while waiting and slots free:\n        seq = waiting[0]\n        if not block_manager.can_allocate(seq): break     # wait for memory, keep FIFO order\n        block_manager.allocate(seq); admit(seq)\n\ndecode step:\n    for seq in running:\n        if block_manager.can_append(seq): block_manager.may_append(seq)\n        else: ???                                          # Week 7: preempt. Today: raise.\n\nfinish/abort (engine):\n    block_manager.free(seq)                                # alongside runner.free(seq)\n```\n\n**Today's \"???\".** Until preemption lands, a decode that can't get a block raises a clear `OutOfBlocks`. Tests size pools so it doesn't happen except in one test that checks the error is raised cleanly. That keeps the failure visible instead of silently corrupting memory.\n\n**Block tables in every step.** Because `allocate` and `may_append` update `seq.block_table`, every `SchedulerOutput.seqs` entry carries a table covering every position the runner will write this step. Add a step invariant: for each scheduled sequence, `capacity ≥ num_tokens` (the tokens whose K/V exist after this step).\n\n**Make the fake runner check it.** Give `FakeModelRunner` an optional `check_tables=True` mode that asserts each sequence's table covers its positions, so the engine tests catch table bugs today, a week before the real paged runner exists.\n\n**End state test.** Drain workload_8 through a memory-aware engine with a pool large enough for everything: every request completes, and afterwards `num_free_blocks == num_blocks`. Then a pool sized so only 2 requests fit at once: the scheduler admits 2, the rest wait for memory, and everyone still completes.",
       "eighty_twenty": {
         "focus": [
           "Admit only if can_allocate; reserve the next block with may_append before each decode; free on finish/abort.",
@@ -6656,22 +6672,26 @@
       "deps": {
         "needs": [
           {
+            "id": "A-W1-D4",
+            "note": "the memory budget converts bytes to blocks with these functions"
+          },
+          {
             "id": "A-W7-D1",
-            "note": "paged engine factory"
+            "note": "paged engine factory (same day; work from A's branch until it merges)"
           },
           {
             "id": "A-W7-D5",
-            "note": "measured activation peak"
+            "note": "measured activation peak (lands Friday; keep the 256 MiB default reserve until then)"
           }
         ],
         "unblocks": [
           {
-            "id": "B-W7-D2",
-            "note": "admission control against the budget"
-          },
-          {
             "id": "C-W7-D1",
             "note": "memory-cap experiment varies --memory"
+          },
+          {
+            "id": "B-W7-D2",
+            "note": "admission control against the budget"
           }
         ]
       }
@@ -6689,8 +6709,8 @@
         "learn_min": 10,
         "build_min": 40
       },
-      "why": "With a fixed number of blocks, the scheduler's first defence against running out is not starting what it can't finish safely. Today you harden admission: the watermark becomes configurable, requests that can never fit are rejected immediately, and the API reports both cases properly.",
-      "explainer": "**Three outcomes when a request arrives:**\n1. **Admit now**: enough free blocks for its prompt (+ the watermark), and a free slot.\n2. **Wait**: it would fit in an empty pool, but not right now. It stays in the waiting queue (FIFO) until finished sequences free blocks.\n3. **Reject**: it can *never* fit: its prompt plus at least one generated token needs more blocks than the whole pool. Waiting forever would block everyone behind it (FIFO), so refuse it at `add_request` with `RequestTooLarge`, which Track C maps to HTTP 400 with a clear message (\"prompt of 80,000 tokens exceeds the KV capacity of 72,496 tokens\").\n\n**What \"never fits\" means precisely.** A request needs `num_blocks_for(prompt_len + 1)` blocks to produce even its first token. If that exceeds `num_blocks − watermark_blocks`, reject. (It might still be cut short later by `max_tokens`; that's fine.) Optionally also reject when `prompt_len + max_tokens` exceeds a configured `max_model_len`, as vLLM does.\n\n**The watermark, revisited.** `--watermark 0.01` (default) keeps 1% of blocks free at admission so running sequences can grow without immediately triggering preemption. Bigger watermark: fewer preemptions, lower concurrency. Smaller: more concurrency, more preemptions. It becomes one of the parameters Track B sweeps in Week 11.\n\n**What vLLM recommends when memory is tight** (today's reading): reduce the maximum context length and maximum batch size so the KV cache needed per step shrinks, or adjust the cache size directly. Folio exposes the same levers: `--max-num-seqs`, `--max-num-batched-tokens`, `--max-model-len` and `--memory`.\n\n**FIFO and head-of-line blocking.** With FIFO admission, a large request at the head that's waiting for memory blocks smaller requests behind it, even ones that would fit. That's deliberate for fairness today (no starvation of large requests); Week 10's policies (SJF with aging) revisit it with measurements.",
+      "why": "With a fixed number of blocks, the scheduler's first defence against running out is not starting what it can't finish safely. Today you harden [[admission-control|admission control]]: the watermark becomes configurable, requests that can never fit are rejected immediately, and the API reports both cases properly.",
+      "explainer": "**Three outcomes when a request arrives:**\n1. **Admit now**: enough free blocks for its prompt (+ the watermark), and a free slot.\n2. **Wait**: it would fit in an empty pool, but not right now. It stays in the waiting queue (FIFO) until finished sequences free blocks.\n3. **Reject**: it can *never* fit: its prompt plus at least one generated token needs more blocks than the whole pool. Waiting forever would block everyone behind it (FIFO), so refuse it at `add_request` with `RequestTooLarge`, which Track C maps to HTTP 400 with a clear message (\"prompt of 80,000 tokens exceeds the KV capacity of 72,496 tokens\").\n\n**What \"never fits\" means precisely.** A request needs `num_blocks_for(prompt_len + 1)` blocks to produce even its first token. If that exceeds `num_blocks − watermark_blocks`, reject. (It might still be cut short later by `max_tokens`; that's fine.) Optionally also reject when `prompt_len + max_tokens` exceeds a configured `max_model_len`, as vLLM does.\n\n**The watermark, revisited.** `--watermark 0.01` (default) keeps 1% of blocks free at admission so running sequences can grow without immediately triggering preemption. Bigger watermark: fewer preemptions, lower concurrency. Smaller: more concurrency, more preemptions. It becomes one of the parameters Track B sweeps in Week 11.\n\n**What vLLM recommends when memory is tight** (today's reading): reduce the maximum context length and maximum batch size so the KV cache needed per step shrinks, or adjust the cache size directly. Folio exposes the same levers: `--max-num-seqs`, `--max-num-batched-tokens`, `--max-model-len` and `--memory`.\n\n**FIFO and head-of-line blocking.** With FIFO admission, a large request at the head that's waiting for memory blocks smaller requests behind it, even ones that would fit. That's deliberate for fairness today (no starvation of large requests); Week 10's policies ([[sjf|SJF]] with [[aging|aging]]) revisit it with measurements.",
       "eighty_twenty": {
         "focus": [
           "Admit / wait / reject: reject only what can never fit (prompt + 1 token > capacity − watermark).",
@@ -6863,6 +6883,10 @@
         ],
         "unblocks": [
           {
+            "id": "C-W7-D2",
+            "note": "max_model_len"
+          },
+          {
             "id": "B-W7-D3",
             "note": "preemption handles growth after admission"
           },
@@ -6887,7 +6911,7 @@
         "build_min": 40
       },
       "why": "Admission can't predict how long requests will run, so sometimes a running sequence needs a new block and none is free. The scheduler must take memory back from someone. Today you implement Folio's answer, preemption by recompute: free a victim's blocks now, rebuild its KV cache later.",
-      "explainer": "**vLLM's rules (§4.5).** When KV memory runs out, vLLM preempts sequences instead of failing. Two design choices from the paper, both adopted by Folio:\n- **All-or-nothing eviction**: a sequence's blocks are freed together, because all of a sequence's blocks are needed together.\n- **Victim choice**: preempt the most recently arrived/admitted sequences first (the reverse of FCFS order), since they've had the least time invested and keeps the oldest requests progressing.\n\n**Two ways to bring a victim back.** *Swapping* copies its blocks to CPU memory and back later; *recomputation* frees them and recomputes the KV cache when the sequence resumes, by running a prefill over its prompt **and** the tokens it already generated. Folio implements recompute only (B-W7-D5 explains why).\n\n**In the decode step:**\n\n```\nfor seq in running (oldest first):\n    while not block_manager.can_append(seq):\n        victim = running[-1]                      # most recently admitted\n        if victim is seq: preempt(seq); break     # nobody left to take from: preempt itself\n        preempt(victim)\n    else:\n        block_manager.may_append(seq)\n```\n\n**`preempt(seq)`:** `block_manager.free(seq)`; `runner.free(seq)`; `seq.set_status(PREEMPTED)`; `seq.num_preemptions += 1`; remove it from `running`; put it at the **front** of `waiting` (so it resumes before newcomers). If several are preempted in one step, keep their relative order.\n\n**Resuming.** A PREEMPTED sequence is admitted like a new one, but its \"prompt\" for the prefill is `all_token_ids` (prompt + output so far). B's `make_inputs` already uses `all_token_ids` for prefill steps, and the PREEMPTED → RUNNING transition is in the table from Week 2. Its output so far is kept: the user already received those tokens, and the next token continues seamlessly.\n\n**Correctness test.** Greedy decoding with preemption must produce *exactly* the same tokens as without, because recomputing a prefix gives the same K/V. Use a pool so small that preemption happens repeatedly, and compare against a run with a big pool. That's the strongest possible test: preemption must be invisible in the output.",
+      "explainer": "**vLLM's rules (§4.5).** When KV memory runs out, vLLM preempts sequences instead of failing. Two design choices from the paper, both adopted by Folio:\n- **All-or-nothing eviction**: a sequence's blocks are freed together, because all of a sequence's blocks are needed together.\n- **Victim choice**: preempt the most recently arrived/admitted sequences first (the reverse of [[fcfs|FCFS]] order), since they've had the least time invested and keeps the oldest requests progressing.\n\n**Two ways to bring a victim back.** *Swapping* copies its blocks to CPU memory and back later; *recomputation* frees them and recomputes the KV cache when the sequence resumes, by running a prefill over its prompt **and** the tokens it already generated. Folio implements recompute only (B-W7-D5 explains why).\n\n**In the decode step:**\n\n```\nfor seq in running (oldest first):\n    while not block_manager.can_append(seq):\n        victim = running[-1]                      # most recently admitted\n        if victim is seq: preempt(seq); break     # nobody left to take from: preempt itself\n        preempt(victim)\n    else:\n        block_manager.may_append(seq)\n```\n\n**`preempt(seq)`:** `block_manager.free(seq)`; `runner.free(seq)`; `seq.set_status(PREEMPTED)`; `seq.num_preemptions += 1`; remove it from `running`; put it at the **front** of `waiting` (so it resumes before newcomers). If several are preempted in one step, keep their relative order.\n\n**Resuming.** A PREEMPTED sequence is admitted like a new one, but its \"prompt\" for the prefill is `all_token_ids` (prompt + output so far). B's `make_inputs` already uses `all_token_ids` for prefill steps, and the PREEMPTED → RUNNING transition is in the table from Week 2. Its output so far is kept: the user already received those tokens, and the next token continues seamlessly.\n\n**Correctness test.** Greedy decoding with preemption must produce *exactly* the same tokens as without, because recomputing a prefix gives the same K/V. Use a pool so small that preemption happens repeatedly, and compare against a run with a big pool. That's the strongest possible test: preemption must be invisible in the output.",
       "eighty_twenty": {
         "focus": [
           "When a running sequence can't get a block: preempt the most recently admitted sequence (all its blocks at once).",
@@ -7077,12 +7101,12 @@
         ],
         "unblocks": [
           {
-            "id": "B-W7-D4",
-            "note": "cap invariant under bursts"
-          },
-          {
             "id": "C-W7-D3",
             "note": "memory-cap experiment"
+          },
+          {
+            "id": "B-W7-D4",
+            "note": "cap invariant under bursts"
           }
         ]
       }
@@ -7259,16 +7283,16 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W7-D3",
-            "note": "preemption"
-          },
-          {
             "id": "C-W5-D1",
             "note": "BurstGPT replay"
           },
           {
             "id": "C-W6-D2",
             "note": "memory endpoint"
+          },
+          {
+            "id": "B-W7-D3",
+            "note": "preemption"
           }
         ],
         "unblocks": [
@@ -7779,12 +7803,12 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W7-D3",
-            "note": "preemption states"
-          },
-          {
             "id": "C-W3-D5",
             "note": "disconnect detection"
+          },
+          {
+            "id": "B-W7-D3",
+            "note": "preemption states"
           }
         ],
         "unblocks": [
@@ -7809,7 +7833,7 @@
         "build_min": 40
       },
       "why": "Under overload, an unbounded queue turns every request into a slow one: latency grows forever and nobody gets served well. Today you bound the system: a maximum waiting-queue length and a per-request time limit, so overload degrades into clear, fast refusals instead of endless waits.",
-      "explainer": "**Why bound the queue?** Little's law (Week 4's Bible section): waiting time = queue length ÷ service rate. If requests arrive faster than Folio serves them, an unbounded queue grows without limit, and so does every newcomer's TTFT. Past some point, a request that will wait 2 minutes is worthless to its user anyway. Better to refuse it immediately so the client can retry later or go elsewhere.\n\n**Two limits.**\n- **max_waiting** (`--max-waiting`, e.g. 64): `add_request` raises `QueueFull` when the waiting queue is at the limit. Preempted sequences re-entering the queue don't count against it (they were already accepted). Track C turns `QueueFull` into HTTP 429 tomorrow.\n- **request_timeout_s** (`--request-timeout`, e.g. 120): a request that hasn't *finished* within this time since arrival is aborted (finish_reason \"abort\", with a timeout counter in stats). Checked at the top of every `step()`, using the engine's injectable clock, so tests are exact.\n\n**Server-side timeouts, too** (today's reading). Python's `asyncio.timeout()` context manager (and `asyncio.wait_for`) cancel an await if it takes too long. Track C can wrap the wait for a request's *first* token with a TTFT timeout as a second safety net, independent of the engine. Both paths end in the same place: `engine.abort`, which you made airtight yesterday.\n\n**Choosing values.** max_waiting relates to capacity: with a service rate of μ requests/s and an acceptable queueing delay D, max_waiting ≈ μ × D. At 2 requests/s and 10 s acceptable delay, about 20. Make both configurable and record them in `/v1/engine/config`; Week 11's experiments can vary them.\n\n**Tests with the fake clock:**\n- the 65th waiting request raises QueueFull, the 64th doesn't, and admitted/preempted requests don't count;\n- a request older than the timeout is aborted on the next step, its blocks freed, exactly one abort output;\n- a request that finishes just before the deadline is not aborted.",
+      "explainer": "**Why bound the queue?** [[littles-law|Little's law]] (Week 4's Bible section): waiting time = queue length ÷ service rate. If requests arrive faster than Folio serves them, an unbounded queue grows without limit, and so does every newcomer's TTFT. Past some point, a request that will wait 2 minutes is worthless to its user anyway. Better to refuse it immediately so the client can retry later or go elsewhere.\n\n**Two limits.**\n- **max_waiting** (`--max-waiting`, e.g. 64): `add_request` raises `QueueFull` when the waiting queue is at the limit. Preempted sequences re-entering the queue don't count against it (they were already accepted). Track C turns `QueueFull` into HTTP 429 tomorrow.\n- **request_timeout_s** (`--request-timeout`, e.g. 120): a request that hasn't *finished* within this time since arrival is aborted (finish_reason \"abort\", with a timeout counter in stats). Checked at the top of every `step()`, using the engine's injectable clock, so tests are exact.\n\n**Server-side timeouts, too** (today's reading). Python's `asyncio.timeout()` context manager (and `asyncio.wait_for`) cancel an await if it takes too long. Track C can wrap the wait for a request's *first* token with a TTFT timeout as a second safety net, independent of the engine. Both paths end in the same place: `engine.abort`, which you made airtight yesterday.\n\n**Choosing values.** max_waiting relates to capacity: with a service rate of μ requests/s and an acceptable queueing delay D, max_waiting ≈ μ × D. At 2 requests/s and 10 s acceptable delay, about 20. Make both configurable and record them in `/v1/engine/config`; Week 11's experiments can vary them.\n\n**Tests with the fake clock:**\n- the 65th waiting request raises QueueFull, the 64th doesn't, and admitted/preempted requests don't count;\n- a request older than the timeout is aborted on the next step, its blocks freed, exactly one abort output;\n- a request that finishes just before the deadline is not aborted.",
       "eighty_twenty": {
         "focus": [
           "Little's law: an unbounded queue under overload means unbounded waiting.",
@@ -8192,7 +8216,7 @@
         "build_min": 40
       },
       "why": "Track C's charts show what clients experienced; explaining *why* needs the engine's side of the story: batch sizes, free blocks, preemptions, step times, step by step. Today you add a structured per-step log that every experiment can record and analyse.",
-      "explainer": "**What vLLM records** (today's reading). vLLM's metrics design separates per-request metrics (TTFT, TPOT, E2E, measured on the client or front end) from **scheduler stats** sampled each iteration: number of running and waiting requests, KV-cache usage, preemptions, prefix-cache hits. Those iteration-level numbers explain request-level behaviour: a TTFT spike lines up with a full waiting queue; an ITL spike with a large prefill step or a preemption.\n\n**Folio's step log.** With `--step-log path.jsonl`, the engine appends one JSON object per step:\n\n```json\n{\"step\": 1834, \"t\": 412.031, \"kind\": \"D\", \"batch\": 14, \"tokens\": 14, \"duration_s\": 0.0281,\n \"running\": 14, \"waiting\": 6, \"free_blocks\": 112, \"num_blocks\": 4531,\n \"preempted\": 0, \"admitted\": 0, \"finished\": 1, \"aborted\": 0}\n```\n\nJSON Lines (one object per line) is append-only, streamable and trivially loaded with `pandas.read_json(path, lines=True)` or a plain loop. Write with buffering and flush every N steps; never let logging slow the engine noticeably (measure: < 1% of step time).\n\n**Derived engine metrics** (computed from the log, added to results by Track C):\n- KV utilization over time: `1 − free_blocks / num_blocks`;\n- batch size distribution (mean, p50, p90): how full steps really are;\n- prefill share of steps and of time;\n- preemptions per 1,000 tokens (B-W7-D5).\n\n**Tie it to runs.** The server writes the log; `bench.run` passes `--step-log` via a POST to a small endpoint or the server is started with it, and the results file records the log's path and a summary of the derived metrics. On the T4 runs from now on, every results file comes with its step log.\n\n**Keep the format stable.** Add a `\"v\": 1` field and document every key in `docs/benchmarking.md`. Analysis scripts in Weeks 10–11 depend on it.",
+      "explainer": "**What vLLM records** (today's reading). vLLM's metrics design separates per-request metrics (TTFT, TPOT, [[e2e-latency|E2E]], measured on the client or front end) from **scheduler stats** sampled each iteration: number of running and waiting requests, KV-cache usage, preemptions, prefix-cache hits. Those iteration-level numbers explain request-level behaviour: a TTFT spike lines up with a full waiting queue; an ITL spike with a large prefill step or a preemption.\n\n**Folio's step log.** With `--step-log path.jsonl`, the engine appends one JSON object per step:\n\n```json\n{\"step\": 1834, \"t\": 412.031, \"kind\": \"D\", \"batch\": 14, \"tokens\": 14, \"duration_s\": 0.0281,\n \"running\": 14, \"waiting\": 6, \"free_blocks\": 112, \"num_blocks\": 4531,\n \"preempted\": 0, \"admitted\": 0, \"finished\": 1, \"aborted\": 0}\n```\n\nJSON Lines (one object per line) is append-only, streamable and trivially loaded with `pandas.read_json(path, lines=True)` or a plain loop. Write with buffering and flush every N steps; never let logging slow the engine noticeably (measure: < 1% of step time).\n\n**Derived engine metrics** (computed from the log, added to results by Track C):\n- KV utilization over time: `1 − free_blocks / num_blocks`;\n- batch size distribution (mean, p50, p90): how full steps really are;\n- prefill share of steps and of time;\n- preemptions per 1,000 tokens (B-W7-D5).\n\n**Tie it to runs.** The server writes the log; `bench.run` passes `--step-log` via a POST to a small endpoint or the server is started with it, and the results file records the log's path and a summary of the derived metrics. On the T4 runs from now on, every results file comes with its step log.\n\n**Keep the format stable.** Add a `\"v\": 1` field and document every key in `docs/benchmarking.md`. Analysis scripts in Weeks 10–11 depend on it.",
       "eighty_twenty": {
         "focus": [
           "Iteration-level scheduler stats explain request-level latency (vLLM's split).",
@@ -8363,8 +8387,16 @@
             "note": "latency chart annotations"
           },
           {
+            "id": "C-W9-D2",
+            "note": "step logs"
+          },
+          {
             "id": "B-W11-D3",
             "note": "scheduling sweeps analysed from step logs"
+          },
+          {
+            "id": "C-W12-D3",
+            "note": "engine stats"
           }
         ]
       }
@@ -8383,7 +8415,7 @@
         "build_min": 40
       },
       "why": "Real servers get pushed past capacity: a burst, a viral demo, a retry storm. The question isn't whether Folio slows down (it will) but whether it stays stable: responsive, under its memory cap, refusing work cleanly, and serving accepted requests to completion. Today you prove it.",
-      "explainer": "**Google's SRE lessons on overload** (today's reading):\n- Capacity isn't a simple \"queries per second\" number; different requests cost different amounts (for Folio: prompt and output lengths).\n- Servers should reject excess work early and cheaply rather than accept it and fail slowly.\n- **Client-side throttling** and well-behaved retries matter as much as server limits; overload errors should tell clients what to do.\n- A server should keep serving what it can under overload instead of collapsing; requests already accepted deserve to finish.\n\n**Folio's overload test.** Run on the T4 (or locally with the tiny model and a tiny pool, scaled down):\n1. Find capacity: the goodput rate from C's sweep (C-W6-D5), say 2 req/s.\n2. Replay BurstGPT at **3× that rate** for 3 minutes, with `--max-waiting 32 --request-timeout 120`.\n3. During the run, poll `/health` every 500 ms and record its latency; poll `/v1/engine/memory` and `/v1/engine/stats`; keep the step log.\n\n**Pass criteria (assertions in the script):**\n- **responsive**: `/health` p99 latency < 100 ms throughout (the event loop never blocks);\n- **bounded memory**: peak allocated ≤ cap;\n- **clean refusals**: every request ends as completed, 429 (queue full), 400 (too large) or timeout; zero 5xx errors, zero hung connections;\n- **accepted work finishes**: accepted requests' completion rate ≥ 99% (excluding timeouts, which are counted separately);\n- **bounded latency for accepted requests**: TTFT p99 of accepted requests stays below `max_waiting / goodput + prefill` (Little's law bound), instead of growing over the run;\n- **no leaks**: after the burst, free blocks return to the full pool and memory returns to the pre-burst level.\n\n**Record and explain.** Write a short report in `docs/design.md` (\"Overload behaviour\") with the numbers and one chart from the step log (waiting queue and free blocks over time, with the 429s marked). This is evidence for a claim most student projects can't make: the system degrades gracefully.",
+      "explainer": "**Google's SRE lessons on overload** (today's reading):\n- Capacity isn't a simple \"queries per second\" number; different requests cost different amounts (for Folio: prompt and output lengths).\n- Servers should reject excess work early and cheaply rather than accept it and fail slowly.\n- **Client-side throttling** and well-behaved retries matter as much as server limits; overload errors should tell clients what to do.\n- A server should keep serving what it can under overload instead of collapsing; requests already accepted deserve to finish.\n\n**Folio's overload test.** Run on the T4 (or locally with the tiny model and a tiny pool, scaled down):\n1. Find capacity: the [[goodput|goodput]] rate from C's sweep (C-W6-D5), say 2 req/s.\n2. [[trace-replay|Replay BurstGPT]] at **3× that rate** for 3 minutes, with `--max-waiting 32 --request-timeout 120`.\n3. During the run, poll `/health` every 500 ms and record its latency; poll `/v1/engine/memory` and `/v1/engine/stats`; keep the step log.\n\n**Pass criteria (assertions in the script):**\n- **responsive**: `/health` p99 latency < 100 ms throughout (the event loop never blocks);\n- **bounded memory**: peak allocated ≤ cap;\n- **clean refusals**: every request ends as completed, 429 (queue full), 400 (too large) or timeout; zero 5xx errors, zero hung connections;\n- **accepted work finishes**: accepted requests' completion rate ≥ 99% (excluding timeouts, which are counted separately);\n- **bounded latency for accepted requests**: TTFT p99 of accepted requests stays below `max_waiting / goodput + prefill` (Little's law bound), instead of growing over the run;\n- **no leaks**: after the burst, free blocks return to the full pool and memory returns to the pre-burst level.\n\n**Record and explain.** Write a short report in `docs/design.md` (\"Overload behaviour\") with the numbers and one chart from the step log (waiting queue and free blocks over time, with the 429s marked). This is evidence for a claim most student projects can't make: the system degrades gracefully.",
       "eighty_twenty": {
         "focus": [
           "Overload: reject early and cheaply, keep serving accepted work, tell clients when to retry.",
@@ -8536,16 +8568,20 @@
       "deps": {
         "needs": [
           {
+            "id": "C-W6-D5",
+            "note": "goodput"
+          },
+          {
+            "id": "C-W8-D2",
+            "note": "overload test classifies outcomes by status"
+          },
+          {
             "id": "B-W8-D3",
             "note": "429 backpressure"
           },
           {
             "id": "B-W8-D4",
             "note": "step log"
-          },
-          {
-            "id": "C-W6-D5",
-            "note": "goodput"
           }
         ],
         "unblocks": [
@@ -8569,7 +8605,7 @@
         "learn_min": 10,
         "build_min": 50
       },
-      "why": "Week 8 completes every Must item in the plan: INT8 KV cache with measured perplexity, the memory-cap experiment for FP16 vs INT8, the latency chart, robust serving under overload, and a README backed by reproducible results. Today you verify it on main and tag v0.8.",
+      "why": "Week 8 completes every Must item in the plan: INT8 KV cache with measured [[perplexity|perplexity]], the memory-cap experiment for FP16 vs INT8, the latency chart, robust serving under overload, and a README backed by reproducible results. Today you verify it on main and tag v0.8.",
       "resource": {
         "title": "Semantic Versioning 2.0.0",
         "author": "semver.org",
@@ -8682,8 +8718,16 @@
         ],
         "unblocks": [
           {
+            "id": "A-W9-D1",
+            "note": "v0.8 code to read"
+          },
+          {
             "id": "B-W9-D1",
             "note": "Week 9 (consolidation) starts from v0.8"
+          },
+          {
+            "id": "C-W9-D2",
+            "note": "v0.8 scheduler"
           }
         ]
       }
@@ -8701,8 +8745,8 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Your block tables feed Track A's paged attention, and your memory budget depends on A's bytes-per-block. Today you read A's paged and INT8 cache code next to the vLLM paper's description of PagedAttention, so you can explain the whole memory path.",
-      "explainer": "**What to trace.** From the runner's inputs (your block tables and slot mapping) to attention:\n1. `PagedRunner.step` builds the packed batch and calls the model with a cache store;\n2. each attention layer **writes** the new K/V into the pool at the slot mapping (`slot = table[p // 16] · 16 + p % 16`), quantizing for INT8;\n3. it **gathers** each sequence's K/V by block table, trims to `seq_len`, dequantizes for INT8, and runs attention.\n\n**Compare with vLLM** (today's reading, §4.1–4.3). vLLM's PagedAttention kernel reads K/V blocks *directly* during attention, fetching each block from its physical location, so there's no gathered copy. Folio gathers into a contiguous temporary, then calls standard attention. Same results (A's paged = contiguous tests prove it), but Folio copies all cached K/V every step. That's a deliberate simplicity trade (A's ADR); you should be able to explain it and its cost.\n\n**The memory contract you rely on.** Your budget math (B-W7-D1) uses `pool.bytes_per_block` from A: 196,608 B at FP16 and 101,376 B at INT8. Check in A's code that the pool's actual tensor allocations match those numbers exactly (`sum(t.numel() * t.element_size())`), including the scales. Today's test pins it.\n\n**Questions for A** might cover: what happens to the gather's temporary memory at large batch sizes (is it counted in the activation reserve)? Where are positions for RoPE computed for a resumed (preempted) sequence? Why per-token-per-head scales rather than per-block?",
+      "why": "Your block tables feed Track A's paged attention, and your [[memory-budget|memory budget]] depends on A's bytes-per-block. Today you read A's paged and INT8 cache code next to the vLLM paper's description of PagedAttention, so you can explain the whole memory path.",
+      "explainer": "**What to trace.** From the runner's inputs (your block tables and slot mapping) to attention:\n1. `PagedRunner.step` builds the packed batch and calls the model with a cache store;\n2. each attention layer **writes** the new K/V into the pool at the slot mapping (`slot = table[p // 16] · 16 + p % 16`), quantizing for INT8;\n3. it **gathers** each sequence's K/V by block table, trims to `seq_len`, [[dequantization|dequantizes]] for INT8, and runs attention.\n\n**Compare with vLLM** (today's reading, §4.1–4.3). vLLM's PagedAttention kernel reads K/V blocks *directly* during attention, fetching each block from its physical location, so there's no gathered copy. Folio gathers into a contiguous temporary, then calls standard attention. Same results (A's paged = contiguous tests prove it), but Folio copies all cached K/V every step. That's a deliberate simplicity trade (A's [[adr|ADR]]); you should be able to explain it and its cost.\n\n**The memory contract you rely on.** Your budget math (B-W7-D1) uses `pool.bytes_per_block` from A: 196,608 B at FP16 and 101,376 B at INT8. Check in A's code that the pool's actual tensor allocations match those numbers exactly (`sum(t.numel() * t.element_size())`), including the scales. Today's test pins it.\n\n**Questions for A** might cover: what happens to the gather's temporary memory at large batch sizes (is it counted in the activation reserve)? Where are positions for [[rope|RoPE]] computed for a resumed (preempted) sequence? Why per-token-per-head scales rather than per-block?",
       "eighty_twenty": {
         "focus": [
           "Runner → write at slot mapping (quantize) → gather by block table (dequantize) → attention.",
@@ -8873,8 +8917,8 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Your scheduler is judged by Track C's numbers. Today you read how those numbers are produced (arrivals, timestamps, percentiles, confidence intervals) and recompute one TTFT by hand from a results file, so you trust and can defend every chart.",
-      "explainer": "**From arrival to percentile.** Read in this order:\n1. `folio/bench/arrivals.py`: Poisson inter-arrival times (exponential with mean 1/rate) or gamma for burstiness, seeded;\n2. `folio/bench/loadgen.py`: sends each request at its scheduled time, streams the response, records send time and each token's arrival time;\n3. `folio/bench/metrics.py`: TTFT = first token − send; ITL = gaps between tokens; TPOT = (last − first) / (n − 1); E2E = last − send;\n4. aggregation: per-run percentiles, then mean and 95% CI across repeats (`folio.results/v1`).\n\n**Recompute by hand.** Open one results JSON from `results/sweep-paged-t4/`. Pick a request, compute its TTFT and TPOT from the raw timestamps with a calculator, and check them against the stored per-request metrics. Then recompute p50 TTFT for that run with `numpy.percentile` and compare. If anything differs, you've found a bug (or an undocumented convention).\n\n**Your engine's side of the same story** (today's reading, the BurstGPT README). BurstGPT records real request and response token counts with timestamps from a production LLM service; C replays it. Read its schema so you know what your scheduler is being fed: request tokens, response tokens, timestamps, and failures (response tokens 0).\n\n**Questions for C** might cover: is the send time recorded before or after the HTTP connection is open? How are failed requests counted in percentiles? Does the replay preserve BurstGPT's bursts when it rescales the rate?",
+      "why": "Your scheduler is judged by Track C's numbers. Today you read how those numbers are produced (arrivals, timestamps, [[percentile|percentiles]], [[confidence-interval|confidence intervals]]) and recompute one TTFT by hand from a results file, so you trust and can defend every chart.",
+      "explainer": "**From arrival to percentile.** Read in this order:\n1. `folio/bench/arrivals.py`: [[poisson-arrivals|Poisson]] inter-arrival times (exponential with mean 1/rate) or gamma for burstiness, seeded;\n2. `folio/bench/loadgen.py`: sends each request at its scheduled time, streams the response, records send time and each token's arrival time;\n3. `folio/bench/metrics.py`: TTFT = first token − send; ITL = gaps between tokens; TPOT = (last − first) / (n − 1); E2E = last − send;\n4. aggregation: per-run percentiles, then mean and 95% CI across repeats (`folio.results/v1`).\n\n**Recompute by hand.** Open one results JSON from `results/sweep-paged-t4/`. Pick a request, compute its TTFT and TPOT from the raw timestamps with a calculator, and check them against the stored per-request metrics. Then recompute p50 TTFT for that run with `numpy.percentile` and compare. If anything differs, you've found a bug (or an undocumented convention).\n\n**Your engine's side of the same story** (today's reading, the BurstGPT README). BurstGPT records real request and response token counts with timestamps from a production LLM service; C replays it. Read its schema so you know what your scheduler is being fed: request tokens, response tokens, timestamps, and failures (response tokens 0).\n\n**Questions for C** might cover: is the send time recorded before or after the HTTP connection is open? How are failed requests counted in percentiles? Does the replay preserve BurstGPT's bursts when it rescales the rate?",
       "eighty_twenty": {
         "focus": [
           "Arrivals (Poisson/gamma, seeded) → timestamps → per-request metrics → percentiles → CIs across repeats.",
@@ -9045,7 +9089,7 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Your randomized invariant test (B-W7-D4) shuffles operations with a seed. Hypothesis's stateful testing does the same thing better: it generates sequences of operations, checks invariants after each one and shrinks a failure to the shortest sequence that triggers it. Today you rewrite the harness as a rule-based state machine.",
+      "why": "Your randomized invariant test (B-W7-D4) shuffles operations with a seed. [[property-based-testing|Hypothesis]]'s stateful testing does the same thing better: it generates sequences of operations, checks invariants after each one and shrinks a failure to the shortest sequence that triggers it. Today you rewrite the harness as a rule-based state machine.",
       "explainer": "**Rule-based state machines** (today's reading). You define:\n- **rules**: operations Hypothesis may call in any order (`add_request`, `step`, `abort`, `advance_clock`), each with generated arguments;\n- **preconditions**: when a rule is allowed (e.g. `abort` only if some request exists);\n- **invariants**: checked after *every* rule;\n- **bundles** (optional): values produced by one rule and consumed by another (request ids from `add_request` used by `abort`).\n\nHypothesis explores many sequences, and when an invariant fails it shrinks to the shortest sequence of rules that breaks it: often 3–5 steps instead of the 400 random operations your seeded test would report.\n\n**Folio's invariants** (from B-W7-D4, now checked after every rule):\n1. **conservation**: free blocks + blocks held by running sequences == num_blocks;\n2. **no sharing**: no block id appears in two block tables;\n3. **coverage**: every running sequence's table has ⌈len/16⌉ blocks;\n4. **queue sanity**: every live request is in exactly one of waiting / running; finished ones in neither;\n5. **outputs**: each finished or aborted request produced exactly one final output;\n6. **cap**: `allocator.check()` passes; num_running ≤ max_num_seqs.\n\n**Rules to include:** add a request with random prompt/output lengths (bounded so some exceed the pool and must be rejected with RequestTooLarge), step, abort a random known id (including finished ones), advance the fake clock past the timeout. Use the fake runner and a tiny pool (8 blocks of 4 tokens) so preemption happens constantly.\n\n**Keep the old test** as a quick smoke test, or delete it once the state machine covers everything; say which in the PR.",
       "eighty_twenty": {
         "focus": [
@@ -9373,7 +9417,7 @@
         "build_min": 40
       },
       "why": "Buffer time first: finish anything open. Then replay BurstGPT against the full stack on a fresh T4 runtime, with the step log on, and check the engine's behaviour over a realistic 10-minute trace, not just synthetic bursts.",
-      "explainer": "**Catch up first (up to 20 minutes):** unmerged items, review comments, flaky tests.\n\n**The run.** Fresh Colab runtime, README only. Server: `--runner paged --memory 2GiB --max-waiting 64 --request-timeout 120 --step-log results/colab/W9-B-steps.jsonl`. Client: C's BurstGPT replay at its native shape, rate-scaled so the mean is about 70% of goodput, for 10 minutes.\n\n**What to look at in the step log** (with `summarize_steplog` and one quick plot):\n- KV utilization over time: does it track the bursts? Does it ever hit 100%?\n- batch size distribution: how full are steps during bursts vs quiet periods?\n- preemptions: when, and how many per 1,000 tokens?\n- any step durations that are outliers (a long prefill, garbage collection, a CUDA allocation)?\n\n**Colab's resource limits** (today's reading). Colab's FAQ explains that resources aren't guaranteed and that sessions have limits on runtime and idle time. A 10-minute run is safe, but write results incrementally (the step log already is) and save them to Drive or commit them promptly so a disconnect doesn't lose the run.\n\n**Record it.** `results/colab/W9-B.md`: settings, the summary metrics, one plot (queue length and free blocks over time) and three observations. Anything surprising becomes an issue.",
+      "explainer": "**Catch up first (up to 15 minutes):** unmerged items, review comments, flaky tests.\n\n**The run.** Fresh Colab runtime, README only. Server: `--runner paged --memory 2GiB --max-waiting 64 --request-timeout 120 --step-log results/colab/W9-B-steps.jsonl`. Client: C's BurstGPT replay at its native shape, rate-scaled so the mean is about 70% of goodput, for 10 minutes.\n\n**What to look at in the step log** (with `summarize_steplog` and one quick plot):\n- KV utilization over time: does it track the bursts? Does it ever hit 100%?\n- batch size distribution: how full are steps during bursts vs quiet periods?\n- preemptions: when, and how many per 1,000 tokens?\n- any step durations that are outliers (a long prefill, garbage collection, a CUDA allocation)?\n\n**Colab's resource limits** (today's reading). Colab's FAQ explains that resources aren't guaranteed and that sessions have limits on runtime and idle time. A 10-minute run is safe, but write results incrementally (the step log already is) and save them to Drive or commit them promptly so a disconnect doesn't lose the run.\n\n**Record it.** `results/colab/W9-B.md`: settings, the summary metrics, one plot (queue length and free blocks over time) and three observations. Anything surprising becomes an issue.",
       "eighty_twenty": {
         "focus": [
           "Catch-up first.",
@@ -9507,12 +9551,12 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W8-D4",
-            "note": "step log"
-          },
-          {
             "id": "C-W6-D5",
             "note": "goodput"
+          },
+          {
+            "id": "B-W8-D4",
+            "note": "step log"
           }
         ],
         "unblocks": [
@@ -10004,12 +10048,12 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W10-D1",
-            "note": "policy theory"
-          },
-          {
             "id": "B-W9-D3",
             "note": "state machine"
+          },
+          {
+            "id": "B-W10-D1",
+            "note": "policy theory"
           }
         ],
         "unblocks": [
@@ -10216,7 +10260,7 @@
         "build_min": 40
       },
       "why": "The simulator made predictions; now the real engine decides. Today you run both policies on the T4 under the same BurstGPT workload at several rates, and measure what users care about: the share of requests that meet the TTFT SLO.",
-      "explainer": "**SLO attainment** (today's reading). DistServe uses **[[slo|SLO]] attainment** as its main metric: the fraction of requests meeting latency targets. Under a goal such as 90%, it asks what request rate the system can sustain (**[[goodput|goodput]]**) and how tight an SLO it can meet. Folio already computes attainment and goodput (C-W6-D5); today the variable is the policy.\n\n**The runs** (with C's sweep tool, coordinated in the morning):\n- policies: FCFS, SJF (α from B-W10-D3, max_wait 20 s);\n- workload: BurstGPT prompt/output lengths with Poisson arrivals, n = 300, 3 repeats;\n- rates: 4 rates spanning 60–130% of FCFS goodput;\n- SLOs: TTFT ≤ 2 s (and the usual TPOT SLO for completeness);\n- `--policy` recorded in every results file; step logs on.\n\n**What to compute per policy and rate:** TTFT attainment (mean and 95% CI over repeats), TTFT p50 and p99, max wait, and attainment **by prompt-length bucket** (< 256, 256–1,024, > 1,024 tokens). The bucket view shows who pays for SJF's gains: long prompts should do worse, but aging should keep them above some floor.\n\n**Compare with the simulator.** Plot simulated vs measured mean TTFT for both policies. Close agreement means the simulator is useful for picking α; big disagreement is a finding to explain (e.g. prefill and decode interleave differently in the real engine).\n\n**Fairness: equal rules, different outcomes.** Both policies run with identical memory, batch and token limits. Only admission order differs.",
+      "explainer": "**[[slo-attainment|SLO attainment]]** (today's reading). DistServe uses **[[slo|SLO]] attainment** as its main metric: the fraction of requests meeting latency targets. Under a goal such as 90%, it asks what request rate the system can sustain (**[[goodput|goodput]]**) and how tight an SLO it can meet. Folio already computes attainment and goodput (C-W6-D5); today the variable is the policy.\n\n**The runs** (with C's sweep tool, coordinated in the morning):\n- policies: FCFS, SJF (α from B-W10-D3, max_wait 20 s);\n- workload: BurstGPT prompt/output lengths with Poisson arrivals, n = 300, 3 repeats;\n- rates: 4 rates spanning 60–130% of FCFS goodput;\n- SLOs: TTFT ≤ 2 s (and the usual TPOT SLO for completeness);\n- `--policy` recorded in every results file; step logs on.\n\n**What to compute per policy and rate:** TTFT attainment (mean and 95% CI over repeats), TTFT p50 and p99, max wait, and attainment **by prompt-length bucket** (< 256, 256–1,024, > 1,024 tokens). The bucket view shows who pays for SJF's gains: long prompts should do worse, but aging should keep them above some floor.\n\n**Compare with the simulator.** Plot simulated vs measured mean TTFT for both policies. Close agreement means the simulator is useful for picking α; big disagreement is a finding to explain (e.g. prefill and decode interleave differently in the real engine).\n\n**Fairness: equal rules, different outcomes.** Both policies run with identical memory, batch and token limits. Only admission order differs.",
       "eighty_twenty": {
         "focus": [
           "SLO attainment = share of requests meeting the target; goodput = max rate at the attainment goal (90%).",
@@ -10356,16 +10400,16 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W10-D3",
-            "note": "SJF policy"
-          },
-          {
             "id": "C-W6-D5",
             "note": "attainment and goodput tools"
           },
           {
             "id": "B-W9-D2",
             "note": "metrics understood"
+          },
+          {
+            "id": "B-W10-D3",
+            "note": "SJF policy"
           }
         ],
         "unblocks": [
@@ -10539,12 +10583,12 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W10-D4",
-            "note": "policy results"
-          },
-          {
             "id": "C-W8-D3",
             "note": "charts command"
+          },
+          {
+            "id": "B-W10-D4",
+            "note": "policy results"
           }
         ],
         "unblocks": [
@@ -10568,7 +10612,7 @@
         "learn_min": 10,
         "build_min": 50
       },
-      "why": "Week 10 delivered the first half of the Should items: a full quality table with a faster INT8 path, a scheduling-policy comparison, and energy measurement with FP16 vs INT8 results. Today you check every new chart against basic figure rules, merge, and tag v0.10.",
+      "why": "Week 10 delivered the first half of the Should items: a full quality table with a faster INT8 path, a scheduling-policy comparison, and [[energy|energy]] measurement with FP16 vs INT8 results. Today you check every new chart against basic figure rules, merge, and tag v0.10.",
       "resource": {
         "title": "Ten Simple Rules for Better Figures",
         "author": "Nicolas P. Rougier, Michael Droettboom, Philip E. Bourne (PLOS Computational Biology, 2014)",
@@ -10846,10 +10890,14 @@
           },
           {
             "id": "C-W11-D1",
-            "note": "YAML harness"
+            "note": "YAML harness (same day; work from C's branch until it merges)"
           }
         ],
         "unblocks": [
+          {
+            "id": "C-W11-D3",
+            "note": "policy × cap config"
+          },
           {
             "id": "B-W11-D4",
             "note": "fairness analysis"
@@ -11214,7 +11262,7 @@
         "build_min": 40
       },
       "why": "Averages and even p99s can hide a few requests that waited far too long. Today you analyse every request across this week's runs for unfairness: who waited longest, why, and whether any policy setting starved anyone, with the step log as your witness.",
-      "explainer": "**Fairness questions to answer with data:**\n1. **Who waits?** Queueing delay (admission − arrival) by prompt-length decile, per policy and cap. Under FCFS it should be roughly flat; under SJF it rises with prompt length.\n2. **Worst cases.** The 10 requests with the largest queueing delay in each configuration: their lengths, arrival times, and what the engine was doing (queue length, free blocks, preemptions) while they waited, reconstructed from the step log.\n3. **Starvation bound.** Max queueing delay vs SJF's max_wait_s (20 s): never above max_wait_s + one step? If it is, that's a bug.\n4. **Repeated preemption.** Requests preempted more than once: how many, and were they always the newest (by design)? A request preempted 3+ times is a fairness problem even under FCFS.\n5. **A single fairness number:** Jain's fairness index over normalized latency (E2E ÷ output tokens) per request: J = (Σx)² / (n · Σx²), from 1/n (one request gets everything) to 1 (perfectly equal).\n\n**What Sarathi-Serve says about scheduling policies** (today's reading, §2.5) frames the prefill-prioritizing (vLLM) vs decode-prioritizing (FasterTransformer) choice: prioritizing prefills gives new requests fast TTFT but stalls ongoing decodes; prioritizing decodes protects ITL but delays new requests. Folio's separate prefill/decode steps are prefill-prioritizing; mention this trade-off in the write-up.\n\n**Output:** `docs/experiments/fairness.md` with the decile plot, the worst-10 table with explanations, the starvation check, repeated-preemption counts and Jain's index per configuration.",
+      "explainer": "**Fairness questions to answer with data:**\n1. **Who waits?** Queueing delay (admission − arrival) by prompt-length decile, per policy and cap. Under FCFS it should be roughly flat; under SJF it rises with prompt length.\n2. **Worst cases.** The 10 requests with the largest queueing delay in each configuration: their lengths, arrival times, and what the engine was doing (queue length, free blocks, preemptions) while they waited, reconstructed from the step log.\n3. **Starvation bound.** Max queueing delay vs SJF's max_wait_s (20 s): never above max_wait_s + one step? If it is, that's a bug.\n4. **Repeated preemption.** Requests preempted more than once: how many, and were they always the newest (by design)? A request preempted 3+ times is a fairness problem even under FCFS.\n5. **A single fairness number:** [[jains-index|Jain's fairness index]] over normalized latency (E2E ÷ output tokens) per request: J = (Σx)² / (n · Σx²), from 1/n (one request gets everything) to 1 (perfectly equal).\n\n**What Sarathi-Serve says about scheduling policies** (today's reading, §2.5) frames the prefill-prioritizing (vLLM) vs decode-prioritizing (FasterTransformer) choice: prioritizing prefills gives new requests fast TTFT but stalls ongoing decodes; prioritizing decodes protects ITL but delays new requests. Folio's separate prefill/decode steps are prefill-prioritizing; mention this trade-off in the write-up.\n\n**Output:** `docs/experiments/fairness.md` with the decile plot, the worst-10 table with explanations, the starvation check, repeated-preemption counts and Jain's index per configuration.",
       "eighty_twenty": {
         "focus": [
           "Queueing delay by prompt-length decile per policy and cap.",
@@ -11509,12 +11557,12 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W11-D4",
-            "note": "fairness analysis"
-          },
-          {
             "id": "B-W11-D3",
             "note": "parameter sweep"
+          },
+          {
+            "id": "B-W11-D4",
+            "note": "fairness analysis"
           }
         ],
         "unblocks": [
@@ -11670,8 +11718,8 @@
         "learn_min": 10,
         "build_min": 40
       },
-      "why": "A's mixed-precision store can hold FP16 and INT8 blocks side by side. Today you decide when to use which: FP16 while memory is plentiful, INT8 under pressure, so Folio degrades quality gracefully instead of refusing or preempting users.",
-      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**Graceful degradation** (today's reading). Google's SRE chapter on cascading failures describes **load shedding** (dropping some traffic) and **graceful degradation** (doing less work per request, e.g. lower-quality responses) as ways to survive overload, and warns that degraded modes must be tested and must not themselves trigger failures.\n\n**Folio's degraded mode:** under memory pressure, new KV blocks are allocated as INT8 (half the bytes) instead of FP16. More users fit before admission control refuses or preemption kicks in. Quality drops only slightly (A's numbers), only for the affected blocks.\n\n**The trigger** (hysteresis to avoid flapping):\n- switch to INT8 for new blocks when KV utilization > `high` (e.g. 85%);\n- switch back to FP16 when utilization < `low` (e.g. 70%);\n- the first block of every sequence stays FP16 (A's default).\n\n**Budget accounting.** The BlockManager tracks bytes, not block counts: a single byte budget shared by both sub-pools, with each allocation charging its block's bytes. The two sub-pools are sized so that either could, in the extreme, use the whole budget? That doubles reserved memory. Simpler: fix a split (e.g. 60% FP16 bytes / 40% INT8 bytes) and document it; or allocate both sub-pools lazily in chunks. Pick the simplest that keeps the cap.\n\n**Evaluate** on the overload test (B-W8-D5) at 1.5× goodput: compare FCFS fixed-FP16 vs adaptive: refusals (429s), preemptions, TTFT attainment, and the share of tokens stored as INT8. Quality cost ≈ INT8 share × A's INT8 perplexity Δ (report as an estimate).",
+      "why": "A's mixed-precision store can hold FP16 and INT8 blocks side by side. Today you build [[adaptive-precision|adaptive precision]], deciding when to use which: FP16 while memory is plentiful, INT8 under pressure, so Folio degrades quality gracefully instead of refusing or preempting users.",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**Graceful degradation** (today's reading). Google's SRE chapter on cascading failures describes **load shedding** (dropping some traffic) and **graceful degradation** (doing less work per request, e.g. lower-quality responses) as ways to survive overload, and warns that degraded modes must be tested and must not themselves trigger failures.\n\n**Folio's degraded mode:** under memory pressure, new KV blocks are allocated as INT8 (half the bytes) instead of FP16. More users fit before [[admission-control|admission control]] refuses or preemption kicks in. Quality drops only slightly (A's numbers), only for the affected blocks.\n\n**The trigger** (hysteresis to avoid flapping):\n- switch to INT8 for new blocks when KV utilization > `high` (e.g. 85%);\n- switch back to FP16 when utilization < `low` (e.g. 70%);\n- the first block of every sequence stays FP16 (A's default).\n\n**Budget accounting.** The BlockManager tracks bytes, not block counts: a single byte budget shared by both sub-pools, with each allocation charging its block's bytes. The two sub-pools are sized so that either could, in the extreme, use the whole budget? That doubles reserved memory. Simpler: fix a split (e.g. 60% FP16 bytes / 40% INT8 bytes) and document it; or allocate both sub-pools lazily in chunks. Pick the simplest that keeps the cap.\n\n**Evaluate** on the overload test (B-W8-D5) at 1.5× goodput: compare FCFS fixed-FP16 vs adaptive: refusals (429s), preemptions, TTFT attainment, and the share of tokens stored as INT8. Quality cost ≈ INT8 share × A's INT8 perplexity Δ (report as an estimate).",
       "eighty_twenty": {
         "focus": [
           "Graceful degradation: do less per request instead of refusing (SRE).",
@@ -11816,7 +11864,7 @@
         "needs": [
           {
             "id": "A-W12-D4",
-            "note": "mixed-precision store"
+            "note": "mixed-precision store (lands Thursday; build the byte budget and trigger against FakeModelRunner first, then switch to A's store)"
           }
         ],
         "unblocks": [
@@ -12515,12 +12563,12 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W12-D4",
-            "note": "block sharing"
-          },
-          {
             "id": "B-W12-D3",
             "note": "num_computed_tokens"
+          },
+          {
+            "id": "B-W12-D4",
+            "note": "block sharing"
           }
         ],
         "unblocks": [
@@ -12967,12 +13015,12 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W13-D1",
-            "note": "final numbers"
-          },
-          {
             "id": "B-W11-D5",
             "note": "results section"
+          },
+          {
+            "id": "B-W13-D1",
+            "note": "final numbers"
           }
         ],
         "unblocks": [
@@ -13143,7 +13191,7 @@
         "build_min": 40
       },
       "why": "Today you explain Track A's paged attention and quantization and Track C's async bridge to their owners, who correct you, so you can answer questions about every part of Folio.",
-      "explainer": "**The Feynman technique** (today's reading): pick a concept, explain it in plain language as if to a newcomer, notice where you get stuck or reach for jargon, go back to the source to fill the gap, and simplify again. Not being able to explain something simply means you don't understand it yet.\n\n**Today's format.** You teach the parts you *didn't* build, and their owners listen and correct:\n- prepare a 10-minute explanation of each topic below (whiteboard or one diagram, no slides), using the final design doc and code;\n- deliver it to the owners; they interrupt only for errors, then ask 3 questions each;\n- record every correction and every question you couldn't answer, and fix them in your notes.\n\n**Topics for you:** (1) **A's paged attention and quantization:** the pool layout, slot mapping and gather, INT8 scales and granularity, quality metrics and the dequantization cost. (2) **C's bridge:** the loop task, to_thread, request streams, SSE, disconnects and error responses.\n\n**Why this matters.** In interviews you'll be asked about the whole system. Saying \"my teammate did that part\" is a weak answer; explaining it accurately, and saying what you'd have done differently, is a strong one.",
+      "explainer": "**The Feynman technique** (today's reading): pick a concept, explain it in plain language as if to a newcomer, notice where you get stuck or reach for jargon, go back to the source to fill the gap, and simplify again. Not being able to explain something simply means you don't understand it yet.\n\n**Today's format.** You teach the parts you *didn't* build, and their owners listen and correct:\n- prepare a 10-minute explanation of each topic below (whiteboard or one diagram, no slides), using the final design doc and code;\n- deliver it to the owners; they interrupt only for errors, then ask 3 questions each;\n- record every correction and every question you couldn't answer, and fix them in your notes.\n\n**Topics for you:** (1) **A's paged attention and quantization:** the pool layout, slot mapping and gather, INT8 scales and granularity, quality metrics and the dequantization cost. (2) **C's bridge:** the loop task, to_thread, request streams, [[sse|SSE]], disconnects and error responses.\n\n**Why this matters.** In interviews you'll be asked about the whole system. Saying \"my teammate did that part\" is a weak answer; explaining it accurately, and saying what you'd have done differently, is a strong one.",
       "eighty_twenty": {
         "focus": [
           "Feynman: explain simply, find the gaps, go back to the source, simplify again.",

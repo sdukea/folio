@@ -89,8 +89,8 @@
         "learn_min": 20,
         "build_min": 38
       },
-      "why": "Everything Folio measures is counted in [[token|tokens]]: memory (12,288 bytes of KV cache per token), speed (tokens per second), limits (`max_tokens`) and cost. Before touching any model code, you need to see what a token actually is for Qwen2.5 and why the same sentence can cost very different amounts.\n\n**Track A today:** you'll own the model, so you start by poking the tokenizer directly: ids, special tokens and the chat template.",
-      "explainer": "**Intuition.** A language model can't read letters; it reads a sequence of integers. A [[tokenizer]] chops text into pieces it has seen often (whole common words, fragments of rare ones, punctuation, single digits) and looks each piece up in a fixed vocabulary. Qwen2.5's vocabulary has **151,936** entries.\n\n**Real examples from Qwen2.5's tokenizer:**\n\n| Text | Tokens | Ids |\n|---|---|---|\n| `Hello, world!` | `Hello` `,` ` world` `!` | 9707, 11, 1879, 0 |\n| `unbelievably` | `un` `belie` `vably` | 359, 31798, 88134 |\n| `12345678` | one token per digit | 16 … 23 |\n| `hello` vs ` hello` | different tokens | 14990 vs 23811 |\n\nNotice that the leading space is part of the token (` world`), that numbers split digit by digit, and that a word can become several tokens.\n\n**How the vocabulary is built.** [[bpe|Byte-pair encoding]] starts from the 256 possible bytes and repeatedly merges the most frequent adjacent pair into a new token, until the vocabulary is full. Frequent strings end up as single tokens; rare ones stay split.\n\n**Special tokens.** Some ids aren't text at all. Qwen2.5 uses `<|im_start|>` (151644) and `<|im_end|>` (151645) to mark chat turns, and `<|endoftext|>` (151643). The [[chat-template|chat template]] wraps a conversation in these markers: a one-word user message (\"Hello!\") becomes **31 tokens** once the default system prompt and markers are added. That overhead is real memory and real prefill time on every request.\n\n**Why Folio cares.** A request's size is its token count, not its character count. The scheduler admits requests by tokens, the KV cache grows by 12,288 bytes per token, and every benchmark reports tokens per second. Getting a feel for tokens now makes every later number meaningful.",
+      "why": "Everything Folio measures is counted in [[token|tokens]]: memory (12,288 bytes of [[kv-cache|KV cache]] per token), speed (tokens per second), limits (`max_tokens`) and cost. Before touching any model code, you need to see what a token actually is for Qwen2.5 and why the same sentence can cost very different amounts.\n\n**Track A today:** you'll own the model, so you start by poking the tokenizer directly: ids, special tokens and the chat template.",
+      "explainer": "**Intuition.** A language model can't read letters; it reads a sequence of integers. A [[tokenizer]] chops text into pieces it has seen often (whole common words, fragments of rare ones, punctuation, single digits) and looks each piece up in a fixed vocabulary. Qwen2.5's vocabulary has **151,936** entries.\n\n**Real examples from Qwen2.5's tokenizer:**\n\n| Text | Tokens | Ids |\n|---|---|---|\n| `Hello, world!` | `Hello` `,` ` world` `!` | 9707, 11, 1879, 0 |\n| `unbelievably` | `un` `belie` `vably` | 359, 31798, 88134 |\n| `12345678` | one token per digit | 16 … 23 |\n| `hello` vs ` hello` | different tokens | 14990 vs 23811 |\n\nNotice that the leading space is part of the token (` world`), that numbers split digit by digit, and that a word can become several tokens.\n\n**How the vocabulary is built.** [[bpe|Byte-pair encoding]] starts from the 256 possible bytes and repeatedly merges the most frequent adjacent pair into a new token, until the vocabulary is full. Frequent strings end up as single tokens; rare ones stay split.\n\n**Special tokens.** Some ids aren't text at all. Qwen2.5 uses `<|im_start|>` (151644) and `<|im_end|>` (151645) to mark chat turns, and `<|endoftext|>` (151643). The [[chat-template|chat template]] wraps a conversation in these markers: a one-word user message (\"Hello!\") becomes **31 tokens** once the default system prompt and markers are added. That overhead is real memory and real [[prefill|prefill]] time on every request.\n\n**Why Folio cares.** A request's size is its token count, not its character count. The [[scheduler|scheduler]] admits requests by tokens, the KV cache grows by 12,288 bytes per token, and every benchmark reports tokens per second. Getting a feel for tokens now makes every later number meaningful.",
       "eighty_twenty": {
         "focus": [
           "A token is an integer id for a common chunk of text; the model only ever sees ids.",
@@ -258,7 +258,7 @@
         "build_min": 38
       },
       "why": "A model turns token ids into vectors at the start and back into token probabilities at the end. Those two ends, the [[embedding]] table and the [[logits]], are the model's interface to the outside world. Understanding them (and [[temperature]]) explains what Folio's sampler does and why Qwen2.5 has no separate output matrix.\n\n**Track A today:** you list every tensor in the real checkpoint and confirm the numbers from the explainer: the embedding shape, tied weights and the 494 M total.",
-      "explainer": "**Embeddings: ids become vectors.** The first layer is a lookup table with one row per vocabulary token. For Qwen2.5-0.5B it has shape **[151,936, 896]**: every token id selects a vector of 896 numbers. A prompt of *T* tokens becomes a matrix of shape `[T, 896]`. The table alone holds 136,134,656 parameters, **27.6% of the whole model**. Directions in this space carry meaning: tokens used in similar contexts end up with similar vectors.\n\n**Unembedding: vectors become scores.** After all 24 layers, each position still holds an 896-number vector. To predict the next token, the model compares that vector with every token's vector by a dot product, giving **151,936 scores**, the logits. Qwen2.5-0.5B **ties** these two ends together: the output step reuses the embedding table (transposed), so there's no separate `lm_head` weight in the checkpoint.\n\n**Softmax: scores become probabilities.** [[softmax|Softmax]] exponentiates each score and divides by the total, so the results are positive and sum to 1. Bigger scores win exponentially.\n\n**Temperature: how sharp.** Dividing the logits by a temperature *T* before softmax changes how peaked the distribution is. For three tokens with logits [2.0, 1.0, 0.1]:\n\n| T | probabilities |\n|---|---|\n| 1.0 | 0.659, 0.242, 0.099 |\n| 0.5 | 0.864, 0.117, 0.019 (sharper) |\n| 2.0 | 0.502, 0.304, 0.194 (flatter) |\n\n*T* → 0 approaches always picking the top token ([[greedy-decoding|greedy]]). Qwen2.5-Instruct's `generation_config.json` defaults to temperature 0.7, top_p 0.8 and top_k 20: mildly creative. Folio's correctness tests use greedy, so outputs are deterministic and comparable.\n\n**In Folio.** `SamplingParams.temperature` (Track B, today) carries this knob from the API request to the [[sampler]] (Track A, Week 4), which applies it to exactly these logits.",
+      "explainer": "**Embeddings: ids become vectors.** The first layer is a lookup table with one row per vocabulary token. For [[qwen|Qwen2.5-0.5B]] it has shape **[151,936, 896]**: every token id selects a vector of 896 numbers. A prompt of *T* tokens becomes a matrix of shape `[T, 896]`. The table alone holds 136,134,656 parameters, **27.6% of the whole model**. Directions in this space carry meaning: tokens used in similar contexts end up with similar vectors.\n\n**Unembedding: vectors become scores.** After all 24 layers, each position still holds an 896-number vector. To predict the next token, the model compares that vector with every token's vector by a dot product, giving **151,936 scores**, the logits. Qwen2.5-0.5B **ties** these two ends together: the output step reuses the embedding table (transposed), so there's no separate `lm_head` weight in the checkpoint.\n\n**Softmax: scores become probabilities.** [[softmax|Softmax]] exponentiates each score and divides by the total, so the results are positive and sum to 1. Bigger scores win exponentially.\n\n**Temperature: how sharp.** Dividing the logits by a temperature *T* before softmax changes how peaked the distribution is. For three tokens with logits [2.0, 1.0, 0.1]:\n\n| T | probabilities |\n|---|---|\n| 1.0 | 0.659, 0.242, 0.099 |\n| 0.5 | 0.864, 0.117, 0.019 (sharper) |\n| 2.0 | 0.502, 0.304, 0.194 (flatter) |\n\n*T* → 0 approaches always picking the top token ([[greedy-decoding|greedy]]). Qwen2.5-Instruct's `generation_config.json` defaults to temperature 0.7, top_p 0.8 and top_k 20: mildly creative. Folio's correctness tests use greedy, so outputs are deterministic and comparable.\n\n**In Folio.** `SamplingParams.temperature` (Track B, today) carries this knob from the API request to the [[sampler]] (Track A, Week 4), which applies it to exactly these logits.",
       "eighty_twenty": {
         "focus": [
           "The embedding table is [151,936, 896]; looking up rows turns ids into vectors.",
@@ -438,7 +438,7 @@
         "learn_min": 20,
         "build_min": 38
       },
-      "why": "[[attention|Attention]] is the one operation where tokens exchange information, and it's what the KV cache exists to speed up. Every later component (the KV cache, paged memory, batching masks) only makes sense once you can picture queries, keys and values moving through it.\n\n**Track A today:** you write attention for one head yourself, in about ten lines, and prove it matches PyTorch's built-in version. This is the seed of the attention layer you'll build in Week 2.",
+      "why": "[[attention|Attention]] is the one operation where tokens exchange information, and it's what the KV cache exists to speed up. Every later component (the KV cache, paged memory, [[batching|batching]] masks) only makes sense once you can picture queries, keys and values moving through it.\n\n**Track A today:** you write attention for one head yourself, in about ten lines, and prove it matches PyTorch's built-in version. This is the seed of the attention layer you'll build in Week 2.",
       "explainer": "**Intuition.** Read the sentence \"the fluffy blue creature\". To understand \"creature\", it helps to look back at \"fluffy\" and \"blue\". Attention lets each token ask a question of the earlier tokens and pull in information from the ones that answer best.\n\n**Mechanics, for one head.** Each token's 896-number vector is multiplied by three learned matrices to get three 64-number vectors ([[query-key-value|Q, K, V]]):\n- the **query**: what this token is looking for;\n- the **key**: what this token offers to others;\n- the **value**: the information it passes on if chosen.\n\nFor a 5-token prompt, `q`, `k` and `v` each have shape `[5, 64]`. Then:\n\n```\nscores  = q @ k.T / sqrt(64)        # [5, 5]: how well each query matches each key\nscores  = scores + causal_mask      # -inf above the diagonal: no peeking ahead\nweights = softmax(scores, dim=-1)   # each row sums to 1\nout     = weights @ v               # [5, 64]: a weighted mix of earlier values\n```\n\nThe division by √64 = 8 keeps the scores from growing with the vector size, which would make softmax too peaked.\n\n**The [[causal-mask|causal mask]].** Row *i* of `scores` may only use keys 0…*i*. During generation, later tokens don't exist yet, so the model is trained never to look at them. Entries above the diagonal are set to −∞ before softmax, which turns them into exactly 0 weight.\n\n**Why this matters for Folio.** Look at what a *new* token needs: its own query, plus the keys and values of **every earlier token**. Those earlier keys and values never change. Storing them instead of recomputing them is the [[kv-cache|KV cache]], and storing them efficiently for many users is what most of Folio is about.\n\nQwen2.5-0.5B runs this in 14 heads per layer, across 24 layers. Tomorrow covers how those heads share keys and values.",
       "eighty_twenty": {
         "focus": [
@@ -631,7 +631,7 @@
         "build_min": 36
       },
       "why": "Qwen2.5-0.5B uses 14 query heads but only 2 key/value heads. That single design choice ([[gqa|grouped-query attention]]) shrinks the KV cache 7×, and it's why serving many users on a small device is possible at all. Today you also see how attention fits into a full [[transformer-block|decoder block]].\n\n**Track A today:** you turn the KV-cache formula into a tested function. Every memory number in Folio (B's budget, C's memory chart, your own INT8 cache) will call it.",
-      "explainer": "**Many heads.** One attention pattern can only capture one kind of relationship at a time. So each layer runs several heads in parallel, each with its own projections, on its own 64-number slice: Qwen2.5-0.5B has 896 ÷ 64 = **14 query heads** per layer. Their outputs are concatenated back to 896 numbers and mixed by an output matrix (`o_proj`).\n\n**Sharing keys and values.** In plain [[mha|multi-head attention]], every head also has its own keys and values. But K and V are exactly what the KV cache stores, so each extra KV head costs memory for every token of every user. GQA lets groups of query heads share one K/V head:\n\n| Variant | Query heads | KV heads | KV cache per token (Qwen2.5-0.5B, FP16) |\n|---|---|---|---|\n| MHA | 14 | 14 | 86,016 B |\n| **GQA (actual)** | **14** | **2** | **12,288 B** |\n| MQA (all share one) | 14 | 1 | 6,144 B |\n\nEach of Qwen's 2 KV heads serves a group of 7 query heads. In code, the 2 K/V heads are repeated 7 times (`repeat_kv`) so every query head has a partner. Studies (the GQA paper, Llama 2) found GQA keeps quality close to MHA, while MQA can lose some.\n\n**The decoder block.** One layer of Qwen2 is:\n\n```\nh = x + Attention(RMSNorm(x))      # tokens exchange information\ny = h + MLP(RMSNorm(h))            # each token is processed on its own\n```\n\nThe `x + …` additions are [[residual-connection|residual connections]]: each sub-layer adds a correction to the stream instead of replacing it. [[rmsnorm|RMSNorm]] rescales each vector before the sub-layer. The MLP ([[swiglu|SwiGLU]]) widens each token to 4,864 numbers and back.\n\n**Real parameter counts per block:** attention 1,836,160 (q/o 802,816 each, k/v 114,688 each, plus biases on q, k and v), MLP 13,074,432, norms 1,792: **14,912,384** in total, × 24 blocks = 357.9 M. The MLP holds 88% of each block.",
+      "explainer": "**Many heads.** One attention pattern can only capture one kind of relationship at a time. So each layer runs several heads in parallel, each with its own projections, on its own 64-number slice: Qwen2.5-0.5B has 896 ÷ 64 = **14 query heads** per layer. Their outputs are concatenated back to 896 numbers and mixed by an output matrix (`o_proj`).\n\n**Sharing keys and values.** In plain [[mha|multi-head attention]], every head also has its own keys and values. But K and V are exactly what the KV cache stores, so each extra KV head costs memory for every token of every user. GQA lets groups of query heads share one K/V head:\n\n| Variant | Query heads | KV heads | KV cache per token (Qwen2.5-0.5B, [[fp16|FP16]]) |\n|---|---|---|---|\n| MHA | 14 | 14 | 86,016 B |\n| **GQA (actual)** | **14** | **2** | **12,288 B** |\n| MQA (all share one) | 14 | 1 | 6,144 B |\n\nEach of Qwen's 2 KV heads serves a group of 7 query heads. In code, the 2 K/V heads are repeated 7 times (`repeat_kv`) so every query head has a partner. Studies (the GQA paper, Llama 2) found GQA keeps quality close to MHA, while MQA can lose some.\n\n**The decoder block.** One layer of Qwen2 is:\n\n```\nh = x + Attention(RMSNorm(x))      # tokens exchange information\ny = h + MLP(RMSNorm(h))            # each token is processed on its own\n```\n\nThe `x + …` additions are [[residual-connection|residual connections]]: each sub-layer adds a correction to the stream instead of replacing it. [[rmsnorm|RMSNorm]] rescales each vector before the sub-layer. The MLP ([[swiglu|SwiGLU]]) widens each token to 4,864 numbers and back.\n\n**Real parameter counts per block:** attention 1,836,160 (q/o 802,816 each, k/v 114,688 each, plus biases on q, k and v), MLP 13,074,432, norms 1,792: **14,912,384** in total, × 24 blocks = 357.9 M. The MLP holds 88% of each block.",
       "eighty_twenty": {
         "focus": [
           "14 query heads, 2 KV heads: each KV head serves 7 query heads.",
@@ -1138,7 +1138,7 @@
         "build_min": 40
       },
       "why": "Before writing a single layer, you need two things: an exact picture of what Hugging Face's Qwen2 does (your reference for the next three weeks), and a way to get the real weights into tensors. Today you read the reference, write the config and loader, and make a tiny random model so CI can test your layers without downloading 988 MB.",
-      "explainer": "**Why read the reference first.** For the next three weeks, \"correct\" means \"produces the same numbers as Hugging Face's `modeling_qwen2.py`\". Reading it now tells you the exact order of operations you must reproduce, including details that are easy to get wrong: biases on q/k/v but not o_proj, RMSNorm computed in float32, the residual adds, and the final norm before the tied output.\n\n**The structure you'll find:**\n\n```\nQwen2ForCausalLM\n└── model: Qwen2Model\n    ├── embed_tokens        [151,936, 896]\n    ├── layers × 24: Qwen2DecoderLayer\n    │   ├── input_layernorm            RMSNorm(896)\n    │   ├── self_attn: Qwen2Attention  q/k/v (with bias), o_proj\n    │   ├── post_attention_layernorm   RMSNorm(896)\n    │   └── mlp: Qwen2MLP              gate, up, down\n    ├── norm                RMSNorm(896)\n    └── rotary_emb          (computes cos/sin; no weights)\nlm_head → tied to embed_tokens\n```\n\n**Config.** `config.json` lists what we need, but not `head_dim`: it's derived as hidden_size ÷ num_attention_heads = 64. Your `ModelConfig` dataclass holds the fields and computes `head_dim` and `num_kv_groups` (14 ÷ 2 = 7).\n\n**Weights.** The checkpoint is one [[safetensors]] file: a small JSON header (names, shapes, dtypes, byte offsets) followed by raw tensor bytes. `safetensors.torch.load_file` reads it into a `dict[str, Tensor]` without running any code from the file, unlike Python pickles. The 290 names are exactly the module paths above (`model.layers.0.self_attn.q_proj.weight`, …). If Folio names its modules the same way, loading is a single `load_state_dict` call.\n\n**A tiny model for CI.** CI can't download the real checkpoint on every PR. So you also write `tiny_config()` (2 layers, hidden 64, 4 query heads, 2 KV heads, vocab 256) and `random_weights(cfg)` producing the same *names* with smaller shapes. Every layer test runs on the tiny model in milliseconds; only tests marked `model` use the real weights.\n\n**Dtypes.** The checkpoint is BF16. Equivalence tests convert to float32 on CPU, so differences come from your code, not from rounding.",
+      "explainer": "**Why read the reference first.** For the next three weeks, \"correct\" means \"produces the same numbers as Hugging Face's `modeling_qwen2.py`\". Reading it now tells you the exact order of operations you must reproduce, including details that are easy to get wrong: biases on q/k/v but not o_proj, RMSNorm computed in float32, the residual adds, and the final norm before the [[tied-embeddings|tied output]].\n\n**The structure you'll find:**\n\n```\nQwen2ForCausalLM\n└── model: Qwen2Model\n    ├── embed_tokens        [151,936, 896]\n    ├── layers × 24: Qwen2DecoderLayer\n    │   ├── input_layernorm            RMSNorm(896)\n    │   ├── self_attn: Qwen2Attention  q/k/v (with bias), o_proj\n    │   ├── post_attention_layernorm   RMSNorm(896)\n    │   └── mlp: Qwen2MLP              gate, up, down\n    ├── norm                RMSNorm(896)\n    └── rotary_emb          (computes cos/sin; no weights)\nlm_head → tied to embed_tokens\n```\n\n**Config.** `config.json` lists what we need, but not `head_dim`: it's derived as hidden_size ÷ num_attention_heads = 64. Your `ModelConfig` dataclass holds the fields and computes `head_dim` and `num_kv_groups` (14 ÷ 2 = 7).\n\n**Weights.** The checkpoint is one [[safetensors]] file: a small JSON header (names, shapes, dtypes, byte offsets) followed by raw tensor bytes. `safetensors.torch.load_file` reads it into a `dict[str, Tensor]` without running any code from the file, unlike Python pickles. The 290 names are exactly the module paths above (`model.layers.0.self_attn.q_proj.weight`, …). If Folio names its modules the same way, loading is a single `load_state_dict` call.\n\n**A tiny model for CI.** CI can't download the real checkpoint on every PR. So you also write `tiny_config()` (2 layers, hidden 64, 4 query heads, 2 KV heads, vocab 256) and `random_weights(cfg)` producing the same *names* with smaller shapes. Every layer test runs on the tiny model in milliseconds; only tests marked `model` use the real weights.\n\n**Dtypes.** The checkpoint is BF16. Equivalence tests convert to float32 on CPU, so differences come from your code, not from rounding.",
       "eighty_twenty": {
         "focus": [
           "The module tree and the exact names of the 12 tensors per layer.",
@@ -2124,12 +2124,12 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W2-D4",
-            "note": "apply_rotary"
-          },
-          {
             "id": "A-W1-D3",
             "note": "the reference attention"
+          },
+          {
+            "id": "A-W2-D4",
+            "note": "apply_rotary"
           }
         ],
         "unblocks": [
@@ -2806,16 +2806,16 @@
       "deps": {
         "needs": [
           {
+            "id": "A-W2-D2",
+            "note": "RMSNorm"
+          },
+          {
             "id": "A-W3-D1",
             "note": "attention"
           },
           {
             "id": "A-W3-D2",
             "note": "MLP"
-          },
-          {
-            "id": "A-W2-D2",
-            "note": "RMSNorm"
           }
         ],
         "unblocks": [
@@ -3039,7 +3039,7 @@
         "build_min": 40
       },
       "why": "Folio's model talks for the first time: a greedy loop that generates text from a chat prompt and matches Hugging Face token for token. You also wrap it as a `NoCacheRunner` that implements `ModelRunner.execute`, so Track C can put the real model behind the API (C-W3-D5).",
-      "explainer": "**[[greedy-decoding|Greedy]] search.** At each step, take the single most likely next token: `argmax(logits[-1])`. It's deterministic, so it's the right tool for checking correctness. (It also tends to repeat itself on long outputs; Week 4 adds sampling.)\n\n**The loop, without a cache:**\n\n```\nids = prompt_ids\nfor _ in range(max_new_tokens):\n    logits = model(ids, arange(len(ids)))     # the WHOLE sequence, every step\n    nxt = logits[-1].argmax()\n    if nxt in {151645, 151643}: break         # <|im_end|>, <|endoftext|>\n    ids = cat(ids, nxt)\n```\n\nEach step recomputes all previous tokens, which is wasteful, but it's correct and simple, and it's the baseline the KV cache must beat next week. With a 30-token prompt and 64 new tokens, the last step processes 93 tokens to produce 1.\n\n**Matching HF.** `model.generate(ids, max_new_tokens=32, do_sample=False)` is HF's greedy decoding. Remember Qwen2.5-Instruct's `generation_config.json` defaults to sampling (temperature 0.7, top-p 0.8, top-k 20) and a repetition penalty of 1.1; you must pass `do_sample=False` *and* `repetition_penalty=1.0`, or HF won't be doing plain greedy and the comparison is meaningless.\n\n**A ModelRunner for the engine.** Track B's engine calls `runner.execute(sched) -> list[int]`: one new token per sequence. `NoCacheRunner` implements it by running the full forward pass for each sequence in `sched.seqs` (on `seq.all_token_ids`) and taking the argmax. One sequence at a time is fine today; Week 5 replaces it with a batched, cached runner behind the same interface. That's the point of the protocol: B's engine and C's server don't change when A's runner gets faster.\n\n**Text out.** Decode the generated ids with the tokenizer (`skip_special_tokens=True`) and you should get a sensible answer to the chat prompt.",
+      "explainer": "**[[greedy-decoding|Greedy]] search.** At each step, take the single most likely next token: `argmax(logits[-1])`. It's deterministic, so it's the right tool for checking correctness. (It also tends to repeat itself on long outputs; Week 4 adds sampling.)\n\n**The loop, without a cache:**\n\n```\nids = prompt_ids\nfor _ in range(max_new_tokens):\n    logits = model(ids, arange(len(ids)))     # the WHOLE sequence, every step\n    nxt = logits[-1].argmax()\n    if nxt in {151645, 151643}: break         # <|im_end|>, <|endoftext|>\n    ids = cat(ids, nxt)\n```\n\nEach step recomputes all previous tokens, which is wasteful, but it's correct and simple, and it's the baseline the KV cache must beat next week. With a 30-token prompt and 64 new tokens, the last step processes 93 tokens to produce 1.\n\n**Matching HF.** `model.generate(ids, max_new_tokens=32, do_sample=False)` is HF's greedy decoding. Remember Qwen2.5-Instruct's `generation_config.json` defaults to sampling (temperature 0.7, [[top-p|top-p]] 0.8, [[top-k|top-k]] 20) and a repetition penalty of 1.1; you must pass `do_sample=False` *and* `repetition_penalty=1.0`, or HF won't be doing plain greedy and the comparison is meaningless.\n\n**A ModelRunner for the engine.** Track B's engine calls `runner.execute(sched) -> list[int]`: one new token per sequence. `NoCacheRunner` implements it by running the full forward pass for each sequence in `sched.seqs` (on `seq.all_token_ids`) and taking the argmax. One sequence at a time is fine today; Week 5 replaces it with a batched, cached runner behind the same interface. That's the point of the protocol: B's engine and C's server don't change when A's runner gets faster.\n\n**Text out.** Decode the generated ids with the tokenizer (`skip_special_tokens=True`) and you should get a sensible answer to the chat prompt.",
       "eighty_twenty": {
         "focus": [
           "Greedy = argmax of the last position's logits, repeated until EOS or max_new_tokens.",
@@ -3520,12 +3520,12 @@
         ],
         "unblocks": [
           {
-            "id": "A-W4-D4",
-            "note": "the cached runner samples with this"
-          },
-          {
             "id": "B-W4-D2",
             "note": "requests with sampling params flow through the engine"
+          },
+          {
+            "id": "A-W4-D4",
+            "note": "the cached runner samples with this"
           }
         ]
       }
@@ -4092,22 +4092,30 @@
       "deps": {
         "needs": [
           {
+            "id": "A-W4-D1",
+            "note": "Sampler"
+          },
+          {
             "id": "A-W4-D3",
             "note": "cached forward"
           },
           {
-            "id": "A-W4-D1",
-            "note": "Sampler"
+            "id": "B-W4-D3",
+            "note": "CachedRunner caches are freed by this hook"
           }
         ],
         "unblocks": [
+          {
+            "id": "B-W4-D3",
+            "note": "engine calls runner.free on finish"
+          },
           {
             "id": "C-W4-D5",
             "note": "KV-cache baseline numbers through the API"
           },
           {
-            "id": "B-W4-D3",
-            "note": "engine calls runner.free on finish"
+            "id": "B-W5-D3",
+            "note": "CachedRunner"
           }
         ]
       }
@@ -4125,8 +4133,8 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "The cache should make long generations dramatically faster. Today you measure by how much, and then explain the number: compute how many bytes each decode step must move and compare with your hardware's memory bandwidth. That ratio, model bandwidth utilization, tells you how close Folio's decode is to the hardware limit.",
-      "explainer": "**What to measure.** Time per output token ([[tpot|TPOT]]) with `NoCacheRunner` vs `CachedRunner`, at 64 and 256 new tokens, same prompt, same hardware. Without a cache, TPOT grows with length (each step recomputes more); with a cache it stays roughly flat.\n\n**Why decode is memory-bound.** Each decode step multiplies one token's vectors by every weight matrix. Every weight is read once and used for just one multiply-add per token: about 2 FLOPs per 2 bytes (BF16), so roughly 1 FLOP per byte. A T4 can do ~65 TFLOPS but read only ~320 GB/s, so it needs ~200 FLOPs per byte to be compute-bound. Decode at batch 1 is ~200× short: the GPU waits on memory, and the step time is set by bytes moved.\n\n**Bytes per decode step:**\n\n```\nbytes ≈ weight bytes + KV bytes read\n      ≈ 988,065,536 (BF16 weights) + context_tokens × 12,288 (FP16 KV)\n```\n\nAt 512 tokens of context, that's 0.988 GB + 6.3 MB. The weights dominate at batch 1.\n\n**Model Bandwidth Utilization (MBU)**, from the Databricks post:\n\n```\nachieved bandwidth = bytes per step / TPOT\nMBU                = achieved bandwidth / peak bandwidth\n```\n\nExample: on a T4 with TPOT 25 ms, achieved = 0.994 GB / 0.025 s ≈ 39.8 GB/s, so MBU ≈ 39.8 / 320 ≈ **12%**. Low MBU means time goes elsewhere: Python overhead, kernel launches, small inefficient kernels. For a 0.5 B model in eager PyTorch, overhead is a big share, and A-W7-D3's profiling finds where.\n\n**On CPU / MPS** use your device's memory bandwidth if you can find it (laptop memory: tens to ~100 GB/s); otherwise report achieved bandwidth only. In float32 on CPU, weight bytes double (1.98 GB).\n\n**Output.** `scripts/bench_cache.py` writes `results/cache_speedup/<host>.json` with TPOT for both runners at both lengths, the speedup, bytes per step, achieved bandwidth and, if peak is given (`--peak-gbps`), MBU. It records the environment with C's `folio.bench.env.environment()`.",
+      "why": "The cache should make long generations dramatically faster. Today you measure by how much, and then explain the number: compute how many bytes each decode step must move and compare with your hardware's [[memory-bandwidth|memory bandwidth]]. That ratio, model bandwidth utilization, tells you how close Folio's decode is to the hardware limit.",
+      "explainer": "**What to measure.** Time per output token ([[tpot|TPOT]]) with `NoCacheRunner` vs `CachedRunner`, at 64 and 256 new tokens, same prompt, same hardware. Without a cache, TPOT grows with length (each step recomputes more); with a cache it stays roughly flat.\n\n**Why decode is memory-bound.** Each decode step multiplies one token's vectors by every weight matrix. Every weight is read once and used for just one multiply-add per token: about 2 FLOPs per 2 bytes (BF16), so roughly 1 [[arithmetic-intensity|FLOP per byte]]. A T4 can do ~65 TFLOPS but read only ~320 GB/s, so it needs ~200 FLOPs per byte to be compute-bound. Decode at batch 1 is ~200× short: the GPU waits on memory, and the step time is set by bytes moved.\n\n**Bytes per decode step:**\n\n```\nbytes ≈ weight bytes + KV bytes read\n      ≈ 988,065,536 (BF16 weights) + context_tokens × 12,288 (FP16 KV)\n```\n\nAt 512 tokens of context, that's 0.988 GB + 6.3 MB. The weights dominate at batch 1.\n\n**Model Bandwidth Utilization (MBU)**, from the Databricks post:\n\n```\nachieved bandwidth = bytes per step / TPOT\nMBU                = achieved bandwidth / peak bandwidth\n```\n\nExample: on a T4 with TPOT 25 ms, achieved = 0.994 GB / 0.025 s ≈ 39.8 GB/s, so MBU ≈ 39.8 / 320 ≈ **12%**. Low MBU means time goes elsewhere: Python overhead, kernel launches, small inefficient kernels. For a 0.5 B model in eager PyTorch, overhead is a big share, and A-W7-D3's profiling finds where.\n\n**On CPU / MPS** use your device's memory bandwidth if you can find it (laptop memory: tens to ~100 GB/s); otherwise report achieved bandwidth only. In float32 on CPU, weight bytes double (1.98 GB).\n\n**Output.** `scripts/bench_cache.py` writes `results/cache_speedup/<host>.json` with TPOT for both runners at both lengths, the speedup, bytes per step, achieved bandwidth and, if peak is given (`--peak-gbps`), MBU. It records the environment with C's `folio.bench.env.environment()`.",
       "eighty_twenty": {
         "focus": [
           "Cached TPOT stays flat with length; uncached TPOT grows.",
@@ -4295,7 +4303,7 @@
         "learn_min": 10,
         "build_min": 50
       },
-      "why": "Week 4 produces Folio's first measured result and its first real scheduling win: the cache makes generation fast and token-identical to HF, continuous batching beats static on the same workload, and the benchmark pipeline turns runs into results files. Today you publish it as the v0.4 release, with numbers.",
+      "why": "Week 4 produces Folio's first measured result and its first real scheduling win: the cache makes generation fast and token-identical to HF, [[continuous-batching|continuous batching]] beats static on the same workload, and the benchmark pipeline turns runs into results files. Today you publish it as the v0.4 release, with numbers.",
       "resource": {
         "title": "Managing releases in a repository",
         "author": "GitHub Docs",
@@ -4583,6 +4591,10 @@
           {
             "id": "B-W3-D3",
             "note": "make_inputs"
+          },
+          {
+            "id": "B-W4-D4",
+            "note": "packed attention implements the per-sequence part of selective batching"
           }
         ],
         "unblocks": [
@@ -4795,7 +4807,7 @@
         "build_min": 40
       },
       "why": "Today the whole model runs on a packed prefill: several prompts in one forward pass, each writing its keys and values into its own cache, each getting its own first-token logits. It must produce exactly what running the prompts one by one produces.",
-      "explainer": "**What changes in the model.** Nearly nothing outside attention: `embed(input_ids)`, every norm, projection and MLP runs on the `[T, 896]` packed row as before. The model forward now takes the `PackedBatch` (input_ids, positions, meta) and a **cache store** that knows which sequence each token belongs to.\n\n**A cache store for many sequences.** This week, each sequence still has its own `ContiguousKVCache`. A small `SeqCacheStore` maps request ids to caches and offers the interface attention needs:\n\n```\nstore.write(layer, k, v, meta)    # split k, v by cu_query_lens; write each slice to its\n                                  # sequence's cache at that sequence's start position\nstore.read(layer, i)              # sequence i's K, V up to its seq_len\n```\n\nIn Week 6 the same interface is implemented by the paged pool, so the model code won't change again.\n\n**Attention during a packed prefill.** With no earlier tokens cached, a sequence's keys are exactly its new tokens, so yesterday's block-diagonal mask over the packed row is all you need. Write K/V to the store, then attend within the packed row. (Positions start at 0 for prompts; after a preemption in Week 7, a re-prefill starts at 0 too, since everything is recomputed.)\n\n**Logits for sampling.** Apply the final norm and LM head only at `last_token_index`: N rows instead of T. For three 200-token prompts that skips 597 × 136 M multiply-adds.\n\n**Why \"equals one by one\" can be exact here.** On CPU in float32, the same operations on the same values give the same results whether rows are processed together or separately, *for most kernels*. Matrix multiplication libraries may use different blocking for different row counts, which can change the last bits. Today's reading shows how FlashAttention aligns the causal mask when queries and keys have different lengths, which is the convention Folio's position-based mask follows. Test with atol 1e-4 and check greedy tokens are identical.",
+      "explainer": "**What changes in the model.** Nearly nothing outside attention: `embed(input_ids)`, every norm, projection and MLP runs on the `[T, 896]` packed row as before. The model forward now takes the `PackedBatch` (input_ids, positions, meta) and a **cache store** that knows which sequence each token belongs to.\n\n**A cache store for many sequences.** This week, each sequence still has its own `ContiguousKVCache`. A small `SeqCacheStore` maps request ids to caches and offers the interface attention needs:\n\n```\nstore.write(layer, k, v, meta)    # split k, v by cu_query_lens; write each slice to its\n                                  # sequence's cache at that sequence's start position\nstore.read(layer, i)              # sequence i's K, V up to its seq_len\n```\n\nIn Week 6 the same interface is implemented by the paged pool, so the model code won't change again.\n\n**Attention during a packed prefill.** With no earlier tokens cached, a sequence's keys are exactly its new tokens, so yesterday's block-diagonal mask over the packed row is all you need. Write K/V to the store, then attend within the packed row. (Positions start at 0 for prompts; after a [[preemption|preemption]] in Week 7, a re-prefill starts at 0 too, since everything is recomputed.)\n\n**Logits for sampling.** Apply the final norm and LM head only at `last_token_index`: N rows instead of T. For three 200-token prompts that skips 597 × 136 M multiply-adds.\n\n**Why \"equals one by one\" can be exact here.** On CPU in float32, the same operations on the same values give the same results whether rows are processed together or separately, *for most kernels*. Matrix multiplication libraries may use different blocking for different row counts, which can change the last bits. Today's reading shows how FlashAttention aligns the causal mask when queries and keys have different lengths, which is the convention Folio's position-based mask follows. Test with atol 1e-4 and check greedy tokens are identical.",
       "eighty_twenty": {
         "focus": [
           "Token-wise layers run on the packed row unchanged; attention uses the mask and a cache store.",
@@ -4979,7 +4991,7 @@
         "build_min": 40
       },
       "why": "Decode is where batching pays: one forward pass produces one token for every running sequence, sharing the weight reads. Today the model handles decode batches: each sequence contributes one query token that attends over its own cached history.",
-      "explainer": "**A decode batch.** N sequences, one new token each, so T = N. Each token sits at a different position: sequence *i*'s token is at `positions[i] = seq_lens[i] − 1`, and its keys are its whole history (`seq_lens[i]` of them).\n\n**Per layer:**\n1. Project the N tokens together: `q [N, 14, 64]`, `k, v [N, 2, 64]`. One matmul for all sequences: this is where batching saves time.\n2. RoPE with each token's own position.\n3. Write each new K/V into its sequence's cache at `positions[i]`.\n4. For each sequence *i*: read its K/V `[seq_lens[i], 2, 64]`, repeat to 14 heads, attend with its single query. No mask needed: a decode query may see every earlier key and itself.\n5. Concatenate the N outputs → `[N, 896]` → o_proj on all of them together.\n\nStep 4 is a Python loop over sequences in Folio's reference implementation. nano-vllm (today's reading) instead calls `flash_attn_with_kvcache` with `cache_seqlens` (the per-sequence lengths) and the block tables, so one kernel handles every sequence's different history length. Folio's loop does the same work less efficiently. A-W7's profiling measures whether it matters at Folio's batch sizes.\n\n**Context lengths differ wildly.** In one decode batch, one sequence may have 30 tokens of history and another 1,500. That's why decode attention can't be one rectangular tensor without padding, and why vLLM's paged attention kernels exist.\n\n**The test.** Start 3 sequences with different prompt lengths, run a packed prefill, then 5 packed decode steps (greedy). Compare against running each sequence alone with `CachedRunner`: identical tokens, logits within 1e-4.\n\n**Mixed lengths at different stages.** Sequences in a decode batch may have been admitted at different times. Since each carries its own positions and caches, that just works. It's what continuous batching produces every step.",
+      "explainer": "**A decode batch.** N sequences, one new token each, so T = N. Each token sits at a different position: sequence *i*'s token is at `positions[i] = seq_lens[i] − 1`, and its keys are its whole history (`seq_lens[i]` of them).\n\n**Per layer:**\n1. Project the N tokens together: `q [N, 14, 64]`, `k, v [N, 2, 64]`. One matmul for all sequences: this is where batching saves time.\n2. RoPE with each token's own position.\n3. Write each new K/V into its sequence's cache at `positions[i]`.\n4. For each sequence *i*: read its K/V `[seq_lens[i], 2, 64]`, repeat to 14 heads, attend with its single query. No mask needed: a decode query may see every earlier key and itself.\n5. Concatenate the N outputs → `[N, 896]` → o_proj on all of them together.\n\nStep 4 is a Python loop over sequences in Folio's reference implementation. nano-vllm (today's reading) instead calls `flash_attn_with_kvcache` with `cache_seqlens` (the per-sequence lengths) and the [[block-table|block tables]], so one kernel handles every sequence's different history length. Folio's loop does the same work less efficiently. A-W7's profiling measures whether it matters at Folio's batch sizes.\n\n**Context lengths differ wildly.** In one decode batch, one sequence may have 30 tokens of history and another 1,500. That's why decode attention can't be one rectangular tensor without padding, and why vLLM's [[paged-attention|paged attention]] kernels exist.\n\n**The test.** Start 3 sequences with different prompt lengths, run a packed prefill, then 5 packed decode steps (greedy). Compare against running each sequence alone with `CachedRunner`: identical tokens, logits within 1e-4.\n\n**Mixed lengths at different stages.** [[sequence|Sequences]] in a decode batch may have been admitted at different times. Since each carries its own positions and caches, that just works. It's what continuous batching produces every step.",
       "eighty_twenty": {
         "focus": [
           "Decode batch: T = N tokens, positions[i] = seq_lens[i] − 1.",
@@ -5164,7 +5176,7 @@
         "build_min": 40
       },
       "why": "Today Folio's model becomes a real batched runner: every engine step, prefill or decode, is one forward pass over all scheduled sequences. It implements the `ModelRunner` protocol exactly, passes Track B's runner conformance suite, and replaces CachedRunner in the server.",
-      "explainer": "**The protocol, both methods.**\n- `forward(input_ids, positions, kv_cache, attn_metadata) -> logits [num_seqs, vocab]`: the pure model call on a packed batch.\n- `execute(sched) -> list[int]`: build the packed batch from the `SchedulerOutput`, call `forward`, sample one token per sequence (with A-W4-D1's Sampler), return them in `sched.seqs` order.\n\n**Cache lifecycle in the runner.**\n- On a prefill step, create each new sequence's cache (`store.add(rid, prompt_len + max_tokens)`).\n- On every step, attention writes and reads through the store.\n- `free(seq)` (called by B's engine on finish or abort) releases the cache and the sampler state.\n\n**nano-vllm's version** (today's reading) is the same shape: `run(seqs, is_prefill)` calls `prepare_prefill` or `prepare_decode`, then `run_model`, then the sampler. Its extra machinery (CUDA graphs for small decode batches, tensor parallelism, shared memory between processes) is performance engineering Folio doesn't need.\n\n**What changes for the system.** Until now, B's continuous scheduler batched sequences, but the runner looped over them with one forward pass each, so a step's time grew linearly with the batch. Now a decode step of 8 sequences costs about one forward pass. That's the throughput win the whole batching design was for, and Track C will see it in the progression chart.\n\n**The conformance suite.** Track B's `tests/conformance/` (B-W5-D3) runs every runner through the same contract: one token per sequence in order, prefill then decode, staggered joins, `free`. Adding `BatchedRunner` to its runner list is your acceptance test. Plus one direct check: greedy tokens from `BatchedRunner` equal `CachedRunner`'s for the same requests.\n\n**Plumbing.** `python -m folio.server --runner batched` selects it (Track C added `--runner` in Week 4). Make `batched` the default once the conformance suite passes.",
+      "explainer": "**The protocol, both methods.**\n- `forward(input_ids, positions, kv_cache, attn_metadata) -> logits [num_seqs, vocab]`: the pure model call on a packed batch.\n- `execute(sched) -> list[int]`: build the packed batch from the `SchedulerOutput`, call `forward`, sample one token per sequence (with A-W4-D1's Sampler), return them in `sched.seqs` order.\n\n**Cache lifecycle in the runner.**\n- On a prefill step, create each new sequence's cache (`store.add(rid, prompt_len + max_tokens)`).\n- On every step, attention writes and reads through the store.\n- `free(seq)` (called by B's engine on finish or abort) releases the cache and the sampler state.\n\n**nano-vllm's version** (today's reading) is the same shape: `run(seqs, is_prefill)` calls `prepare_prefill` or `prepare_decode`, then `run_model`, then the sampler. Its extra machinery (CUDA graphs for small decode batches, tensor parallelism, shared memory between processes) is performance engineering Folio doesn't need.\n\n**What changes for the system.** Until now, B's continuous scheduler batched sequences, but the runner looped over them with one forward pass each, so a step's time grew linearly with the batch. Now a decode step of 8 sequences costs about one forward pass. That's the [[throughput|throughput]] win the whole batching design was for, and Track C will see it in the progression chart.\n\n**The conformance suite.** Track B's `tests/conformance/` (B-W5-D3) runs every runner through the same contract: one token per sequence in order, prefill then decode, staggered joins, `free`. Adding `BatchedRunner` to its runner list is your acceptance test. Plus one direct check: greedy tokens from `BatchedRunner` equal `CachedRunner`'s for the same requests.\n\n**Plumbing.** `python -m folio.server --runner batched` selects it (Track C added `--runner` in Week 4). Make `batched` the default once the conformance suite passes.",
       "eighty_twenty": {
         "focus": [
           "execute = build packed batch → forward → sample, tokens in sched.seqs order.",
@@ -5324,22 +5336,26 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W5-D4",
-            "note": "packed decode"
-          },
-          {
             "id": "B-W5-D3",
             "note": "conformance suite"
+          },
+          {
+            "id": "A-W5-D4",
+            "note": "packed decode"
           }
         ],
         "unblocks": [
+          {
+            "id": "C-W5-D3",
+            "note": "static vs continuous benchmark on the real batched model"
+          },
           {
             "id": "B-W5-D5",
             "note": "end-to-end equality test with the batched runner"
           },
           {
-            "id": "C-W5-D3",
-            "note": "static vs continuous benchmark on the real batched model"
+            "id": "C-W5-D5",
+            "note": "batched runner for --tiny"
           }
         ]
       }
@@ -5456,16 +5472,16 @@
       "deps": {
         "needs": [
           {
+            "id": "C-W5-D4",
+            "note": "progression chart"
+          },
+          {
             "id": "A-W5-D5",
             "note": "BatchedRunner"
           },
           {
             "id": "B-W5-D5",
             "note": "e2e equality"
-          },
-          {
-            "id": "C-W5-D4",
-            "note": "progression chart"
           }
         ],
         "unblocks": [
@@ -5489,8 +5505,8 @@
         "learn_min": 20,
         "build_min": 38
       },
-      "why": "Contiguous caches reserve memory for tokens that may never exist. Paged memory stores every sequence's keys and values in one shared pool of fixed-size blocks, so memory is only used for real tokens. Today you build the pool's tensor layout and the address arithmetic, slot mapping, that tells each token where it lives.",
-      "explainer": "**The pool.** One pair of tensors for the whole server, sized by the memory budget:\n\n```\nk_pool, v_pool: [num_layers, num_blocks, block_size, num_kv_heads, head_dim]\n              = [24,         4531,       16,         2,            64]   (FP16, 2 GiB budget)\n```\n\nEach block holds 16 tokens' K (or V) for one layer: 16 × 2 × 64 × 2 B = 4,096 bytes. K and V across all 24 layers make **196,608 bytes per block**, so 4,531 blocks take 890,830,848 bytes, just under the 890,982,656-byte KV budget from the Bible.\n\n**Who owns what.** Track B's block manager (this week) decides which physical blocks each sequence gets and records them in its **[[block-table|block table]]**, e.g. `[7, 2, 9]`. Track A's code only *uses* tables: it never allocates.\n\n**Slot mapping.** Treat each layer's pool as a flat array of `num_blocks × block_size` slots. The slot for a token at position *p* in a sequence with table *T*:\n\n```\nslot = T[p // 16] * 16 + p % 16\n```\n\nWorked example from the Bible: table [7, 2, 9], position 37 → logical block 2, offset 5 → physical block 9 → **slot 149**. For a step's new tokens, `slot_mapping` is the list of their slots, one per token in the packed row, the same order as `input_ids`. nano-vllm computes exactly this in `prepare_prefill`/`prepare_decode` (Week 5's readings).\n\n**PagedAttention's idea (vLLM §4.1).** Attention is computed over a sequence's keys and values, which now live in non-contiguous blocks. vLLM rewrites the attention computation block by block: for each of the sequence's blocks, fetch K_j and V_j, compute that block's scores, and combine. Folio does the simplest correct version: gather the blocks back into order (A-W6-D3), then run ordinary attention.\n\n**Today's build.** `PagedKVPool` (allocates the two tensors, reports bytes) and `slots_for(block_table, positions, block_size)`: pure arithmetic, fully testable before any attention code changes.",
+      "why": "Contiguous caches reserve memory for tokens that may never exist. Paged memory stores every sequence's keys and values in one shared pool of fixed-size blocks, so memory is only used for real tokens. Today you build the pool's tensor layout and the address arithmetic, [[slot-mapping|slot mapping]], that tells each token where it lives.",
+      "explainer": "**The pool.** One pair of tensors for the whole server, sized by the [[memory-budget|memory budget]]:\n\n```\nk_pool, v_pool: [num_layers, num_blocks, block_size, num_kv_heads, head_dim]\n              = [24,         4531,       16,         2,            64]   (FP16, 2 GiB budget)\n```\n\nEach block holds 16 tokens' K (or V) for one layer: 16 × 2 × 64 × 2 B = 4,096 bytes. K and V across all 24 layers make **196,608 bytes per block**, so 4,531 blocks take 890,830,848 bytes, just under the 890,982,656-byte KV budget from the Bible.\n\n**Who owns what.** Track B's block manager (this week) decides which physical blocks each sequence gets and records them in its **[[block-table|block table]]**, e.g. `[7, 2, 9]`. Track A's code only *uses* tables: it never allocates.\n\n**Slot mapping.** Treat each layer's pool as a flat array of `num_blocks × block_size` slots. The slot for a token at position *p* in a sequence with table *T*:\n\n```\nslot = T[p // 16] * 16 + p % 16\n```\n\nWorked example from the Bible: table [7, 2, 9], position 37 → logical block 2, offset 5 → physical block 9 → **slot 149**. For a step's new tokens, `slot_mapping` is the list of their slots, one per token in the packed row, the same order as `input_ids`. nano-vllm computes exactly this in `prepare_prefill`/`prepare_decode` (Week 5's readings).\n\n**PagedAttention's idea (vLLM §4.1).** Attention is computed over a sequence's keys and values, which now live in non-contiguous blocks. vLLM rewrites the attention computation block by block: for each of the sequence's blocks, fetch K_j and V_j, compute that block's scores, and combine. Folio does the simplest correct version: gather the blocks back into order (A-W6-D3), then run ordinary attention.\n\n**Today's build.** `PagedKVPool` (allocates the two tensors, reports bytes) and `slots_for(block_table, positions, block_size)`: pure arithmetic, fully testable before any attention code changes.",
       "eighty_twenty": {
         "focus": [
           "One pool [layers, blocks, 16, 2, 64] for K and one for V: 196,608 B per block.",
@@ -5648,6 +5664,10 @@
           {
             "id": "A-W1-D4",
             "note": "blocks_for_budget"
+          },
+          {
+            "id": "B-W6-D1",
+            "note": "shared slot arithmetic"
           }
         ],
         "unblocks": [
@@ -6207,6 +6227,10 @@
           {
             "id": "A-W6-D3",
             "note": "gather"
+          },
+          {
+            "id": "B-W6-D3",
+            "note": "slots come from these tables"
           }
         ],
         "unblocks": [
@@ -6230,8 +6254,8 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Paged memory bugs hide at the edges: a sequence whose length is exactly a multiple of 16, a block reused right after another sequence freed it, a one-token prompt. Today you test those edges systematically, and read why vLLM chose 16 as its block size.",
-      "explainer": "**The edges that matter:**\n- **Lengths 15, 16, 17.** At 16 tokens the first block is exactly full; token 17 needs a new block. Off-by-one errors in \"do I need a new block?\" show up here and nowhere else. Test every prompt length in 1…33 and every decode step across the boundaries.\n- **Block reuse.** When sequence A finishes, its blocks return to the free list and sequence B may get them immediately, full of A's old keys and values. Correct code only ever reads B's *written* slots (thanks to `seq_len` trimming). Test: run A, free it, run B on A's exact blocks, and check B's output equals B run on a fresh pool.\n- **One-token prompts and max_tokens 1.** The smallest cases exercise prefill-only sequences and empty decode phases.\n- **Shuffled and interleaved tables.** Two sequences whose blocks alternate in physical memory ([0, 2, 4] and [1, 3, 5]).\n\n**Why block size 16?** vLLM §7.2 measures it: too small a block means more blocks per sequence, longer block tables and less efficient kernels (each block is a separate memory read); too large a block wastes more of the last block per sequence (internal fragmentation, up to block_size − 1 tokens). vLLM found 16 large enough to use the GPU efficiently and small enough to avoid significant internal fragmentation, and made it the default. Folio uses 16 for the same reason: with Qwen2.5-0.5B, the worst-case waste per sequence is 15 × 12,288 B ≈ 180 KiB.\n\n**What real kernels do (§5.1).** vLLM fuses \"reshape and block write\" (your scatter) and \"block read and attention\" (your gather + attention) into single GPU kernels, so it never materializes the gathered copy. That's the difference between Folio's reference implementation and a production engine: same semantics, more memory traffic. It's a good interview talking point: you know exactly what you simplified and why.\n\n**Property-style loop.** Rather than a handful of hand-picked cases, loop over seeds: random prompt lengths 1–40, random max_tokens 1–40, random shuffled tables, and assert paged == contiguous for every one. Twenty seeds catch more edge cases than twenty hand-written tests.",
+      "why": "Paged memory bugs hide at the edges: a sequence whose length is exactly a multiple of 16, a block reused right after another sequence freed it, a one-token prompt. Today you test those edges systematically, and read why vLLM chose 16 as its [[block-size|block size]].",
+      "explainer": "**The edges that matter:**\n- **Lengths 15, 16, 17.** At 16 tokens the first block is exactly full; token 17 needs a new block. Off-by-one errors in \"do I need a new block?\" show up here and nowhere else. Test every prompt length in 1…33 and every decode step across the boundaries.\n- **Block reuse.** When sequence A finishes, its blocks return to the free list and sequence B may get them immediately, full of A's old keys and values. Correct code only ever reads B's *written* slots (thanks to `seq_len` trimming). Test: run A, free it, run B on A's exact blocks, and check B's output equals B run on a fresh pool.\n- **One-token prompts and max_tokens 1.** The smallest cases exercise prefill-only sequences and empty decode phases.\n- **Shuffled and interleaved tables.** Two sequences whose blocks alternate in physical memory ([0, 2, 4] and [1, 3, 5]).\n\n**Why block size 16?** vLLM §7.2 measures it: too small a block means more blocks per sequence, longer block tables and less efficient kernels (each block is a separate memory read); too large a block wastes more of the last block per sequence (internal [[fragmentation|fragmentation]], up to block_size − 1 tokens). vLLM found 16 large enough to use the GPU efficiently and small enough to avoid significant internal fragmentation, and made it the default. Folio uses 16 for the same reason: with Qwen2.5-0.5B, the worst-case waste per sequence is 15 × 12,288 B ≈ 180 KiB.\n\n**What real kernels do (§5.1).** vLLM fuses \"reshape and block write\" (your scatter) and \"block read and attention\" (your gather + attention) into single GPU kernels, so it never materializes the gathered copy. That's the difference between Folio's reference implementation and a production engine: same semantics, more memory traffic. It's a good interview talking point: you know exactly what you simplified and why.\n\n**Property-style loop.** Rather than a handful of hand-picked cases, loop over seeds: random prompt lengths 1–40, random max_tokens 1–40, random shuffled tables, and assert paged == contiguous for every one. Twenty seeds catch more edge cases than twenty hand-written tests.",
       "eighty_twenty": {
         "focus": [
           "Test lengths 1–33 and decode steps across 16/17: block-boundary off-by-ones live there.",
@@ -6541,7 +6565,7 @@
         "build_min": 40
       },
       "why": "Last week the paged runner used a toy allocator in its tests, and Track B's scheduler produced block tables for a fake model. Today they meet: the real model reads the block tables Track B's scheduler hands out, and both sides are sized from one number of blocks, so memory has exactly one owner.",
-      "explainer": "**One number, two consumers.** The KV pool (A) and the block allocator (B) must agree on how many blocks exist. If the pool has 4,000 blocks and the allocator thinks there are 4,531, the scheduler will hand out block ids that point past the end of the pool. So a single factory computes `num_blocks` once and builds both:\n\n```\nnum_blocks   = blocks_for_budget(kv_budget_bytes, kv_bytes_per_token(cfg))     # A-W1-D4\npool         = PagedKVPool(cfg.num_hidden_layers, num_blocks, 16, cfg.num_key_value_heads, cfg.head_dim)\nblock_manager= BlockManager(num_blocks, block_size=16)\nscheduler    = ContinuousScheduler(block_manager=block_manager, ...)\nrunner       = PagedRunner(model, pool)\nengine       = LLMEngine(runner, scheduler=scheduler, tokenizer=tok)\n```\n\n**How nano-vllm does it** (today's reading). `allocate_kv_cache` measures free GPU memory after loading the model and running a warm-up, computes `block_bytes = 2 × layers × block_size × kv_heads × head_dim × itemsize`, divides the usable memory by it, and allocates one `[2, layers, num_blocks, block_size, kv_heads, head_dim]` tensor, then hands each layer its slice. Same formula as Folio's (196,608 bytes per block for Qwen2.5-0.5B at FP16), different source of the budget: nano-vllm uses \"whatever memory is left\"; Folio uses an explicit cap (Track B's `--memory`, B-W7-D1).\n\n**Division of labour, now enforced.**\n- B allocates and frees blocks, and keeps `seq.block_table` covering every position written this step.\n- A's runner only reads `seq.block_table` to build `slot_mapping` and `block_tables`, and never allocates.\n- `runner.free(seq)` releases only runner-side state (sampler RNG); block release is B's (`block_manager.free`), already called by the engine.\n\n**Delete the test allocator.** The toy allocator from A-W6-D4 goes away from the runner; tests that need block tables now get them from B's `BlockManager`. One allocator in the codebase means one place for bugs.\n\n**Server flag.** `--runner paged` builds the stack above (it requires the continuous scheduler with a block manager). Make it the default once tomorrow's end-to-end test passes.",
+      "explainer": "**One number, two consumers.** The KV pool (A) and the [[block-allocator|block allocator]] (B) must agree on how many blocks exist. If the pool has 4,000 blocks and the allocator thinks there are 4,531, the scheduler will hand out block ids that point past the end of the pool. So a single factory computes `num_blocks` once and builds both:\n\n```\nnum_blocks   = blocks_for_budget(kv_budget_bytes, kv_bytes_per_token(cfg))     # A-W1-D4\npool         = PagedKVPool(cfg.num_hidden_layers, num_blocks, 16, cfg.num_key_value_heads, cfg.head_dim)\nblock_manager= BlockManager(num_blocks, block_size=16)\nscheduler    = ContinuousScheduler(block_manager=block_manager, ...)\nrunner       = PagedRunner(model, pool)\nengine       = LLMEngine(runner, scheduler=scheduler, tokenizer=tok)\n```\n\n**How nano-vllm does it** (today's reading). `allocate_kv_cache` measures free GPU memory after loading the model and running a [[warmup|warm-up]], computes `block_bytes = 2 × layers × block_size × kv_heads × head_dim × itemsize`, divides the usable memory by it, and allocates one `[2, layers, num_blocks, block_size, kv_heads, head_dim]` tensor, then hands each layer its slice. Same formula as Folio's (196,608 bytes per block for Qwen2.5-0.5B at FP16), different source of the budget: nano-vllm uses \"whatever memory is left\"; Folio uses an explicit cap (Track B's `--memory`, B-W7-D1).\n\n**Division of labour, now enforced.**\n- B allocates and frees blocks, and keeps `seq.block_table` covering every position written this step.\n- A's runner only reads `seq.block_table` to build `slot_mapping` and `block_tables`, and never allocates.\n- `runner.free(seq)` releases only runner-side state (sampler RNG); block release is B's (`block_manager.free`), already called by the engine.\n\n**Delete the test allocator.** The toy allocator from A-W6-D4 goes away from the runner; tests that need block tables now get them from B's `BlockManager`. One allocator in the codebase means one place for bugs.\n\n**Server flag.** `--runner paged` builds the stack above (it requires the continuous scheduler with a block manager). Make it the default once tomorrow's end-to-end test passes.",
       "eighty_twenty": {
         "focus": [
           "One factory computes num_blocks and builds both the pool and the BlockManager.",
@@ -6703,22 +6727,22 @@
       "deps": {
         "needs": [
           {
-            "id": "B-W6-D5",
-            "note": "memory-aware scheduler"
-          },
-          {
             "id": "A-W6-D4",
             "note": "PagedRunner"
+          },
+          {
+            "id": "B-W6-D5",
+            "note": "memory-aware scheduler"
           }
         ],
         "unblocks": [
           {
-            "id": "A-W7-D2",
-            "note": "end-to-end paged token match"
-          },
-          {
             "id": "B-W7-D1",
             "note": "the budget feeds this factory"
+          },
+          {
+            "id": "A-W7-D2",
+            "note": "end-to-end paged token match"
           }
         ]
       }
@@ -6737,7 +6761,7 @@
         "build_min": 40
       },
       "why": "This week's milestone for the model side: the complete paged engine (scheduler, block manager, paged runner, server) must still produce exactly Hugging Face's tokens. Today you write that test, mark it properly, and make pytest refuse unknown markers so a typo can't silently skip it.",
-      "explainer": "**The end-to-end test, three layers deep:**\n1. **Tiny model, in-process engine** (CI, every PR): 6 staggered greedy requests through `build_paged_engine` vs the same requests through the contiguous `BatchedRunner`: identical tokens.\n2. **Real model, in-process engine** (`@pytest.mark.model`): 3 chat prompts × 64 tokens through the paged engine vs HF `generate(do_sample=False, repetition_penalty=1.0)` in float32: identical tokens, with first-divergence reporting (A-W4-D4).\n3. **Real model through HTTP** (`@pytest.mark.model`): the same prompts sent concurrently to the server built with `--runner paged`: identical tokens to layer 2.\n\nTogether they prove that paging changes where K/V live, never what the model computes.\n\n**Markers, properly.** pytest markers like `model` and `slow` select or deselect tests (`pytest -m \"not model\"`). Today's reading covers two details that matter for CI:\n- **Registering markers** in `pyproject.toml` (done in Week 1) documents them in `pytest --markers`.\n- **`--strict-markers`** makes an *unregistered* marker an error. Without it, `@pytest.mark.modle` (a typo) is silently accepted, and since the CI command deselects only `model`, the misspelled test runs in the fast job, downloads 988 MB and times out. Or worse, the nightly job (`-m model`) never selects it, and the test you rely on never runs. Add `--strict-markers` to `addopts`.\n\n**A nightly job for `model` tests.** The `model-tests.yml` workflow from the master plan runs on a schedule and on demand: cache the Hugging Face model directory with `actions/cache` keyed by the model name, then `pytest -m model`. CPU-only, slow, and that's fine once a night. (Track C owns `.github/`, so open the workflow PR with C as reviewer.)\n\n**When it fails.** A divergence at token 0 means prefill is wrong (slot mapping or gather for prompts); a divergence later with a large logit gap means decode growth (block-boundary writes); a late divergence with a gap below ~1e-4 is a numerical tie (document it, don't chase it).",
+      "explainer": "**The end-to-end test, three layers deep:**\n1. **Tiny model, in-process engine** (CI, every PR): 6 staggered greedy requests through `build_paged_engine` vs the same requests through the contiguous `BatchedRunner`: identical tokens.\n2. **Real model, in-process engine** (`@pytest.mark.model`): 3 chat prompts × 64 tokens through the paged engine vs HF `generate(do_sample=False, repetition_penalty=1.0)` in float32: identical tokens, with first-divergence reporting (A-W4-D4).\n3. **Real model through HTTP** (`@pytest.mark.model`): the same prompts sent concurrently to the server built with `--runner paged`: identical tokens to layer 2.\n\nTogether they prove that [[paging|paging]] changes where K/V live, never what the model computes.\n\n**Markers, properly.** pytest markers like `model` and `slow` select or deselect tests (`pytest -m \"not model\"`). Today's reading covers two details that matter for CI:\n- **Registering markers** in `pyproject.toml` (done in Week 1) documents them in `pytest --markers`.\n- **`--strict-markers`** makes an *unregistered* marker an error. Without it, `@pytest.mark.modle` (a typo) is silently accepted, and since the CI command deselects only `model`, the misspelled test runs in the fast job, downloads 988 MB and times out. Or worse, the nightly job (`-m model`) never selects it, and the test you rely on never runs. Add `--strict-markers` to `addopts`.\n\n**A nightly job for `model` tests.** The `model-tests.yml` workflow from the master plan runs on a schedule and on demand: cache the Hugging Face model directory with `actions/cache` keyed by the model name, then `pytest -m model`. CPU-only, slow, and that's fine once a night. (Track C owns `.github/`, so open the workflow PR with C as reviewer.)\n\n**When it fails.** A divergence at token 0 means prefill is wrong (slot mapping or gather for prompts); a divergence later with a large logit gap means decode growth (block-boundary writes); a late divergence with a gap below ~1e-4 is a numerical tie (document it, don't chase it).",
       "eighty_twenty": {
         "focus": [
           "Three layers: tiny in-process (CI), real in-process vs HF (model), real over HTTP (model).",
@@ -6907,6 +6931,10 @@
           {
             "id": "C-W7-D3",
             "note": "memory-cap experiment runs on the verified paged engine"
+          },
+          {
+            "id": "C-W8-D1",
+            "note": "paged engine"
           }
         ]
       }
@@ -7080,12 +7108,12 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W7-D2",
-            "note": "verified paged engine"
-          },
-          {
             "id": "A-W4-D5",
             "note": "MBU baseline"
+          },
+          {
+            "id": "A-W7-D2",
+            "note": "verified paged engine"
           }
         ],
         "unblocks": [
@@ -7110,7 +7138,7 @@
         "build_min": 40
       },
       "why": "A profile is only useful if it changes something. Today you turn yesterday's tables into the top 3 hotspots with evidence, write them into `docs/design.md`, and fix the cheapest one, measuring the effect with the protocol rather than by feel.",
-      "explainer": "**From table to hotspots.** For each candidate, write down: what operator(s), how much of the step it takes (percent of self time), why it's slow (many tiny calls? large copies? Python overhead?), and whether it's essential (the MLP matmuls are; a redundant copy isn't).\n\n**Two more profiler views** (today's reading):\n- **Tracing**: `prof.export_chrome_trace(\"trace.json\")` writes a timeline you can open in Perfetto (ui.perfetto.dev) or `chrome://tracing`. You see operators laid out in time, so gaps (Python overhead between kernels) and serial chains become visible.\n- **Stack traces**: `with_stack=True` plus `group_by_stack_n` attributes time to the Python line that launched it, which is how you find *which* Folio function causes a hotspot.\n\n**Typical cheap fixes in Folio's reference implementation:**\n- **repeat_kv without copying**: use `expand` (a view) instead of `repeat_interleave` (a copy) where the following op accepts broadcast shapes, or let SDPA handle GQA directly where your PyTorch version supports `enable_gqa=True`.\n- **vectorized decode attention**: replace the per-sequence Python loop with one padded batched computation for the batch (pad gathered K/V to the max length with a mask), trading some wasted FLOPs for far fewer kernel launches.\n- **avoid host-device syncs**: `.item()`, `.tolist()` and Python `int(tensor)` inside the step force waits on GPU; build metadata on CPU first, transfer once.\n- **precompute** what doesn't change per step (RoPE tables already are; position tensors can be built with one `torch.tensor` call per step).\n\n**Measure the fix properly.** Use C's protocol in miniature: same workload, warm-up, 3 repeats, before and after; report TPOT p50 with confidence intervals (C-W6-D3's tool). Keep the change only if the intervals don't overlap. Then rerun the paged token-match tests: a speedup that changes outputs isn't a speedup.\n\n**The design doc.** `docs/design.md` gets a \"Profiling findings\" section: the hardware, the workload, the top 3 hotspots with percentages, what you changed and the measured before/after. This is interview gold: specific, measured, honest about what remains slow and why.",
+      "explainer": "**From table to hotspots.** For each candidate, write down: what operator(s), how much of the step it takes (percent of self time), why it's slow (many tiny calls? large copies? Python overhead?), and whether it's essential (the MLP matmuls are; a redundant copy isn't).\n\n**Two more profiler views** (today's reading):\n- **Tracing**: `prof.export_chrome_trace(\"trace.json\")` writes a timeline you can open in Perfetto (ui.perfetto.dev) or `chrome://tracing`. You see operators laid out in time, so gaps (Python overhead between kernels) and serial chains become visible.\n- **Stack traces**: `with_stack=True` plus `group_by_stack_n` attributes time to the Python line that launched it, which is how you find *which* Folio function causes a hotspot.\n\n**Typical cheap fixes in Folio's reference implementation:**\n- **repeat_kv without copying**: use `expand` (a view) instead of `repeat_interleave` (a copy) where the following op accepts broadcast shapes, or let SDPA handle GQA directly where your PyTorch version supports `enable_gqa=True`.\n- **vectorized decode attention**: replace the per-sequence Python loop with one padded batched computation for the batch (pad gathered K/V to the max length with a mask), trading some wasted FLOPs for far fewer kernel launches.\n- **avoid host-device syncs**: `.item()`, `.tolist()` and Python `int(tensor)` inside the step force waits on GPU; build metadata on CPU first, transfer once.\n- **precompute** what doesn't change per step (RoPE tables already are; position tensors can be built with one `torch.tensor` call per step).\n\n**Measure the fix properly.** Use C's protocol in miniature: same workload, warm-up, 3 repeats, before and after; report TPOT p50 with [[confidence-interval|confidence intervals]] (C-W6-D3's tool). Keep the change only if the intervals don't overlap. Then rerun the paged token-match tests: a speedup that changes outputs isn't a speedup.\n\n**The design doc.** `docs/design.md` gets a \"Profiling findings\" section: the hardware, the workload, the top 3 hotspots with percentages, what you changed and the measured before/after. This is interview gold: specific, measured, honest about what remains slow and why.",
       "eighty_twenty": {
         "focus": [
           "Each hotspot: operator, % of step, why, essential or not.",
@@ -7446,12 +7474,12 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W7-D1",
-            "note": "paged engine factory"
-          },
-          {
             "id": "C-W6-D2",
             "note": "memory measurement methods"
+          },
+          {
+            "id": "A-W7-D1",
+            "note": "paged engine factory"
           }
         ],
         "unblocks": [
@@ -7794,7 +7822,7 @@
         "build_min": 40
       },
       "why": "The same 8 bits can give very different accuracy depending on which values share a scale. Today you capture Qwen2.5's real keys and values and measure quantization error for several groupings, checking a known finding from the KIVI paper against your own model.",
-      "explainer": "**[[quant-granularity|Granularity]] options** for a KV tensor of shape `[tokens, kv_heads, head_dim]` in one layer:\n- **per tensor**: one scale for everything (cheapest, least accurate);\n- **per token**: one scale per token across all heads and channels;\n- **per token per head** (Folio's baseline): one scale per token per KV head, over its 64 channels;\n- **per channel**: one scale per channel (dimension of head_dim), across tokens.\n\nSmaller groups track local ranges better but store more scales. Per token per head costs 192 bytes per token (2 bytes × 2 K/V × 24 layers × 2 heads), which is 3% of the INT8 codes.\n\n**KIVI's observation (§3.1–3.2).** Studying real models, KIVI found that **keys** have a few *outlier channels*: specific dimensions of head_dim with consistently large magnitudes across tokens. Per-token quantization of keys then wastes precision on every token (the outlier channel sets every token's scale). **Values** don't show this pattern, so per-token quantization suits them. Hence KIVI quantizes keys per channel and values per token. KVQuant (Week 12's reading) reports the same for keys.\n\n**There's a catch for streaming.** Per-channel scales need statistics over *many tokens*, but decode adds one token at a time. KIVI handles it by keeping recent tokens in full precision until a group fills. Folio keeps the simpler per-token-per-head scheme for both K and V (it works token by token with no buffering), and today's measurement tells you how much accuracy that leaves on the table.\n\n**Today's experiment.**\n1. Hook Folio's attention to capture K (post-RoPE, as cached) and V for every layer while running 3 chat prompts through the real model (float32).\n2. For each layer, quantize with each granularity, dequantize, and compute the relative error separately for K and V.\n3. Table the mean over layers (and the worst layer) into `docs/design.md`. Also record whether specific channels have outsized magnitude in K (top-5 channels by mean |K|).\n\nThe numbers decide whether Folio's baseline is good enough; A-W8-D5's perplexity is the final judge.",
+      "explainer": "**[[quant-granularity|Granularity]] options** for a KV tensor of shape `[tokens, kv_heads, head_dim]` in one layer:\n- **per tensor**: one scale for everything (cheapest, least accurate);\n- **per token**: one scale per token across all heads and channels;\n- **per token per head** (Folio's baseline): one scale per token per KV head, over its 64 channels;\n- **per channel**: one scale per channel (dimension of head_dim), across tokens.\n\nSmaller groups track local ranges better but store more scales. Per token per head costs 192 bytes per token (2 bytes × 2 K/V × 24 layers × 2 heads), which is 3% of the INT8 codes.\n\n**KIVI's observation (§3.1–3.2).** Studying real models, KIVI found that **keys** have a few *outlier channels*: specific dimensions of head_dim with consistently large magnitudes across tokens. Per-token quantization of keys then wastes precision on every token (the outlier channel sets every token's scale). **Values** don't show this pattern, so per-token quantization suits them. Hence KIVI quantizes keys per channel and values per token. KVQuant (Week 12's reading) reports the same for keys.\n\n**There's a catch for streaming.** Per-channel scales need statistics over *many tokens*, but decode adds one token at a time. KIVI handles it by keeping recent tokens in full precision until a group fills. Folio keeps the simpler per-token-per-head scheme for both K and V (it works token by token with no buffering), and today's measurement tells you how much accuracy that leaves on the table.\n\n**Today's experiment.**\n1. Hook Folio's attention to capture K (post-RoPE, as cached) and V for every layer while running 3 chat prompts through the real model (float32).\n2. For each layer, quantize with each granularity, [[dequantization|dequantize]], and compute the relative error separately for K and V.\n3. Table the mean over layers (and the worst layer) into `docs/design.md`. Also record whether specific channels have outsized magnitude in K (top-5 channels by mean |K|).\n\nThe numbers decide whether Folio's baseline is good enough; A-W8-D5's [[perplexity|perplexity]] is the final judge.",
       "eighty_twenty": {
         "focus": [
           "Groupings: per tensor, per token, per token per head (Folio), per channel; smaller groups = better accuracy + more scales.",
@@ -8130,12 +8158,12 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W8-D2",
-            "note": "granularity choice"
-          },
-          {
             "id": "A-W7-D1",
             "note": "paged engine factory"
+          },
+          {
+            "id": "A-W8-D2",
+            "note": "granularity choice"
           }
         ],
         "unblocks": [
@@ -8160,7 +8188,7 @@
         "build_min": 40
       },
       "why": "Today the model runs on INT8 keys and values: the gather dequantizes them before attention. Unlike paging, quantization *does* change the numbers, so outputs won't be bit-identical to FP16. You'll measure how much they change, with a metric that's robust to the butterfly effect of a single flipped token.",
-      "explainer": "**Read path.** Gather codes and scales exactly as in Week 6 (block table → blocks → reshape → trim to seq_len), then dequantize:\n\n```\nq = k_q[layer][block_table].reshape(-1, 2, 64)[:seq_len]        # int8\ns = k_s[layer][block_table].reshape(-1, 2)[:seq_len]             # fp16\nk = q.float() * s[..., None].float()                             # → compute dtype\n```\n\n`QuantPagedCacheStore` implements the same `write`/`read` interface as the FP16 paged store, so `PagedRunner` doesn't change: the factory hands it the INT8 store when `--kv-dtype int8`.\n\n**Why outputs differ, and how to measure it fairly.** Every attention read now sees slightly perturbed K/V. Most tokens don't change, but if one greedy token flips (two candidates were close), everything after it diverges, even though the model is barely worse. Comparing free-running greedy outputs therefore exaggerates the effect. Two metrics:\n- **Teacher-forced agreement** (the main one): take the FP16 model's greedy output, feed it to the INT8 model token by token (as context, ignoring the INT8 model's own choices), and count how often the INT8 model's argmax equals the FP16 token at each position. It measures per-step agreement without divergence cascades.\n- **First divergence** in free-running greedy (A-W4-D4's helper): reported for completeness.\n\n**What KIVI reports** (today's reading, §4.2.1): comparisons across quantization configurations (bit widths, per-token vs per-channel) on real tasks; 8-bit KV quantization is generally close to full precision, while lower bit widths need careful grouping. Expect teacher-forced agreement well above 95% for INT8; tomorrow's perplexity gives the quality number to quote.\n\n**The conformance suite with a tolerance.** Add the INT8 runner to B's contract suite. All structural rules stay strict (token count, order, staggered joins, free). Only \"agrees with FP16 runners\" becomes a threshold: teacher-forced agreement ≥ 0.95 on the tiny model (random weights are harsher than real ones; adjust after measuring and document why).\n\n**Fake quantization for the reference path.** Add an option to the model's attention to quantize→dequantize K and V right before attention (`kv_quant=\"int8\"`), without any paged pool. It must produce the same logits as the INT8 paged path (both apply the same per-token-per-head rounding). That's what tomorrow's perplexity harness uses.",
+      "explainer": "**Read path.** Gather codes and scales exactly as in Week 6 (block table → blocks → reshape → trim to seq_len), then dequantize:\n\n```\nq = k_q[layer][block_table].reshape(-1, 2, 64)[:seq_len]        # int8\ns = k_s[layer][block_table].reshape(-1, 2)[:seq_len]             # fp16\nk = q.float() * s[..., None].float()                             # → compute dtype\n```\n\n`QuantPagedCacheStore` implements the same `write`/`read` interface as the FP16 paged store, so `PagedRunner` doesn't change: the factory hands it the INT8 store when `--kv-dtype int8`.\n\n**Why outputs differ, and how to measure it fairly.** Every attention read now sees slightly perturbed K/V. Most tokens don't change, but if one greedy token flips (two candidates were close), everything after it diverges, even though the model is barely worse. Comparing free-running greedy outputs therefore exaggerates the effect. Two metrics:\n- **[[teacher-forced-agreement|Teacher-forced agreement]]** (the main one): take the FP16 model's greedy output, feed it to the INT8 model token by token (as context, ignoring the INT8 model's own choices), and count how often the INT8 model's argmax equals the FP16 token at each position. It measures per-step agreement without divergence cascades.\n- **First divergence** in free-running greedy (A-W4-D4's helper): reported for completeness.\n\n**What KIVI reports** (today's reading, §4.2.1): comparisons across quantization configurations (bit widths, per-token vs per-channel) on real tasks; 8-bit KV quantization is generally close to full precision, while lower bit widths need careful grouping. Expect teacher-forced agreement well above 95% for INT8; tomorrow's perplexity gives the quality number to quote.\n\n**The conformance suite with a tolerance.** Add the INT8 runner to B's contract suite. All structural rules stay strict (token count, order, staggered joins, free). Only \"agrees with FP16 runners\" becomes a threshold: teacher-forced agreement ≥ 0.95 on the tiny model (random weights are harsher than real ones; adjust after measuring and document why).\n\n**Fake quantization for the reference path.** Add an option to the model's attention to quantize→dequantize K and V right before attention (`kv_quant=\"int8\"`), without any paged pool. It must produce the same logits as the INT8 paged path (both apply the same per-token-per-head rounding). That's what tomorrow's perplexity harness uses.",
       "eighty_twenty": {
         "focus": [
           "Read: gather codes + scales, trim, dequantize; same store interface, runner unchanged.",
@@ -8327,22 +8355,22 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W8-D3",
-            "note": "INT8 pool write path"
-          },
-          {
             "id": "B-W5-D3",
             "note": "conformance suite"
+          },
+          {
+            "id": "A-W8-D3",
+            "note": "INT8 pool write path"
           }
         ],
         "unblocks": [
           {
-            "id": "C-W8-D5",
-            "note": "memory-cap with INT8"
-          },
-          {
             "id": "A-W8-D5",
             "note": "perplexity harness uses fake-quant"
+          },
+          {
+            "id": "C-W8-D5",
+            "note": "memory-cap with INT8"
           }
         ]
       }
@@ -8516,15 +8544,19 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W8-D4",
-            "note": "fake-quant KV"
-          },
-          {
             "id": "C-W3-D4",
             "note": "WikiText-2 preprocessing"
+          },
+          {
+            "id": "A-W8-D4",
+            "note": "fake-quant KV"
           }
         ],
         "unblocks": [
+          {
+            "id": "C-W8-D5",
+            "note": "perplexity"
+          },
           {
             "id": "A-W10-D1",
             "note": "quality table across settings"
@@ -8660,6 +8692,14 @@
           {
             "id": "A-W9-D1",
             "note": "Week 9 (consolidation) starts from v0.8"
+          },
+          {
+            "id": "B-W9-D1",
+            "note": "v0.8 cache code"
+          },
+          {
+            "id": "C-W9-D1",
+            "note": "v0.8 model code"
           }
         ]
       }
@@ -8678,7 +8718,7 @@
         "build_min": 40
       },
       "why": "In an interview you'll be asked about the whole system, not just the model. Today you read Track B's scheduler and block manager next to nano-vllm's scheduler, so you can explain admission, preemption and block accounting as well as B can.",
-      "explainer": "**What to trace.** Start from `LLMEngine.step()` and follow one step:\n1. `_expire_timeouts` and aborts (B-W8-D1/D2);\n2. `Scheduler.schedule()`: running sequences first (do they need a new block? if none free, preempt the newest), then admission from the waiting queue while `can_allocate` holds and the token budget allows;\n3. `BlockManager.allocate / append_slot / free`: how a sequence's block table grows by one block every 16 tokens;\n4. what the scheduler hands A's runner: the batch, the block tables and the slot mapping you consume in `PagedRunner`.\n\n**Compare with nano-vllm.** nano-vllm's `Scheduler.schedule` (today's resource) has the same shape in about 50 lines: a prefill pass over `waiting` gated by `max_num_seqs`, `max_num_batched_tokens` and `block_manager.can_allocate`, and a decode pass over `running` that preempts from the back when `can_append` fails. Note the differences from Folio's version (Folio separates prefill and decode steps the same way? does it count preempted sequences against limits?). Each difference is either a deliberate decision (it should be in B's design doc) or a bug.\n\n**Your interface with B, from the other side.** You've been a consumer of block tables since Week 6. Reading the producer side, check the assumptions your gather makes: are block tables always long enough for `seq_len` tokens *before* the runner writes the new token? Who allocates the block for token 17: the scheduler (before the step) or the runner? One of today's questions should pin that down.\n\n**What to write.** A call graph of one decode step from `step()` to `free()`, and 5 questions for B. Then one test pinning a behaviour you discovered, such as \"after `append_slot` for token 17, the block table has 2 entries\".",
+      "explainer": "**What to trace.** Start from `LLMEngine.step()` and follow one step:\n1. `_expire_timeouts` and aborts (B-W8-D1/D2);\n2. `Scheduler.schedule()`: running sequences first (do they need a new block? if none free, preempt the newest), then admission from the waiting queue while `can_allocate` holds and the [[token-budget|token budget]] allows;\n3. `BlockManager.allocate / append_slot / free`: how a sequence's block table grows by one block every 16 tokens;\n4. what the scheduler hands A's runner: the batch, the block tables and the slot mapping you consume in `PagedRunner`.\n\n**Compare with nano-vllm.** nano-vllm's `Scheduler.schedule` (today's resource) has the same shape in about 50 lines: a prefill pass over `waiting` gated by `max_num_seqs`, `max_num_batched_tokens` and `block_manager.can_allocate`, and a decode pass over `running` that preempts from the back when `can_append` fails. Note the differences from Folio's version (Folio separates prefill and decode steps the same way? does it count preempted sequences against limits?). Each difference is either a deliberate decision (it should be in B's design doc) or a bug.\n\n**Your interface with B, from the other side.** You've been a consumer of block tables since Week 6. Reading the producer side, check the assumptions your gather makes: are block tables always long enough for `seq_len` tokens *before* the runner writes the new token? Who allocates the block for token 17: the scheduler (before the step) or the runner? One of today's questions should pin that down.\n\n**What to write.** A call graph of one decode step from `step()` to `free()`, and 5 questions for B. Then one test pinning a behaviour you discovered, such as \"after `append_slot` for token 17, the block table has 2 entries\".",
       "eighty_twenty": {
         "focus": [
           "Follow one step: timeouts/aborts → schedule() (running first, then admission) → block allocation → runner inputs.",
@@ -8845,8 +8885,8 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Your model runs inside a web server you didn't build. Today you trace one HTTP request from `POST /v1/chat/completions` to the token on the client's screen, through C's async bridge, and read the load generator that produces all of Folio's numbers.",
-      "explainer": "**One request, end to end.** Trace with a debugger or log lines:\n1. FastAPI handler validates the body (Pydantic), applies the chat template, tokenizes.\n2. `AsyncEngine.generate()` puts an add command on the bridge's queue and returns an async iterator over a `RequestStream`.\n3. The loop task applies commands between steps and calls `engine.step()` **in a worker thread** via `asyncio.to_thread` (today's reading), so the event loop keeps serving other requests while the GPU works.\n4. Outputs are routed to each request's stream; the handler turns them into SSE `data:` chunks; the last chunk carries `finish_reason` and (optionally) usage.\n\n**Why `to_thread` matters to you.** Your `PagedRunner.step` is synchronous and takes tens of milliseconds. If it ran directly on the event loop, every other coroutine (health checks, new requests, disconnect detection) would freeze for that long. The Python docs describe `asyncio.to_thread` as running a function in a separate thread so it doesn't block the loop. Only one step runs at a time, so the engine itself never sees concurrent calls.\n\n**The load generator.** Read `folio/bench/loadgen.py`: arrival times from a Poisson (or gamma) process with a fixed seed; each request records its send time, first-token time and every token's arrival; metrics (TTFT, TPOT, ITL, E2E) are computed afterwards from those timestamps. Recompute one request's TTFT from its raw record by hand.\n\n**Your questions for C** might cover: where exactly is TTFT's clock started (before or after tokenization)? What happens to timing if the client is slower than the server? How does the bridge behave if `step()` raises?",
+      "why": "Your model runs inside a web server you didn't build. Today you trace one HTTP request from `POST /v1/chat/completions` to the token on the client's screen, through C's [[async-bridge|async bridge]], and read the load generator that produces all of Folio's numbers.",
+      "explainer": "**One request, end to end.** Trace with a debugger or log lines:\n1. FastAPI handler validates the body ([[pydantic|Pydantic]]), applies the chat template, tokenizes.\n2. `AsyncEngine.generate()` puts an add command on the bridge's queue and returns an async iterator over a `RequestStream`.\n3. The loop task applies commands between steps and calls `engine.step()` **in a worker thread** via `asyncio.to_thread` (today's reading), so the event loop keeps serving other requests while the GPU works.\n4. Outputs are routed to each request's stream; the handler turns them into [[sse|SSE]] `data:` chunks; the last chunk carries `finish_reason` and (optionally) usage.\n\n**Why `to_thread` matters to you.** Your `PagedRunner.step` is synchronous and takes tens of milliseconds. If it ran directly on the event loop, every other coroutine (health checks, new requests, disconnect detection) would freeze for that long. The Python docs describe `asyncio.to_thread` as running a function in a separate thread so it doesn't block the loop. Only one step runs at a time, so the engine itself never sees concurrent calls.\n\n**The load generator.** Read `folio/bench/loadgen.py`: arrival times from a [[poisson-arrivals|Poisson]] (or gamma) process with a fixed seed; each request records its send time, first-token time and every token's arrival; metrics (TTFT, TPOT, [[itl|ITL]], [[e2e-latency|E2E]]) are computed afterwards from those timestamps. Recompute one request's TTFT from its raw record by hand.\n\n**Your questions for C** might cover: where exactly is TTFT's clock started (before or after tokenization)? What happens to timing if the client is slower than the server? How does the bridge behave if `step()` raises?",
       "eighty_twenty": {
         "focus": [
           "Handler → AsyncEngine.generate → bridge queue → step() in a thread → RequestStream → SSE.",
@@ -9017,7 +9057,7 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Your paged-cache tests check examples you thought of. Property-based testing generates hundreds of cases you didn't think of (odd lengths, block boundaries, shuffled block tables) and shrinks any failure to the smallest example. Today you use Hypothesis to make the write/gather path airtight.",
+      "why": "Your paged-cache tests check examples you thought of. [[property-based-testing|Property-based testing]] generates hundreds of cases you didn't think of (odd lengths, block boundaries, shuffled block tables) and shrinks any failure to the smallest example. Today you use Hypothesis to make the write/gather path airtight.",
       "explainer": "**Properties, not examples.** Instead of \"write 5 tokens to slots [3, 17, 18, 40, 41], read them back\", state a rule that must hold for *all* inputs and let Hypothesis generate the inputs:\n- **round trip:** for any sequence length n and any block table with ⌈n/16⌉ distinct blocks, writing K/V for positions 0…n−1 and gathering gives back exactly what was written (FP16 pool), or quantize→dequantize of it (INT8 pool);\n- **isolation:** writing sequence X never changes what sequence Y gathers, for any two disjoint block tables;\n- **paged = contiguous:** attention over the paged gather equals attention over a contiguous cache (atol 1e-5 float32), for any lengths and block orderings.\n\n**Hypothesis basics** (today's reading). `@given(st.integers(1, 200))` runs the test with many generated values; strategies compose (`st.lists`, `st.permutations`, `st.data()` for values that depend on earlier ones). When a test fails, Hypothesis **shrinks** the input to a minimal failing case and remembers it in its database, so the next run tries it first. Use `@settings(max_examples=200, deadline=None)` for tensor tests.\n\n**Dependent generation.** Block tables depend on the length: draw `n`, then draw `ceil(n/16)` distinct block ids from the pool with `st.permutations(range(num_blocks))` sliced. That's the quickstart's \"dependent generation\" pattern.\n\n**Keep them fast.** Use the tiny pool dims (2 layers, 8 blocks of 4 tokens, 2 heads, head_dim 8) so each example takes a millisecond. Mark a 1,000-example version `slow` for nightly runs.\n\n**When it finds something** (it often does: off-by-one at exact block boundaries is the classic), add the shrunk example as an explicit `@example(...)` so it stays a regression test forever.",
       "eighty_twenty": {
         "focus": [
@@ -9195,7 +9235,7 @@
         "build_min": 40
       },
       "why": "Interviewers ask \"why did you build it this way?\" more than \"what did you build?\". Today you write the model and cache decisions as Architecture Decision Records, each backed by a test or result, while the reasons are still fresh.",
-      "explainer": "**Architecture Decision Records** (today's reading). Michael Nygard's format records one decision per short entry with four parts:\n- **Context**: the forces at play (constraints, goals, what was known), stated neutrally;\n- **Decision**: what we chose, in active voice (\"We will…\");\n- **Status**: proposed, accepted, superseded (and by which ADR);\n- **Consequences**: everything that follows, good and bad.\n\nFolio adds a fifth line, **Evidence**: the test, results file or chart that supports the decision. An ADR without evidence is an opinion; with it, it's an answer you can defend in an interview.\n\n**Why now.** Week 9 is the middle of the project. The decisions are fresh, the evidence exists, and the team still has four weeks to revisit bad ones. Written later, the context is forgotten and ADRs become justifications after the fact.\n\n**Track A's decisions** (each one an ADR): writing the model from scratch instead of wrapping HF; float32 vs FP16 for reference tests; the packed (ragged) batch format with cumulative query lengths; block size 16; gather-then-attend (PyTorch) instead of a custom paged kernel; INT8 per-token-per-head symmetric quantization (with the granularity study as evidence); dequantize on read; fake-quant for perplexity.\n\n**Format in `docs/design.md`.** One section per track, numbered ADRs (A-01, A-02, …), each under 200 words. Link each ADR's Evidence to a path in the repo. Mark anything you'd now decide differently as \"Revisit\" with a reason: that's a strength, not a weakness.",
+      "explainer": "**Architecture Decision Records** (today's reading). Michael Nygard's format records one decision per short entry with four parts:\n- **Context**: the forces at play (constraints, goals, what was known), stated neutrally;\n- **Decision**: what we chose, in active voice (\"We will…\");\n- **Status**: proposed, accepted, superseded (and by which [[adr|ADR]]);\n- **Consequences**: everything that follows, good and bad.\n\nFolio adds a fifth line, **Evidence**: the test, results file or chart that supports the decision. An ADR without evidence is an opinion; with it, it's an answer you can defend in an interview.\n\n**Why now.** Week 9 is the middle of the project. The decisions are fresh, the evidence exists, and the team still has four weeks to revisit bad ones. Written later, the context is forgotten and ADRs become justifications after the fact.\n\n**Track A's decisions** (each one an ADR): writing the model from scratch instead of wrapping HF; float32 vs FP16 for reference tests; the packed (ragged) batch format with cumulative query lengths; block size 16; gather-then-attend (PyTorch) instead of a custom paged kernel; INT8 per-token-per-head symmetric quantization (with the granularity study as evidence); dequantize on read; fake-quant for perplexity.\n\n**Format in `docs/design.md`.** One section per track, numbered ADRs (A-01, A-02, …), each under 200 words. Link each ADR's Evidence to a path in the repo. Mark anything you'd now decide differently as \"Revisit\" with a reason: that's a strength, not a weakness.",
       "eighty_twenty": {
         "focus": [
           "ADR = Context, Decision, Status, Consequences (+ Folio's Evidence line).",
@@ -9358,7 +9398,7 @@
         "build_min": 40
       },
       "why": "Week 9's buffer slot: first finish anything still open from Weeks 1–8. Then run the whole stack on the T4 with `--kv-dtype int8` from a fresh Colab session, exactly as an outsider would, and fix whatever breaks.",
-      "explainer": "**First, catch up (up to 25 minutes).** Check the board: any of your Must or Should items not merged? Any review comments not addressed? Any flaky test? Those come first. If nothing is open, spend the time on the full run.\n\n**The fresh-session run.** On a *new* Colab runtime (T4), using only the README:\n1. clone, install, download the model and WikiText-2;\n2. `pytest -m model -q` (real-model tests including the INT8 agreement test);\n3. start the server with `--runner paged --memory 2GiB --kv-dtype int8`;\n4. run the benchmark at one rate below goodput and check `/v1/engine/config` reports 8,788 blocks;\n5. run the full WikiText-2 perplexity (both dtypes) if it hasn't been run on the T4 yet.\n\n**What usually breaks.** Missing dependencies in `pyproject.toml` (installed on your laptop by accident), paths that assume your machine, CUDA-specific code paths that the CPU tests never exercised (dtype mismatches, tensors left on CPU), and timing assumptions.\n\n**CUDA is asynchronous** (today's reading). GPU operations are queued and return immediately; timing code must call `torch.cuda.synchronize()` before reading the clock, or it measures only the time to *queue* the work. Check every timer in A's code path (the profiling helpers, the perplexity script's progress timings) for this.\n\n**Record the run.** Commit the notebook output summary (versions, GPU, blocks, perplexities, tokens/s) to `results/colab/W9-A.md`, and open an issue for every friction point you hit, labelled `docs` or `bug`.",
+      "explainer": "**First, catch up (up to 15 minutes).** Check the board: any of your Must or Should items not merged? Any review comments not addressed? Any flaky test? Those come first. If nothing is open, spend the time on the full run.\n\n**The fresh-session run.** On a *new* Colab runtime (T4), using only the README:\n1. clone, install, download the model and WikiText-2;\n2. `pytest -m model -q` (real-model tests including the INT8 agreement test);\n3. start the server with `--runner paged --memory 2GiB --kv-dtype int8`;\n4. run the benchmark at one rate below [[goodput|goodput]] and check `/v1/engine/config` reports 8,788 blocks;\n5. run the full WikiText-2 perplexity (both dtypes) if it hasn't been run on the T4 yet.\n\n**What usually breaks.** Missing dependencies in `pyproject.toml` (installed on your laptop by accident), paths that assume your machine, CUDA-specific code paths that the CPU tests never exercised (dtype mismatches, tensors left on CPU), and timing assumptions.\n\n**CUDA is asynchronous** (today's reading). GPU operations are queued and return immediately; timing code must call `torch.cuda.synchronize()` before reading the clock, or it measures only the time to *queue* the work. Check every timer in A's code path (the profiling helpers, the perplexity script's progress timings) for this.\n\n**Record the run.** Commit the notebook output summary (versions, GPU, blocks, perplexities, tokens/s) to `results/colab/W9-A.md`, and open an issue for every friction point you hit, labelled `docs` or `bug`.",
       "eighty_twenty": {
         "focus": [
           "Catch-up first: unmerged items, unaddressed reviews, flaky tests.",
@@ -10192,7 +10232,7 @@
         "build_min": 40
       },
       "why": "Yesterday's trace showed where INT8 loses time. Today you fix the biggest items (fewer kernel launches, no Python loops over sequences, no needless copies) and re-measure, keeping outputs bit-for-bit identical to before.",
-      "explainer": "**Typical wins, in order of likely payoff** (today's reading has the general rules):\n1. **Batch the gather across sequences.** If the gather loops over sequences in Python, build one flat index of all needed slots for the whole batch (from block tables and seq_lens) and index the pool once per layer. One launch instead of one per sequence.\n2. **Fuse dequantization into the gather.** Gather codes and scales with the same flat index, then one `q.to(fp16) * s[..., None]`, written to the output buffer. Avoid float32 intermediates when FP16 is enough for the multiply.\n3. **Avoid CPU-GPU synchronization.** `.item()`, `.tolist()`, printing tensors, or Python `if` on tensor values force the CPU to wait for the GPU. The tuning guide lists them; remove any from the step loop (seq_lens should stay as Python ints from the scheduler).\n4. **Create tensors on the target device**, and **preallocate** per-step buffers (slot mapping, flat indices) at the maximum batch size and reuse slices of them, instead of allocating every step.\n5. **torch.compile** (optional, if time): compiling the dequant-and-gather function can fuse the elementwise ops into one kernel. Measure; on a T4 with small tensors the gain may be modest.\n\n**Rules for optimizing.** Change one thing at a time; after each change run the conformance and paged = contiguous tests (outputs must be *identical*, not just close: same operations in a different order can change FP16 rounding, so check with `torch.equal` and investigate any difference); re-profile and record the step time.\n\n**Re-measure** with yesterday's script and with C's fixed-concurrency throughput (N = 32): update `docs/experiments/profiling.md` with a before/after table per change.",
+      "explainer": "**Typical wins, in order of likely payoff** (today's reading has the general rules):\n1. **Batch the gather across sequences.** If the gather loops over sequences in Python, build one flat index of all needed slots for the whole batch (from block tables and seq_lens) and index the pool once per layer. One launch instead of one per sequence.\n2. **Fuse dequantization into the gather.** Gather codes and scales with the same flat index, then one `q.to(fp16) * s[..., None]`, written to the output buffer. Avoid float32 intermediates when FP16 is enough for the multiply.\n3. **Avoid CPU-GPU [[cuda-synchronize|synchronization]].** `.item()`, `.tolist()`, printing tensors, or Python `if` on tensor values force the CPU to wait for the GPU. The tuning guide lists them; remove any from the step loop (seq_lens should stay as Python ints from the scheduler).\n4. **Create tensors on the target device**, and **preallocate** per-step buffers (slot mapping, flat indices) at the maximum batch size and reuse slices of them, instead of allocating every step.\n5. **torch.compile** (optional, if time): compiling the dequant-and-gather function can fuse the elementwise ops into one kernel. Measure; on a T4 with small tensors the gain may be modest.\n\n**Rules for optimizing.** Change one thing at a time; after each change run the conformance and paged = contiguous tests (outputs must be *identical*, not just close: same operations in a different order can change FP16 rounding, so check with `torch.equal` and investigate any difference); re-profile and record the step time.\n\n**Re-measure** with yesterday's script and with C's fixed-concurrency throughput (N = 32): update `docs/experiments/profiling.md` with a before/after table per change.",
       "eighty_twenty": {
         "focus": [
           "Batch the gather into one flat index per layer; fuse dequantization into it.",
@@ -10362,6 +10402,10 @@
         ],
         "unblocks": [
           {
+            "id": "C-W10-D4",
+            "note": "optimized INT8 path"
+          },
+          {
             "id": "C-W11-D1",
             "note": "grid runs on the faster INT8 path"
           }
@@ -10381,7 +10425,7 @@
         "learn_min": 10,
         "build_min": 40
       },
-      "why": "Next week's experiment grid joins capacity, latency, energy and quality for every setting. Track C's grid code needs quality numbers in one stable, validated file. Today you define its schema and export it, so the grid can be assembled with no hand copying.",
+      "why": "Next week's experiment grid joins capacity, latency, [[energy|energy]] and quality for every setting. Track C's grid code needs quality numbers in one stable, validated file. Today you define its schema and export it, so the grid can be assembled with no hand copying.",
       "explainer": "**One file, one schema.** `results/quality.json`:\n\n```json\n{\"schema\": \"folio.quality/v1\",\n \"model\": \"Qwen/Qwen2.5-0.5B-Instruct\", \"dataset\": \"wikitext-2-raw-v1 test\", \"tokens_scored\": 299078,\n \"window\": {\"max_length\": 1024, \"stride\": 512},\n \"settings\": [\n   {\"kv_dtype\": \"fp16\", \"granularity\": null,             \"ppl\": 0.0, \"delta_rel\": 0.0,  \"agreement\": 1.0},\n   {\"kv_dtype\": \"int8\", \"granularity\": \"per_token_head\", \"ppl\": 0.0, \"delta_rel\": 0.0, \"agreement\": 0.0}\n ],\n \"env\": {...}, \"commit\": \"...\"}\n```\n\nKeys are exactly what the grid joins on: `kv_dtype` (and `granularity`) match the `kv_dtype` recorded in C's results files.\n\n**JSON Schema** (today's reading). A schema states the types, required keys and allowed values (`\"kv_dtype\": {\"enum\": [\"fp16\", \"int8\", \"int4\"]}`), so a typo or a missing number fails validation instead of silently producing a broken chart. The getting-started guide builds a schema step by step: `type`, `properties`, `required`, `enum`, `minimum`, nested objects and arrays. Folio already validates the roadmap's own data this way.\n\n**Generate, never edit.** `scripts/export_quality.py` reads `results/quality/table.json` (A-W10-D1) and the agreement measurements (A-W8-D4), builds the file, validates it against `folio/bench/quality.schema.json` and writes it. A CI test validates the committed file.\n\n**Hand-off.** Tell C the file is ready and walk through the join keys together (10 minutes). Add a row for `int4` later if Week 12 delivers it; the schema already allows it.",
       "eighty_twenty": {
         "focus": [
@@ -11362,7 +11406,7 @@
         "build_min": 40
       },
       "why": "The quality evidence exists; now it needs to be read. Today you write Track A's results section of `docs/design.md`: what INT8 costs in quality, where the error comes from, and what it costs in speed, each claim tied to a chart and a results file.",
-      "explainer": "**A results section answers three questions per finding:** what did we measure, what did we find, and why does it matter (today's reading: \"answer what, why, and how\"). Each paragraph covers one finding, opens with a sentence that states it, and cites the chart and results file.\n\n**Structure for Track A's section** (`docs/design.md` → \"Results: model and quality\"):\n1. one-paragraph summary a recruiter could read alone;\n2. one paragraph per finding (below), each: the claim with numbers and CIs → the evidence (chart, results path) → the explanation (mechanism) → the caveat;\n3. a short \"what we'd do next\" list.\n\n**Track A's findings:** INT8's perplexity cost on WikiText-2; greedy exact-match and first divergence on ShareGPT; whether the gap grows with context; which layers carry the error and whether mixed precision helps; the decode-time cost of dequantization before and after optimization; and the null result that block size doesn't affect quality.\n\n**Rules.** Every number traces to a committed results file. Claims no stronger than the CIs. Negative or null results are reported, not hidden (\"SJF did not raise goodput within our CIs\" is a finding). Under 800 words.",
+      "explainer": "**A results section answers three questions per finding:** what did we measure, what did we find, and why does it matter (today's reading: \"answer what, why, and how\"). Each paragraph covers one finding, opens with a sentence that states it, and cites the chart and results file.\n\n**Structure for Track A's section** (`docs/design.md` → \"Results: model and quality\"):\n1. one-paragraph summary a recruiter could read alone;\n2. one paragraph per finding (below), each: the claim with numbers and CIs → the evidence (chart, results path) → the explanation (mechanism) → the caveat;\n3. a short \"what we'd do next\" list.\n\n**Track A's findings:** INT8's perplexity cost on WikiText-2; greedy exact-match and first divergence on ShareGPT; whether the gap grows with context; which layers carry the error and whether mixed precision helps; the decode-time cost of dequantization before and after optimization; and the null result that block size doesn't affect quality.\n\n**Rules.** Every number traces to a committed results file. Claims no stronger than the CIs. Negative or null results are reported, not hidden (\"[[sjf|SJF]] did not raise goodput within our CIs\" is a finding). Under 800 words.",
       "eighty_twenty": {
         "focus": [
           "Per finding: claim with numbers → evidence (chart + file) → mechanism → caveat.",
@@ -11646,7 +11690,7 @@
         "build_min": 40
       },
       "why": "INT4 would halve the KV cache again (3,264 bytes per token instead of 6,336), but PyTorch has no 4-bit integer type. Today you build the foundation: packing two 4-bit codes into each byte and unpacking them exactly, with tests that prove it round-trips.",
-      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**4-bit symmetric codes.** With bits = 4, `qmax = 7`, so codes lie in −7…7 (Folio's quantizer already supports `bits=4`). Store each code as an **unsigned nibble** by adding an offset of 8: u = q + 8 ∈ 1…15 (0 unused, which is harmless).\n\n**Packing.** For a tensor whose last dimension is even (head_dim 64 → 32 bytes):\n\n```\nlo = u[..., 0::2]                     # even positions\nhi = u[..., 1::2]                     # odd positions\npacked = (lo | (hi << 4)).to(torch.uint8)     # one byte holds two codes\n```\n\n**Unpacking.**\n\n```\nlo = packed & 0x0F\nhi = (packed >> 4) & 0x0F\nu = torch.stack([lo, hi], dim=-1).flatten(-2)  # interleave back to original order\nq = u.to(torch.int8) - 8\n```\n\nToday's reading is the reference for `torch.bitwise_left_shift` (the `<<` operator on tensors) and its semantics for integer dtypes. Do the shifts on `uint8` (or a wider int) so no sign bits leak: shifting a negative int8 left is where bugs hide.\n\n**Bytes.** Per token: 2 (K, V) × 24 layers × 2 heads × (64 / 2 code bytes + 2 scale bytes) = 96 × 34 = **3,264**. Per 16-token block: 52,224 bytes, so a 2 GiB budget holds 17,060 blocks (266 users of 1,024 tokens, vs 137 for INT8).",
+      "explainer": "**Stretch rule:** this day only happens if every Must and Should item is merged. If anything is behind, spend the day catching up instead and mark this item `skipped` on the board.\n\n**4-bit symmetric codes.** With bits = 4, `qmax = 7`, so codes lie in −7…7 (Folio's quantizer already supports `bits=4`). Store each code as an **unsigned [[int4-packing|nibble]]** by adding an offset of 8: u = q + 8 ∈ 1…15 (0 unused, which is harmless).\n\n**Packing.** For a tensor whose last dimension is even (head_dim 64 → 32 bytes):\n\n```\nlo = u[..., 0::2]                     # even positions\nhi = u[..., 1::2]                     # odd positions\npacked = (lo | (hi << 4)).to(torch.uint8)     # one byte holds two codes\n```\n\n**Unpacking.**\n\n```\nlo = packed & 0x0F\nhi = (packed >> 4) & 0x0F\nu = torch.stack([lo, hi], dim=-1).flatten(-2)  # interleave back to original order\nq = u.to(torch.int8) - 8\n```\n\nToday's reading is the reference for `torch.bitwise_left_shift` (the `<<` operator on tensors) and its semantics for integer dtypes. Do the shifts on `uint8` (or a wider int) so no sign bits leak: shifting a negative int8 left is where bugs hide.\n\n**Bytes.** Per token: 2 (K, V) × 24 layers × 2 heads × (64 / 2 code bytes + 2 scale bytes) = 96 × 34 = **3,264**. Per 16-token block: 52,224 bytes, so a 2 GiB budget holds 17,060 blocks (266 users of 1,024 tokens, vs 137 for INT8).",
       "eighty_twenty": {
         "focus": [
           "4-bit codes −7…7 stored as unsigned nibbles (q + 8).",
@@ -12920,12 +12964,12 @@
       "deps": {
         "needs": [
           {
-            "id": "A-W13-D1",
-            "note": "final numbers"
-          },
-          {
             "id": "A-W11-D5",
             "note": "results section"
+          },
+          {
+            "id": "A-W13-D1",
+            "note": "final numbers"
           }
         ],
         "unblocks": [
@@ -13096,7 +13140,7 @@
         "build_min": 40
       },
       "why": "Today you explain the parts of Folio you didn't build (Track B's scheduler and Track C's metrics) to their owners, who correct you. By the end you should be able to answer interview questions about the whole system.",
-      "explainer": "**The Feynman technique** (today's reading): pick a concept, explain it in plain language as if to a newcomer, notice where you get stuck or reach for jargon, go back to the source to fill the gap, and simplify again. Not being able to explain something simply means you don't understand it yet.\n\n**Today's format.** You teach the parts you *didn't* build, and their owners listen and correct:\n- prepare a 10-minute explanation of each topic below (whiteboard or one diagram, no slides), using the final design doc and code;\n- deliver it to the owners; they interrupt only for errors, then ask 3 questions each;\n- record every correction and every question you couldn't answer, and fix them in your notes.\n\n**Topics for you:** (1) **B's scheduler:** continuous batching, an engine step, admission by free blocks, preemption by recompute, FCFS vs SJF with aging, backpressure. (2) **C's metrics:** TTFT/TPOT/ITL/E2E definitions, Poisson and trace arrivals, percentiles and CIs, SLO attainment and goodput, tokens per joule.\n\n**Why this matters.** In interviews you'll be asked about the whole system. Saying \"my teammate did that part\" is a weak answer; explaining it accurately, and saying what you'd have done differently, is a strong one.",
+      "explainer": "**The Feynman technique** (today's reading): pick a concept, explain it in plain language as if to a newcomer, notice where you get stuck or reach for jargon, go back to the source to fill the gap, and simplify again. Not being able to explain something simply means you don't understand it yet.\n\n**Today's format.** You teach the parts you *didn't* build, and their owners listen and correct:\n- prepare a 10-minute explanation of each topic below (whiteboard or one diagram, no slides), using the final design doc and code;\n- deliver it to the owners; they interrupt only for errors, then ask 3 questions each;\n- record every correction and every question you couldn't answer, and fix them in your notes.\n\n**Topics for you:** (1) **B's scheduler:** continuous batching, an engine step, admission by free blocks, preemption by recompute, [[fcfs|FCFS]] vs SJF with [[aging|aging]], backpressure. (2) **C's metrics:** TTFT/TPOT/ITL/E2E definitions, Poisson and trace arrivals, [[percentile|percentiles]] and CIs, [[slo|SLO]] [[slo-attainment|attainment]] and goodput, [[tokens-per-joule|tokens per joule]].\n\n**Why this matters.** In interviews you'll be asked about the whole system. Saying \"my teammate did that part\" is a weak answer; explaining it accurately, and saying what you'd have done differently, is a strong one.",
       "eighty_twenty": {
         "focus": [
           "Feynman: explain simply, find the gaps, go back to the source, simplify again.",

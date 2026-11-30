@@ -28,7 +28,7 @@
       "slug": "head-dim",
       "term": "head_dim",
       "def": "The size of one attention head's vectors: hidden size ÷ number of query heads = 896 ÷ 14 = 64 for Qwen2.5-0.5B.",
-      "first": "A-W1-D4"
+      "first": "A-W2-D3"
     },
     {
       "slug": "gqa",
@@ -52,13 +52,13 @@
       "slug": "kv-cache",
       "term": "KV cache",
       "def": "Stored keys and values of all earlier tokens, so each decode step computes K and V only for the new token. Costs 12,288 bytes per token at FP16 for Qwen2.5-0.5B.",
-      "first": "A-W1-D5"
+      "first": "A-W1-D1"
     },
     {
       "slug": "prefill",
       "term": "Prefill",
       "def": "The first forward pass over a request's whole prompt, which fills the KV cache and produces the first output token. Compute-bound.",
-      "first": "A-W1-D5"
+      "first": "A-W1-D1"
     },
     {
       "slug": "decode",
@@ -76,7 +76,7 @@
       "slug": "state-machine",
       "term": "State machine",
       "def": "A fixed set of states plus the allowed moves between them. Folio's Sequence moves between WAITING, RUNNING, PREEMPTED and three FINISHED states.",
-      "first": "B-W1-D3"
+      "first": "B-W2-D1"
     },
     {
       "slug": "preemption",
@@ -88,7 +88,7 @@
       "slug": "block-table",
       "term": "Block table",
       "def": "Per-sequence list mapping logical KV-cache blocks (tokens 0–15, 16–31, …) to physical block numbers in the shared pool.",
-      "first": "B-W2-D1"
+      "first": "A-W5-D4"
     },
     {
       "slug": "sse",
@@ -100,13 +100,13 @@
       "slug": "ttft",
       "term": "TTFT (time to first token)",
       "def": "Time from sending a request until the first output token arrives. Dominated by queueing and prefill.",
-      "first": "C-W2-D3"
+      "first": "A-W1-D5"
     },
     {
       "slug": "tpot",
       "term": "TPOT (time per output token)",
       "def": "Average time between output tokens after the first one: (end-to-end latency − TTFT) ÷ (output tokens − 1).",
-      "first": "C-W2-D3"
+      "first": "A-W1-D5"
     },
     {
       "slug": "tokenizer",
@@ -148,25 +148,25 @@
       "slug": "top-k",
       "term": "Top-k sampling",
       "def": "Keep only the k highest-probability tokens, renormalize, and sample among them.",
-      "first": "A-W4-D1"
+      "first": "A-W3-D5"
     },
     {
       "slug": "top-p",
       "term": "Top-p (nucleus) sampling",
       "def": "Keep the smallest set of top tokens whose probabilities add up to at least p (e.g. 0.8), renormalize, and sample among them.",
-      "first": "A-W4-D1"
+      "first": "A-W3-D5"
     },
     {
       "slug": "greedy-decoding",
       "term": "Greedy decoding",
       "def": "Always choose the highest-scoring token. Deterministic, which is why Folio uses it to check its output against Hugging Face token for token.",
-      "first": "A-W1-D5"
+      "first": "A-W1-D2"
     },
     {
       "slug": "sampler",
       "term": "Sampler",
       "def": "The code that picks the next token from the logits, using greedy choice or temperature, top-k and top-p.",
-      "first": "A-W4-D1"
+      "first": "A-W1-D2"
     },
     {
       "slug": "eos",
@@ -208,25 +208,25 @@
       "slug": "rmsnorm",
       "term": "RMSNorm",
       "def": "Normalization that divides a vector by its root-mean-square, then multiplies by a learned per-dimension weight. Cheaper than LayerNorm (no mean subtraction).",
-      "first": "A-W2-D2"
+      "first": "A-W1-D4"
     },
     {
       "slug": "swiglu",
       "term": "SwiGLU MLP",
       "def": "Qwen2's feed-forward layer: down( SiLU(gate(x)) × up(x) ), widening 896 → 4,864 → 896.",
-      "first": "A-W3-D2"
+      "first": "A-W1-D4"
     },
     {
       "slug": "arithmetic-intensity",
       "term": "Arithmetic intensity",
       "def": "FLOPs performed per byte moved from memory. Low intensity means the hardware waits on memory; high intensity means it waits on compute.",
-      "first": "A-W4-D5"
+      "first": "B-W3-D1"
     },
     {
       "slug": "roofline",
       "term": "Roofline model",
       "def": "A chart of attainable speed vs arithmetic intensity: a sloped memory-bandwidth roof that meets a flat compute roof at the ridge point.",
-      "first": "A-W4-D5"
+      "first": "B-W3-D1"
     },
     {
       "slug": "memory-bandwidth",
@@ -238,19 +238,19 @@
       "slug": "batching",
       "term": "Batching",
       "def": "Running several sequences through the model in one forward pass, so they share the cost of reading the weights.",
-      "first": "B-W3-D1"
+      "first": "A-W1-D3"
     },
     {
       "slug": "static-batching",
       "term": "Static batching",
       "def": "Forming a batch and running it until every sequence in it finishes before admitting new requests.",
-      "first": "B-W3-D2"
+      "first": "B-W3-D1"
     },
     {
       "slug": "continuous-batching",
       "term": "Continuous batching",
       "def": "Re-forming the batch every step: finished sequences leave and waiting ones join immediately.",
-      "first": "B-W4-D2"
+      "first": "B-W2-D3"
     },
     {
       "slug": "iteration-level-scheduling",
@@ -262,55 +262,55 @@
       "slug": "chunked-prefill",
       "term": "Chunked prefill",
       "def": "Splitting a long prompt's prefill across several steps so it doesn't stall other sequences' decoding (Sarathi-Serve).",
-      "first": "B-W12-D3"
+      "first": "B-W3-D3"
     },
     {
       "slug": "scheduler",
       "term": "Scheduler",
       "def": "Track B's component that decides, every step, which sequences run, which wait and which get preempted.",
-      "first": "B-W2-D3"
+      "first": "A-W1-D1"
     },
     {
       "slug": "fragmentation",
       "term": "Fragmentation",
       "def": "Memory that is free but unusable: internal (reserved inside an allocation but unused) or external (scattered gaps too small for a new allocation).",
-      "first": "B-W6-D2"
+      "first": "B-W6-D1"
     },
     {
       "slug": "paging",
       "term": "Paging",
       "def": "The operating-system technique of backing a contiguous logical address space with fixed-size pages anywhere in physical memory, tracked by a page table.",
-      "first": "B-W6-D1"
+      "first": "B-W5-D5"
     },
     {
       "slug": "kv-block",
       "term": "KV block",
       "def": "A fixed-size chunk of the KV cache holding 16 tokens' keys and values for every layer: 196,608 bytes at FP16 for Qwen2.5-0.5B.",
-      "first": "A-W6-D1"
+      "first": "B-W4-D3"
     },
     {
       "slug": "block-size",
       "term": "Block size",
       "def": "Tokens per KV block. Folio uses 16, so a sequence wastes at most 15 token slots in its last block.",
-      "first": "A-W6-D1"
+      "first": "B-W6-D1"
     },
     {
       "slug": "block-allocator",
       "term": "Block allocator",
       "def": "Keeps a free list of physical KV blocks and hands them out or takes them back.",
-      "first": "B-W6-D2"
+      "first": "B-W6-D1"
     },
     {
       "slug": "slot-mapping",
       "term": "Slot mapping",
       "def": "For each new token, the exact position in the paged KV pool where its K and V are written: block_table[pos // 16] × 16 + pos % 16.",
-      "first": "A-W6-D2"
+      "first": "A-W6-D1"
     },
     {
       "slug": "memory-budget",
       "term": "Memory budget",
       "def": "Folio's hard cap on memory (e.g. --memory 2GiB), converted at start-up into a fixed number of KV blocks.",
-      "first": "B-W7-D1"
+      "first": "A-W6-D1"
     },
     {
       "slug": "admission-control",
@@ -322,7 +322,7 @@
       "slug": "quantization",
       "term": "Quantization",
       "def": "Storing numbers with fewer bits (e.g. 8 or 4 instead of 16) plus a scale, trading a little accuracy for memory.",
-      "first": "A-W8-D1"
+      "first": "B-W5-D3"
     },
     {
       "slug": "scale",
@@ -346,37 +346,37 @@
       "slug": "perplexity",
       "term": "Perplexity",
       "def": "exp(average negative log-likelihood) of real text under the model: how surprised it is. Lower is better. Folio measures it on WikiText-2.",
-      "first": "A-W8-D5"
+      "first": "A-W8-D2"
     },
     {
       "slug": "fcfs",
       "term": "FCFS (first come, first served)",
       "def": "Run requests in arrival order. Simple and fair, but one long request can delay everyone behind it.",
-      "first": "B-W10-D2"
+      "first": "B-W7-D3"
     },
     {
       "slug": "sjf",
       "term": "SJF (shortest job first)",
       "def": "Run the request expected to finish soonest. Minimizes average waiting time but can starve long requests.",
-      "first": "B-W10-D3"
+      "first": "B-W7-D2"
     },
     {
       "slug": "starvation",
       "term": "Starvation",
       "def": "A request that waits indefinitely because the policy keeps preferring others.",
-      "first": "B-W10-D3"
+      "first": "B-W5-D1"
     },
     {
       "slug": "aging",
       "term": "Aging",
       "def": "Raising a request's priority the longer it waits, so it can't starve.",
-      "first": "B-W10-D3"
+      "first": "B-W7-D2"
     },
     {
       "slug": "slo",
       "term": "SLO (service-level objective)",
       "def": "A latency target a request should meet, e.g. first token within 2 s and at most 100 ms per token after that.",
-      "first": "B-W10-D4"
+      "first": "B-W2-D3"
     },
     {
       "slug": "slack",
@@ -388,7 +388,7 @@
       "slug": "littles-law",
       "term": "Little's law",
       "def": "In a stable system, average number of requests inside = arrival rate × average time inside (L = λW).",
-      "first": "B-W10-D1"
+      "first": "B-W8-D2"
     },
     {
       "slug": "itl",
@@ -406,19 +406,19 @@
       "slug": "throughput",
       "term": "Throughput",
       "def": "Work completed per unit time: output tokens per second across all requests, or requests per second.",
-      "first": "C-W4-D1"
+      "first": "B-W4-D1"
     },
     {
       "slug": "goodput",
       "term": "Goodput",
       "def": "The highest request rate a system can sustain while a target fraction of requests (e.g. 90%) meets both its TTFT and TPOT targets, as defined by DistServe. Folio also reports, per run, the rate of requests that met their targets.",
-      "first": "C-W6-D5"
+      "first": "C-W4-D1"
     },
     {
       "slug": "percentile",
       "term": "Percentile (p50, p99)",
       "def": "The value below which that percentage of measurements fall. p50 is the median; p99 is what the slowest 1% exceed.",
-      "first": "C-W4-D4"
+      "first": "C-W4-D1"
     },
     {
       "slug": "power",
@@ -430,19 +430,19 @@
       "slug": "energy",
       "term": "Energy",
       "def": "Power accumulated over time, in joules. 50 W for 10 s is 500 J.",
-      "first": "C-W10-D1"
+      "first": "C-W8-D3"
     },
     {
       "slug": "tokens-per-joule",
       "term": "Tokens per joule",
       "def": "Output tokens divided by the energy the work used above idle. Folio's efficiency metric.",
-      "first": "C-W10-D3"
+      "first": "C-W10-D1"
     },
     {
       "slug": "nvml",
       "term": "NVML",
       "def": "NVIDIA's management library. It exposes a GPU energy counter in millijoules on Volta and newer, including the T4. Folio reads it through Zeus.",
-      "first": "C-W10-D2"
+      "first": "C-W10-D1"
     },
     {
       "slug": "rapl",
@@ -454,7 +454,7 @@
       "slug": "chat-template",
       "term": "Chat template",
       "def": "The model-specific way to format a conversation as text, e.g. Qwen's <|im_start|>user … <|im_end|> markers, applied with tokenizer.apply_chat_template.",
-      "first": "C-W2-D4"
+      "first": "A-W1-D1"
     },
     {
       "slug": "safetensors",
@@ -485,6 +485,160 @@
       "term": "pytest fixture",
       "def": "A function marked @pytest.fixture that builds something tests need (an engine, a workload). A test receives it by naming it as a parameter; fixtures can be shared across files via conftest.py.",
       "first": "B-W3-D5"
+    },
+    {
+      "slug": "fp16",
+      "term": "FP16 / BF16",
+      "def": "16-bit floating-point formats (2 bytes per number). FP16 has more precision, BF16 more range. Folio stores Qwen2.5-0.5B's weights and its baseline KV cache in 16 bits: 12,288 bytes of KV per token.",
+      "aliases": [
+        "FP16",
+        "BF16"
+      ],
+      "first": "A-W1-D4"
+    },
+    {
+      "slug": "dequantization",
+      "term": "Dequantization",
+      "def": "Turning quantized integers back into approximate floats: x̂ = q × scale (minus the zero-point, if any). Folio dequantizes INT8/INT4 K and V on read, just before attention.",
+      "first": "A-W8-D2"
+    },
+    {
+      "slug": "tied-embeddings",
+      "term": "Tied embeddings",
+      "def": "Using the same matrix for the input embedding table and the output projection to logits. Qwen2.5-0.5B ties them (`tie_word_embeddings: true`), so the 151,936 × 896 table is stored once.",
+      "first": "A-W2-D1"
+    },
+    {
+      "slug": "token-budget",
+      "term": "Token budget",
+      "def": "`max_num_batched_tokens`: the most tokens one engine step may process. It bounds prefill steps (and so decode stalls); a smaller budget means shorter stalls but slower admission.",
+      "aliases": [
+        "max_num_batched_tokens"
+      ],
+      "first": "B-W3-D3"
+    },
+    {
+      "slug": "paged-attention",
+      "term": "Paged attention",
+      "def": "Attention that reads each sequence's keys and values from fixed-size blocks scattered in a shared pool, located through the sequence's block table (vLLM's PagedAttention).",
+      "aliases": [
+        "PagedAttention"
+      ],
+      "first": "A-W5-D4"
+    },
+    {
+      "slug": "watermark",
+      "term": "Watermark",
+      "def": "A small reserve of free KV blocks (e.g. 1% of the pool, at least 1) that admission keeps untouched, so running sequences can grow without immediately forcing preemption.",
+      "first": "B-W6-D4"
+    },
+    {
+      "slug": "prefix-caching",
+      "term": "Prefix caching",
+      "def": "Reusing the KV blocks of a shared prompt prefix (e.g. a system prompt) across requests instead of recomputing them; blocks are found by hashing their tokens.",
+      "first": "B-W6-D5"
+    },
+    {
+      "slug": "slo-attainment",
+      "term": "SLO attainment",
+      "def": "The share of requests that meet all their latency SLOs (e.g. TTFT and TPOT); failed requests count as not attained.",
+      "aliases": [
+        "attainment"
+      ],
+      "first": "C-W6-D5"
+    },
+    {
+      "slug": "open-loop",
+      "term": "Open-loop load",
+      "def": "A benchmark whose requests arrive on a schedule regardless of how fast the server responds, like real users. A closed-loop benchmark waits for each response before sending the next, so it slows down with the server and hides queueing.",
+      "aliases": [
+        "closed-loop"
+      ],
+      "first": "C-W4-D3"
+    },
+    {
+      "slug": "poisson-arrivals",
+      "term": "Poisson arrivals",
+      "def": "Requests arriving independently at a constant average rate λ: the gaps between arrivals are exponentially distributed with mean 1/λ. Folio's synthetic load uses them.",
+      "first": "C-W4-D2"
+    },
+    {
+      "slug": "trace-replay",
+      "term": "Trace replay",
+      "def": "Sending requests with the arrival times (and lengths) recorded in a real trace such as BurstGPT, often time-scaled to hit a target mean rate.",
+      "first": "C-W5-D1"
+    },
+    {
+      "slug": "confidence-interval",
+      "term": "Confidence interval",
+      "def": "A range that, by a stated procedure, contains the true value with a given probability (e.g. 95%). Folio reports the mean of repeated runs ± t × s / √n.",
+      "first": "C-W6-D3"
+    },
+    {
+      "slug": "warmup",
+      "term": "Warm-up",
+      "def": "Untimed requests or iterations run before measuring, so one-off costs (CUDA context, kernel compilation, caches) don't distort the numbers.",
+      "first": "C-W5-D2"
+    },
+    {
+      "slug": "cuda-synchronize",
+      "term": "CUDA synchronize",
+      "def": "`torch.cuda.synchronize()`: wait until all queued GPU work finishes. GPU calls return before the work is done, so timers must synchronize first or they measure only the launch.",
+      "first": "C-W6-D4"
+    },
+    {
+      "slug": "async-bridge",
+      "term": "Async bridge",
+      "def": "Track C's link between the asyncio web server and the synchronous engine: requests go in through a queue, the engine steps run in a worker thread (`asyncio.to_thread`), and each request's tokens come back on its own queue.",
+      "first": "C-W3-D1"
+    },
+    {
+      "slug": "adr",
+      "term": "ADR",
+      "def": "Architecture decision record: a short document of one design decision (context, decision, alternatives, consequences), kept in the repo so later readers know why.",
+      "aliases": [
+        "architecture decision record"
+      ],
+      "first": "B-W9-D1"
+    },
+    {
+      "slug": "property-based-testing",
+      "term": "Property-based testing",
+      "def": "Testing a rule that must hold for all inputs and letting a library (Hypothesis) generate many inputs, shrinking any failure to a minimal example.",
+      "aliases": [
+        "Hypothesis"
+      ],
+      "first": "A-W9-D3"
+    },
+    {
+      "slug": "teacher-forced-agreement",
+      "term": "Teacher-forced agreement",
+      "def": "Feeding the same reference tokens to two models (e.g. FP16 and INT8 KV) and counting how often their next-token predictions match. Unlike free-running comparison, one early difference doesn't derail the rest.",
+      "aliases": [
+        "teacher forcing"
+      ],
+      "first": "A-W8-D4"
+    },
+    {
+      "slug": "int4-packing",
+      "term": "INT4 packing",
+      "def": "Storing two 4-bit codes in one byte (each half is a nibble), e.g. as unsigned values q + 8, so an INT4 KV cache really uses half the bytes of INT8.",
+      "aliases": [
+        "nibble"
+      ],
+      "first": "A-W12-D1"
+    },
+    {
+      "slug": "adaptive-precision",
+      "term": "Adaptive precision",
+      "def": "A Stretch feature: store new KV blocks in INT8 when memory utilization is high and in FP16 when it is low, with hysteresis so it doesn't flap.",
+      "first": "B-W12-D1"
+    },
+    {
+      "slug": "jains-index",
+      "term": "Jain's fairness index",
+      "def": "J = (Σx)² / (n · Σx²) over per-request values (e.g. normalized latency): 1 when all are equal, 1/n when one request gets everything.",
+      "first": "B-W11-D4"
     }
   ]
 }

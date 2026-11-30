@@ -213,7 +213,7 @@
         return `<button type="button" class="chip ${wd && wd.week === w ? "has-today" : ""}" aria-pressed="${w === week}" data-week="${w}">W${w}</button>`;
       }).join("")}</div>
       <div class="row">${state.start ? `<button class="btn" type="button" data-today="${track}">Today</button>` : `<a class="btn" href="#overview" data-scroll="start-date" style="text-decoration:none;color:inherit">Set start date</a>`}</div></div>`;
-    if (wmeta) html += `<div><h2 style="font-size:1.3rem">Week ${week}: ${esc(wmeta.theme)}</h2><p class="muted small" style="margin:4px 0 0">Milestone: ${esc(wmeta.milestone)}</p></div>`;
+    if (wmeta) html += `<div><h2 style="font-size:1.3rem">Week ${week}: ${esc(wmeta.theme)}</h2><p class="muted small" style="margin:4px 0 0">Milestone: ${mdInline(wmeta.milestone)}</p></div>`;
     html += `<div>${T.days.filter((d) => d.week === week).map(renderDayCard).join("")}</div></section></div>`;
     app.innerHTML = html;
   }
