@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sdukea.github.io/folio/schema/day.schema.json",
+  "title": "Folio roadmap day",
+  "description": "One day of one track. A day with status 'planned' needs only its identity fields; a 'ready' day must carry every required part. Build days and integration days have different required parts.",
+  "type": "object",
+  "required": ["id", "track", "week", "day", "title", "tier", "kind", "status"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[ABC]-W(1[0-3]|[1-9])-D[1-6]$" },
+    "track": { "enum": ["A", "B", "C"] },
+    "week": { "type": "integer", "minimum": 1, "maximum": 13 },
+    "day": { "type": "integer", "minimum": 1, "maximum": 6 },
+    "title": { "type": "string", "minLength": 3 },
+    "tier": { "enum": ["Must", "Should", "Stretch"] },
+    "kind": { "enum": ["build", "integration"] },
+    "status": { "enum": ["planned", "ready"] },
+    "shared": { "type": "boolean", "description": "True for Week 1 days whose learning part is the same in all three tracks." },
+    "time": {
+      "type": "object",
+      "required": ["learn_min", "build_min"],
+      "properties": {
+        "learn_min": { "type": "integer", "minimum": 5, "maximum": 30 },
+        "build_min": { "type": "integer", "minimum": 0, "maximum": 50, "description": "Build days: <= 40 (enforced by validate.py). Integration days: merge + teach-back + review, up to 50." }
+      },
+      "additionalProperties": false
+    },
+    "why": { "$ref": "#/$defs/md" },
+    "explainer": { "$ref": "#/$defs/md", "description": "150–450 words. Intuition, then mechanics, then math, then where it lives in Folio." },
+    "eighty_twenty": {
+      "type": "object",
+      "required": ["focus", "skip"],
+      "properties": {
+        "focus": { "$ref": "#/$defs/mdList" },
+        "skip": { "$ref": "#/$defs/mdList" }
+      },
+      "additionalProperties": false
+    },
+    "resource": { "$ref": "#/$defs/resource" },
+    "implementation": { "$ref": "#/$defs/implementation" },
+    "hard_part": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "required": ["step", "minutes"],
+        "properties": {
+          "step": { "$ref": "#/$defs/md" },
+          "minutes": { "type": "integer", "minimum": 5, "maximum": 30 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "git": { "$ref": "#/$defs/git" },
+    "check": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["q", "a"],
+        "properties": {
+          "q": { "$ref": "#/$defs/md" },
+          "a": { "$ref": "#/$defs/md" },
+          "kind": { "enum": ["recall", "why", "what-breaks", "apply"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "feynman": { "$ref": "#/$defs/md" },
+    "interview": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["q", "a"],
+        "properties": { "q": { "$ref": "#/$defs/md" }, "a": { "$ref": "#/$defs/md" } },
+        "additionalProperties": false
+      }
+    },
+    "deps": {
+      "type": "object",
+      "properties": {
+        "needs": { "type": "array", "items": { "$ref": "#/$defs/depRef" } },
+        "unblocks": { "type": "array", "items": { "$ref": "#/$defs/depRef" } }
+      },
+      "additionalProperties": false
+    },
+    "integration": { "$ref": "#/$defs/integration" }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "ready" }, "kind": { "const": "build" } } },
+      "then": {
+        "required": ["time", "why", "explainer", "eighty_twenty", "resource", "implementation", "git", "check", "feynman", "interview", "deps"]
+      }
+    },
+    {
+      "if": { "properties": { "status": { "const": "ready" }, "kind": { "const": "integration" } } },
+      "then": { "required": ["time", "why", "resource", "integration", "git", "check", "feynman", "deps"] }
+    }
+  ],
+  "$defs": {
+    "md": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Markdown. [[term]] or [[term|shown text]] links to the glossary; [day:A-W2-D3] links to a day."
+    },
+    "mdList": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/md" } },
+    "depRef": {
+      "type": "object",
+      "required": ["id", "note"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[ABC]-W(1[0-3]|[1-9])-D[1-6]$" },
+        "note": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "resource": {
+      "type": "object",
+      "required": ["title", "author", "type", "url", "locator", "minutes", "focus", "skip", "verified"],
+      "properties": {
+        "title": { "type": "string" },
+        "author": { "type": "string" },
+        "type": { "enum": ["video", "article", "paper", "docs", "notebook", "code"] },
+        "url": { "type": "string", "pattern": "^https://" },
+        "locator": { "type": "string", "minLength": 3, "description": "Timestamp range, section names, page range or line range. Never invented." },
+        "minutes": { "type": "integer", "minimum": 3, "maximum": 25 },
+        "paywalled": { "type": "boolean" },
+        "focus": { "type": "array", "minItems": 3, "maxItems": 5, "items": { "$ref": "#/$defs/md" } },
+        "skip": { "$ref": "#/$defs/mdList" },
+        "verified": {
+          "type": "object",
+          "required": ["date", "how"],
+          "properties": {
+            "date": { "type": "string", "format": "date" },
+            "how": { "type": "string", "description": "How the locator was confirmed, e.g. 'chapter list in the video description'." }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "codeFile": {
+      "type": "object",
+      "required": ["path", "code"],
+      "properties": {
+        "path": { "type": "string" },
+        "lang": { "type": "string", "default": "python" },
+        "code": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "implementation": {
+      "type": "object",
+      "required": ["files", "tasks", "acceptance", "tests"],
+      "properties": {
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["path", "action"],
+            "properties": {
+              "path": { "type": "string" },
+              "action": { "enum": ["create", "edit", "read"] },
+              "note": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "signatures": { "type": "string", "description": "Python signatures with type hints and docstrings." },
+        "tasks": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["id", "text", "minutes"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+              "text": { "$ref": "#/$defs/md" },
+              "minutes": { "type": "integer", "minimum": 2, "maximum": 30 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "starter": { "type": "array", "items": { "$ref": "#/$defs/codeFile" } },
+        "equations": { "$ref": "#/$defs/md" },
+        "acceptance": { "$ref": "#/$defs/mdList" },
+        "tests": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "cases"],
+            "properties": { "name": { "type": "string" }, "cases": { "$ref": "#/$defs/md" } },
+            "additionalProperties": false
+          }
+        },
+        "hints": { "type": "array", "items": { "$ref": "#/$defs/md" } },
+        "solution": { "$ref": "#/$defs/codeFile" }
+      },
+      "additionalProperties": false
+    },
+    "git": {
+      "type": "object",
+      "required": ["branch", "commits", "pr_title", "reviewer", "ci", "issue"],
+      "properties": {
+        "branch": { "type": "string", "pattern": "^[abc]/w(1[0-3]|[1-9])d[1-6]-[a-z0-9-]+$" },
+        "commits": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^(feat|fix|test|refactor|perf|docs|chore|bench)(\\([a-z0-9-]+\\))?: .+" }
+        },
+        "pr_title": { "type": "string" },
+        "reviewer": { "enum": ["A", "B", "C"] },
+        "ci": { "type": "array", "items": { "type": "string" } },
+        "issue": {
+          "type": "object",
+          "required": ["title", "body"],
+          "properties": { "title": { "type": "string" }, "body": { "type": "string" } },
+          "additionalProperties": false
+        },
+        "tag": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+$" }
+      },
+      "additionalProperties": false
+    },
+    "integration": {
+      "type": "object",
+      "required": ["checklist", "teach_back", "cross_review", "milestone"],
+      "properties": {
+        "checklist": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["id", "text", "minutes"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+              "text": { "$ref": "#/$defs/md" },
+              "minutes": { "type": "integer", "minimum": 2, "maximum": 20 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "teach_back": { "$ref": "#/$defs/mdList" },
+        "cross_review": { "$ref": "#/$defs/md" },
+        "milestone": { "$ref": "#/$defs/md" }
+      },
+      "additionalProperties": false
+    }
+  }
+}
