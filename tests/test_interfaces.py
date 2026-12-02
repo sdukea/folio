@@ -2,7 +2,14 @@ import dataclasses
 
 import pytest
 
-from folio.interfaces import SamplingParams, Sequence, SequenceStatus
+from folio.interfaces import (
+    ModelRunner,
+    RequestOutput,
+    SamplingParams,
+    SchedulerOutput,
+    Sequence,
+    SequenceStatus,
+)
 
 
 def test_sampling_defaults():
@@ -65,3 +72,25 @@ def test_default_lists_are_independent():
 def test_arrival_time_monotonic():
     first, second = make_seq("1"), make_seq("2")
     assert second.arrival_time >= first.arrival_time
+
+
+class DummyRunner:
+    def execute(self, sched: SchedulerOutput) -> list[int]:
+        return [0 for _ in sched.seqs]
+
+
+class NotARunner:
+    def run(self, sched: SchedulerOutput) -> list[int]:
+        return []
+
+
+def test_model_runner_protocol():
+    assert isinstance(DummyRunner(), ModelRunner)
+    assert not isinstance(NotARunner(), ModelRunner)
+    sched = SchedulerOutput(seqs=[make_seq()], is_prefill=True, num_batched_tokens=2)
+    assert DummyRunner().execute(sched) == [0]
+
+
+def test_request_output_defaults():
+    out = RequestOutput("r", new_token_ids=[5], delta_text="hi", finished=False)
+    assert out.finish_reason is None
