@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "folio"
+version = "0.1.0"
+description = "Memory-aware LLM inference engine for edge hardware"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.4",
+    "transformers==5.25.1",
+    "safetensors",
+    "tokenizers",
+    "numpy",
+    "pyarrow",
+    "fastapi",
+    "uvicorn",
+    "httpx",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio", "ruff", "hypothesis", "jsonschema"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["folio"]
