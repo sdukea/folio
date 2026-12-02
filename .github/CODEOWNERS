@@ -1,0 +1,9 @@
+# Each path needs a review from its owner before it can be merged.
+# Replace @dev-a, @dev-b and @dev-c with your team's real GitHub usernames.
+folio/model/              @dev-a
+folio/cache/              @dev-a
+folio/engine/             @dev-b
+folio/interfaces.py       @dev-a @dev-b @dev-c
+folio/server/             @dev-c
+folio/bench/              @dev-c
+.github/                  @dev-c
