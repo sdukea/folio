@@ -6,7 +6,8 @@ Changing anything here needs a PR approved by all three developers.
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -48,3 +49,26 @@ class SequenceStatus(enum.Enum):
     @property
     def is_finished(self) -> bool:
         return self.name.startswith("FINISHED_")
+
+
+@dataclass
+class Sequence:
+    """One request in flight. Owned by Track B; read by A (token ids) and C (status, timing)."""
+
+    request_id: str
+    prompt_token_ids: list[int]
+    sampling_params: SamplingParams
+    output_token_ids: list[int] = field(default_factory=list)
+    status: SequenceStatus = SequenceStatus.WAITING
+    block_table: list[int] = field(default_factory=list)  # physical KV block ids (Week 6)
+    arrival_time: float = field(default_factory=time.monotonic)
+    first_token_time: float | None = None
+    finish_time: float | None = None
+    num_preemptions: int = 0
+    ttft_slo_s: float | None = None  # latency targets used by Week 9's scheduling policies
+    tpot_slo_s: float | None = None
+
+    @property
+    def num_tokens(self) -> int:
+        """Prompt plus everything generated so far."""
+        return len(self.prompt_token_ids) + len(self.output_token_ids)

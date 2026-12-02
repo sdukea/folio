@@ -2,7 +2,7 @@ import dataclasses
 
 import pytest
 
-from folio.interfaces import SamplingParams, SequenceStatus
+from folio.interfaces import SamplingParams, Sequence, SequenceStatus
 
 
 def test_sampling_defaults():
@@ -41,3 +41,27 @@ def test_status_finished():
         SequenceStatus.FINISHED_LENGTH,
         SequenceStatus.FINISHED_ABORTED,
     }
+
+
+def make_seq(request_id: str = "r") -> Sequence:
+    return Sequence(request_id, prompt_token_ids=[1, 2], sampling_params=SamplingParams())
+
+
+def test_sequence_defaults():
+    s = make_seq()
+    assert s.status is SequenceStatus.WAITING
+    assert s.output_token_ids == [] and s.block_table == []
+    assert s.first_token_time is None
+    assert s.num_tokens == 2
+
+
+def test_default_lists_are_independent():
+    a, b = make_seq("a"), make_seq("b")
+    a.output_token_ids.append(7)
+    assert b.output_token_ids == []
+    assert a.num_tokens == 3
+
+
+def test_arrival_time_monotonic():
+    first, second = make_seq("1"), make_seq("2")
+    assert second.arrival_time >= first.arrival_time
