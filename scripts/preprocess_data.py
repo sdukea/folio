@@ -4,11 +4,11 @@ Run after scripts/download_data.sh:
     .venv/bin/python scripts/preprocess_data.py
 
 Outputs (all gitignored):
-    sharegpt.jsonl                    one {id, prompt, prompt_len, output_len} per usable conversation
-    sharegpt_sample_1000_seed0.jsonl  fixed-seed sample used by the load generator
-    burstgpt.parquet                  arrivals: t (s from first request), request/response tokens, model
-    azure_conv.parquet, azure_code.parquet   same shape for the Azure 2023 traces
-    wikitext2_test.txt                text for the perplexity harness ("\n\n".join of the test split)
+    sharegpt.jsonl                    one {id, prompt, prompt_len, output_len} per conversation
+    sharegpt_sample_1000_seed0.jsonl  fixed-seed sample for the load generator
+    burstgpt.parquet                  arrivals: t (s), request/response tokens, model
+    azure_conv.parquet, azure_code.parquet   the Azure 2023 traces, same shape
+    wikitext2_test.txt                perplexity text ("\n\n".join of the test split)
     stats.json                        summary numbers for every dataset
 
 Token lengths use the real Qwen2.5 tokenizer on the *raw* prompt text (no chat template;
@@ -58,12 +58,16 @@ def sharegpt(tok: Tokenizer) -> dict:
         if len(turns) >= 2 and turns[0]["from"] == "human" and turns[1]["from"] == "gpt":
             pairs.append((conv["id"], turns[0]["value"], turns[1]["value"]))
 
-    p_lens = [len(e.ids) for e in tok.encode_batch([p for _, p, _ in pairs], add_special_tokens=False)]
-    o_lens = [len(e.ids) for e in tok.encode_batch([o for _, _, o in pairs], add_special_tokens=False)]
+    p_lens = [
+        len(e.ids) for e in tok.encode_batch([p for _, p, _ in pairs], add_special_tokens=False)
+    ]
+    o_lens = [
+        len(e.ids) for e in tok.encode_batch([o for _, _, o in pairs], add_special_tokens=False)
+    ]
 
     rows = [
         {"id": cid, "prompt": p, "prompt_len": pl, "output_len": ol}
-        for (cid, p, _), pl, ol in zip(pairs, p_lens, o_lens)
+        for (cid, p, _), pl, ol in zip(pairs, p_lens, o_lens, strict=True)
         if pl >= MIN_LEN and ol >= MIN_LEN and pl <= MAX_PROMPT and pl + ol <= MAX_TOTAL
     ]
     with open(OUT / "sharegpt.jsonl", "w") as f:
@@ -109,14 +113,20 @@ def burstgpt() -> dict:
     order = np.argsort(ts, kind="stable")
     t = np.asarray(ts)[order]
     t = t - t[0]
-    table = pa.table({
-        "t": t,
-        "request_tokens": np.asarray(req)[order],
-        "response_tokens": np.asarray(resp)[order],
-        "model": [model[i] for i in order],
-    })
+    table = pa.table(
+        {
+            "t": t,
+            "request_tokens": np.asarray(req)[order],
+            "response_tokens": np.asarray(resp)[order],
+            "model": [model[i] for i in order],
+        }
+    )
     pq.write_table(table, OUT / "burstgpt.parquet")
-    return {**arrivals_stats(t), "request_tokens": summarize(req), "response_tokens": summarize(resp)}
+    return {
+        **arrivals_stats(t),
+        "request_tokens": summarize(req),
+        "response_tokens": summarize(resp),
+    }
 
 
 def azure(kind: str) -> dict:
@@ -130,15 +140,26 @@ def azure(kind: str) -> dict:
             gen.append(int(row["GeneratedTokens"]))
     t = np.sort(np.asarray(ts))
     t = t - t[0]
-    pq.write_table(pa.table({"t": t, "context_tokens": ctx, "generated_tokens": gen}), OUT / f"azure_{kind}.parquet")
-    return {**arrivals_stats(t), "context_tokens": summarize(ctx), "generated_tokens": summarize(gen)}
+    pq.write_table(
+        pa.table({"t": t, "context_tokens": ctx, "generated_tokens": gen}),
+        OUT / f"azure_{kind}.parquet",
+    )
+    return {
+        **arrivals_stats(t),
+        "context_tokens": summarize(ctx),
+        "generated_tokens": summarize(gen),
+    }
 
 
 def wikitext2(tok: Tokenizer) -> dict:
     lines = pq.read_table(RAW / "wikitext2" / "test.parquet").column("text").to_pylist()
     text = "\n\n".join(lines)  # same join as the HF perplexity guide
     (OUT / "wikitext2_test.txt").write_text(text)
-    return {"lines": len(lines), "chars": len(text), "qwen_tokens": len(tok.encode(text, add_special_tokens=False).ids)}
+    return {
+        "lines": len(lines),
+        "chars": len(text),
+        "qwen_tokens": len(tok.encode(text, add_special_tokens=False).ids),
+    }
 
 
 # Expected byte sizes (same as scripts/download_data.sh) so partial downloads are skipped.
@@ -166,7 +187,9 @@ def main() -> None:
         rel, size = RAW_FILES[name]
         path = RAW / rel
         if not path.exists() or path.stat().st_size != size:
-            print(f"⨯ skipping {name}: {rel} missing or incomplete (re-run scripts/download_data.sh)")
+            print(
+                f"⨯ skipping {name}: {rel} missing or incomplete (re-run scripts/download_data.sh)"
+            )
             continue
         print(f"→ {name}", flush=True)
         stats[name] = fn()
