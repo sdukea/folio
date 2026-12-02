@@ -25,3 +25,21 @@ dev = ["pytest>=8", "pytest-asyncio", "ruff", "hypothesis", "jsonschema"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["folio"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["roadmap"]  # the roadmap site's own tooling, not project code
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "model: needs the real Qwen2.5-0.5B weights (nightly job and local runs only)",
+    "slow: takes more than ~10 seconds",
+    "gpu: needs a CUDA GPU",
+]
