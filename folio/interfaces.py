@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import enum
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from typing import Protocol, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -72,3 +74,63 @@ class Sequence:
     def num_tokens(self) -> int:
         """Prompt plus everything generated so far."""
         return len(self.prompt_token_ids) + len(self.output_token_ids)
+
+
+@dataclass
+class SchedulerOutput:
+    """The scheduler's decision for one engine step."""
+
+    seqs: list[Sequence]  # the sequences that run this step, in batch order
+    is_prefill: bool  # prefill steps and decode steps run separately
+    num_batched_tokens: int  # tokens processed this step, across all sequences
+    preempted: list[Sequence] = field(default_factory=list)
+
+
+@dataclass
+class RequestOutput:
+    """What the engine reports for one request after one step; what Track C streams."""
+
+    request_id: str
+    new_token_ids: list[int]
+    delta_text: str
+    finished: bool
+    finish_reason: str | None = None  # "stop" | "length" | "abort" | None while running
+
+
+@runtime_checkable
+class ModelRunner(Protocol):
+    """Track A. Runs the model. B's FakeModelRunner (Week 2) has the same shape."""
+
+    def execute(self, sched: SchedulerOutput) -> list[int]:
+        """Run one forward pass for sched.seqs and return one new token id per sequence."""
+        ...
+
+
+@runtime_checkable
+class Engine(Protocol):
+    """Track B. Synchronous: one step() is one forward pass."""
+
+    def add_request(
+        self,
+        request_id: str,
+        prompt_token_ids: list[int],
+        params: SamplingParams,
+        arrival_time: float | None = None,
+    ) -> None: ...
+
+    def step(self) -> list[RequestOutput]: ...
+
+    def abort(self, request_id: str) -> None: ...
+
+    def has_unfinished(self) -> bool: ...
+
+
+@runtime_checkable
+class EngineClient(Protocol):
+    """Track C. The async face of the engine, used by the HTTP server."""
+
+    def generate(
+        self, request_id: str, prompt: str, params: SamplingParams
+    ) -> AsyncIterator[RequestOutput]: ...
+
+    async def abort(self, request_id: str) -> None: ...
