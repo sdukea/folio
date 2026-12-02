@@ -80,6 +80,7 @@
   /* ---------------- day checklist model ---------------- */
   function dayItems(day) {
     if (day.status !== "ready") return [];
+    if (day.format === 2) return day.steps.map((st) => ({ key: `step:${st.key}`, grp: "", text: st.title, min: st.minutes }));
     const items = [];
     if (day.kind === "integration") {
       items.push({ key: "learn:resource", grp: "Learn", text: `Study: ${day.resource.title}`, min: day.resource.minutes });
@@ -267,6 +268,7 @@
   }
 
   function renderDayBody(day) {
+    if (day.format === 2) return renderDayV2(day);
     const items = dayItems(day);
     const allChecked = items.every((i) => state.checks[ck(day, i.key)]);
     const learnMin = day.time.learn_min, buildMin = day.time.build_min;
@@ -306,6 +308,77 @@
     html += `<div class="done-row"><button class="btn primary" type="button" data-complete="${day.id}" ${allChecked || isDone(day) ? "" : "disabled"}>${isDone(day) ? "Completed ✓ · undo" : "Mark day complete"}</button>
       <span class="small muted">${isDone(day) ? `Completed ${esc(state.done[day.id])}` : allChecked ? "Everything is ticked." : `Unlocks when all ${items.length} items are ticked.`}</span></div>`;
     return html;
+  }
+
+  /* ---------------- day format 2: one linear flow ---------------- */
+  function cmdCard(n, c) {
+    return `<div class="cmd"><div class="cmd-head"><span class="cmd-n">${n}</span><b>${esc(c.title)}</b></div>
+      <div class="prose">${md(c.explain)}</div>
+      ${c.cmd ? codeBlock(c.cmd, "terminal") : ""}
+      ${c.expect ? `<div class="expect"><span class="eyebrow">You should see</span><pre>${esc(c.expect)}</pre></div>` : ""}</div>`;
+  }
+  function fileBlock(f, fi, nFiles) {
+    const action = f.action === "create" ? "new file" : "edit this file";
+    let html = `<div class="file"><div class="file-head"><span class="eyebrow">File ${fi + 1} of ${nFiles} · ${action}</span><code class="file-path">${esc(f.path)}</code></div>
+      <p class="file-purpose">${mdInline(f.purpose)}</p>`;
+    f.chunks.forEach((c, i) => {
+      html += `<div class="chunk"><h4 class="chunk-title"><span class="cmd-n">${i + 1}</span>${mdInline(c.title)}</h4>
+        ${codeBlock(c.code, `${f.path} · lines ${c.lines[0]}–${c.lines[1]}`)}
+        <div class="prose chunk-explain"><ul>${c.explain.map((e) => `<li>${mdInline(e)}</li>`).join("")}</ul></div></div>`;
+    });
+    html += `<details class="reveal"><summary>The whole file, ready to copy</summary><div class="inner">${codeBlock(f.full.replace(/\n$/, ""), f.path)}</div></details></div>`;
+    return html;
+  }
+  function stepBox(day, n, st, body) {
+    const key = ck(day, `step:${st.key}`);
+    const id = `cb-${key.replace(/[^a-zA-Z0-9]/g, "-")}`;
+    return `<section class="step${state.checks[key] ? " is-done" : ""}" id="step-${st.key}"><div class="step-head">
+      <label class="step-tick" for="${id}"><input type="checkbox" id="${id}" data-check="${esc(key)}" data-day="${day._key || day.id}" ${state.checks[key] ? "checked" : ""}><span class="sr-only">Mark step done</span></label>
+      <h3><span class="eyebrow">Step ${n}</span>${esc(st.title)}</h3>${st.minutes ? `<span class="mins">${st.minutes} min</span>` : ""}</div>
+      <div class="step-body">${body}</div></section>`;
+  }
+  function renderDayV2(day) {
+    const learnMin = day.time.learn_min, buildMin = day.time.build_min;
+    let html = `<div class="goal"><span class="eyebrow">Today's goal</span><p>${mdInline(day.goal)}</p>
+      <div class="split" aria-hidden="true"><span class="l" style="width:${(learnMin / 60) * 100}%"></span><span class="b" style="width:${(buildMin / 60) * 100}%"></span></div>
+      <div class="split-legend"><span>Learn ${learnMin} min</span><span>Build ${buildMin} min</span></div></div>`;
+    html += `<section class="before"><h3>Before you start</h3><div class="prose"><ul>${day.before.map((b) => `<li>${mdInline(b)}</li>`).join("")}</ul></div>
+      <div class="cmds">${day.start.map((c, i) => cmdCard(i + 1, c)).join("")}</div></section>`;
+    day.steps.forEach((st, i) => {
+      let body = "";
+      if (st.md) body += `<div class="prose">${md(st.md)}</div>`;
+      if (st.resource) {
+        const r = st.resource;
+        body += `<div class="resource"><a class="resource-title" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>
+          <p class="small muted" style="margin:0">${esc(r.author)} · ${esc(r.type)} · checked ${esc(r.verified)}</p>
+          <div class="prose"><p>${mdInline(r.what)}</p><p><strong>Look for:</strong></p><ul>${r.look_for.map((x) => `<li>${mdInline(x)}</li>`).join("")}</ul></div></div>`;
+      }
+      if (st.prep) body += `<div class="cmds">${st.prep.map((c, j) => cmdCard(j + 1, c)).join("")}</div>`;
+      if (st.files) body += st.files.map((f, fi) => fileBlock(f, fi, st.files.length)).join("");
+      if (st.run) body += `<div class="cmds">${st.run.map((c, j) => cmdCard(j + 1, c)).join("")}</div>`;
+      if (st.commands) body += `<div class="cmds">${st.commands.map((c, j) => cmdCard(j + 1, c)).join("")}</div>`;
+      if (st.after) body += `<div class="prose"><p>${mdInline(st.after)}</p></div>`;
+      if (st.questions) body += `<p class="small muted" style="margin:0">Answer each one out loud before opening it.</p><div class="qa-list">${st.questions.map((c) => `<details class="reveal"><summary>${c.label ? `<span class="qa-kind">${esc(c.label)}</span>` : ""}<span>${mdInline(c.q)}</span></summary><div class="inner prose">${md(c.a)}</div></details>`).join("")}</div>`;
+      html += stepBox(day, i + 1, st, body);
+    });
+    const items = dayItems(day);
+    const allChecked = items.every((it) => state.checks[ck(day, it.key)]);
+    const links = [...(day.deps.needs || []).map((d) => `needs <a href="#${slugId(d.id)}">${d.id}</a>`), ...(day.deps.unblocks || []).map((d) => `<a href="#${slugId(d.id)}">${d.id}</a> builds on this`)];
+    const did = day._key || day.id, done = Boolean(state.done[did]);
+    html += `<div class="done-row"><button class="btn primary" type="button" data-complete="${did}" ${allChecked || done ? "" : "disabled"}>${done ? "Completed ✓ · undo" : "Mark day complete"}</button>
+      <span class="small muted">${done ? `Completed ${esc(state.done[did])}` : allChecked ? "Everything is ticked." : `Tick all ${items.length} steps to finish the day.`}</span></div>`;
+    if (links.length) html += `<p class="small muted" style="margin:8px 0 0">Connections: ${links.join(" · ")}</p>`;
+    return html;
+  }
+
+  async function renderSample() {
+    app.innerHTML = `<p class="muted">Loading the sample day…</p>`;
+    try {
+      if (!D.sample) D.sample = await fetch("data/sample-day.json").then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
+    } catch (err) { app.innerHTML = `<div class="error-box"><p>The sample day didn't load: ${esc(err.message)}</p></div>`; return; }
+    const day = D.sample; day._key = "SAMPLE"; dayIndex.set("SAMPLE", day); ui.open.add(day.id);
+    app.innerHTML = `<div style="--track:${TRACK_VAR[day.track]}"><div class="page-head"><span class="eyebrow">Sample of the new day format · Track ${day.track} · Week ${day.week}, day ${day.day}</span><h1>${mdInline(day.title)}</h1></div>
+      <article class="day v2" id="card-sample" style="--track:${TRACK_VAR[day.track]}"><div class="day-body">${renderDayV2(day)}</div></article></div>`;
   }
 
   function resourceBlock(r) {
@@ -472,6 +545,7 @@
     else if (r === "playbook") renderSections("Git & GitHub playbook", "How the team works", "The workflow every day card refers to: branches, commits, PRs, CI and weekly tags.", D.playbook.sections);
     else if (r === "datasets") renderDatasets();
     else if (r === "progress") renderProgress();
+    else if (r === "sample") renderSample();
     else { app.innerHTML = `<div class="page-head"><h1>Page not found</h1><p class="lede">There's no page called “${esc(r)}”. Try the <a href="#overview">overview</a>.</p></div>`; }
     if (pendingScroll) {
       const id = pendingScroll; pendingScroll = null;
@@ -560,10 +634,12 @@
       const all = items.every((i) => state.checks[ck(day, i.key)]);
       const card = t.closest(".day");
       const p = dayProgress(day);
-      card.querySelector(".day-right .bar i").style.width = `${(p.pct * 100).toFixed(0)}%`;
-      card.querySelector(".day-right .pct").textContent = `${p.n}/${p.of}`;
+      const bar = card.querySelector(".day-right .bar i"), pct = card.querySelector(".day-right .pct");
+      if (bar) bar.style.width = `${(p.pct * 100).toFixed(0)}%`;
+      if (pct) pct.textContent = `${p.n}/${p.of}`;
+      t.closest(".step")?.classList.toggle("is-done", t.checked);
       const btn = card.querySelector("[data-complete]");
-      if (btn && !isDone(day)) { btn.disabled = !all; btn.nextElementSibling.textContent = all ? "Everything is ticked." : `Unlocks when all ${items.length} items are ticked.`; }
+      if (btn && !state.done[day._key || day.id]) { btn.disabled = !all; btn.nextElementSibling.textContent = all ? "Everything is ticked." : `Unlocks when all ${items.length} items are ticked.`; }
       return;
     }
     if (t.id === "start-date") { state.start = t.value; saveState(); rerender(); return; }

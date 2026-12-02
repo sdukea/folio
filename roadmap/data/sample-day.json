@@ -1,0 +1,322 @@
+{
+  "format": 2,
+  "id": "A-W1-D4",
+  "track": "A",
+  "week": 1,
+  "day": 4,
+  "title": "How much memory does one token cost? Grouped-query attention and the KV-cache formula",
+  "tier": "Must",
+  "kind": "build",
+  "status": "ready",
+  "time": {
+    "learn_min": 20,
+    "build_min": 36
+  },
+  "goal": "Write and test the three functions that turn Qwen's config into memory numbers: bytes per token, and how many 16-token blocks fit in a budget.",
+  "before": [
+    "Yesterday's work is merged into `main`. Today needs nothing from the other tracks.",
+    "Open `models/Qwen2.5-0.5B-Instruct/config.json` in your editor: you'll use four of its numbers."
+  ],
+  "start": [
+    {
+      "title": "Get the latest code",
+      "cmd": "git switch main\ngit pull",
+      "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+      "expect": "Already up to date. (or a list of changed files)"
+    },
+    {
+      "title": "Create today's branch",
+      "cmd": "git switch -c a/w1d4-kv-memory-math",
+      "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+      "expect": "Switched to a new branch 'a/w1d4-kv-memory-math'"
+    }
+  ],
+  "steps": [
+    {
+      "key": "understand",
+      "title": "Understand the idea",
+      "minutes": 10,
+      "md": "**Today's question:** how much memory does one token cost? That single number decides how many users Folio can serve at once.\n\n**What gets stored.** When the model reads a token, every layer turns it into a **key** and a **value** for each KV head. Every later token looks back at them, so Folio keeps them in memory instead of recomputing them. That memory is the [[kv-cache|KV cache]].\n\n**Count the numbers for one token:**\n\n| | |\n|---|---|\n| K and V | × 2 |\n| layers | × 24 |\n| KV heads | × 2 |\n| numbers per head | × 64 |\n| **total** | **6,144 numbers** |\n\nAt [[fp16|FP16]], each number takes 2 bytes: **12,288 bytes per token**.\n\n**Why only 2 KV heads?** Qwen has 14 query heads, but they share 2 sets of keys and values, 7 query heads each. This is [[gqa|grouped-query attention]] (GQA). Each query head still does its own attention; only K and V are shared, and only K and V are stored. If every head had its own K and V ([[mha|multi-head attention]]), each token would need **86,016 bytes**, 7× more.\n\n**Smaller numbers.** Later in the project you'll store K and V in 8 or 4 bits. Each number then takes 1 byte (INT8) or half a byte (INT4), plus one small 2-byte scale per head per layer, which adds 192 bytes per token:\n\n| Precision | Bytes per token |\n|---|---|\n| FP16 | 6,144 × 2 = **12,288** |\n| INT8 | 6,144 × 1 + 192 = **6,336** |\n| INT4 | 6,144 × 0.5 + 192 = **3,264** |\n\n**From bytes to users.** Folio stores the cache in blocks of 16 tokens. Under a 2 GiB cap, 890,982,656 bytes are left for the KV cache, which is 4,531 FP16 blocks. A user with a 1,024-token conversation needs 64 blocks, so about **70 users** fit. At INT4, about 266 do. That gap is what this whole project measures."
+    },
+    {
+      "key": "read",
+      "title": "Read",
+      "minutes": 10,
+      "resource": {
+        "title": "Grouped-Query Attention (GQA), from Build a Large Language Model (From Scratch)",
+        "author": "Sebastian Raschka",
+        "type": "article",
+        "url": "https://github.com/rasbt/LLMs-from-scratch/blob/main/ch04/04_gqa/README.md",
+        "what": "Read **Introduction** and **GQA Memory Savings**. Stop at \"GQA Code Examples\".",
+        "look_for": [
+          "The figure: how query heads are grouped onto fewer KV heads.",
+          "The memory formula. Plug in Qwen's numbers and check you get 12,288 bytes.",
+          "Why sharing a single KV head (MQA) saves the most memory but can hurt quality."
+        ],
+        "verified": "2026-11-29"
+      }
+    },
+    {
+      "key": "code",
+      "title": "Write the code",
+      "minutes": 18,
+      "prep": [
+        {
+          "title": "Create the package folder",
+          "cmd": "mkdir -p folio/utils\ntouch folio/utils/__init__.py",
+          "explain": "`folio/utils/` is new today. The empty `__init__.py` makes it a Python package, so `from folio.utils.memory import ...` works.",
+          "expect": "(no output)"
+        }
+      ],
+      "files": [
+        {
+          "path": "folio/utils/memory.py",
+          "action": "create",
+          "purpose": "Three small functions that turn Qwen's config into memory numbers. Track B's memory budget and Track C's memory chart will import them, so every memory number in Folio comes from one place.",
+          "chunks": [
+            {
+              "title": "The top of the file",
+              "lines": [
+                1,
+                9
+              ],
+              "code": "\"\"\"KV-cache memory arithmetic shared by every track.\n\nEvery memory number in Folio comes from these three functions: how many bytes\none token's keys and values take, and how many 16-token blocks fit in a budget.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom typing import Any",
+              "explain": [
+                "The triple-quoted text is the module's **docstring**: a short description that editors and `help()` show.",
+                "`from __future__ import annotations` lets you write modern type hints such as `dict[str, Any]` anywhere. It has no effect at run time.",
+                "`Any` is the type for \"any kind of value\". A config mixes ints, floats and strings, so `dict[str, Any]` describes it honestly."
+              ]
+            },
+            {
+              "title": "Bytes per stored number",
+              "lines": [
+                11,
+                14
+              ],
+              "code": "# Bytes needed to store one number at each precision Folio supports.\nFP16 = 2.0\nINT8 = 1.0\nINT4 = 0.5",
+              "explain": [
+                "Each constant says how many bytes one stored number takes: 2 for FP16, 1 for INT8, half a byte for INT4.",
+                "They're floats because INT4 is 0.5 bytes.",
+                "Other code can write `kv_bytes_per_token(cfg, INT8)` instead of a mysterious `1.0`."
+              ]
+            },
+            {
+              "title": "`head_dim`: the width of one head",
+              "lines": [
+                17,
+                23
+              ],
+              "code": "def head_dim(cfg: dict[str, Any]) -> int:\n    \"\"\"Width of one attention head: hidden_size / num_attention_heads (896 / 14 = 64).\"\"\"\n    hidden = cfg[\"hidden_size\"]\n    heads = cfg[\"num_attention_heads\"]\n    if hidden % heads != 0:\n        raise ValueError(f\"hidden_size {hidden} is not divisible by {heads} heads\")\n    return hidden // heads",
+              "explain": [
+                "`cfg` is the dictionary loaded from `config.json`. The function reads two fields from it.",
+                "Qwen splits each token's 896 numbers evenly across 14 heads, so each head works on 896 ÷ 14 = **64** numbers. The config doesn't store this, so we compute it.",
+                "If the split isn't even, the config is broken. `raise ValueError(...)` stops the program with a clear message instead of carrying a wrong number forward.",
+                "`//` is integer division: it returns `64`, not `64.0`."
+              ]
+            },
+            {
+              "title": "`kv_bytes_per_token`: the key formula",
+              "lines": [
+                26,
+                41
+              ],
+              "code": "def kv_bytes_per_token(\n    cfg: dict[str, Any], bytes_per_elem: float = FP16, scale_bytes: int = 0\n) -> int:\n    \"\"\"Bytes of KV cache one token needs across the whole model.\n\n    scale_bytes: bytes of quantization scale stored per (layer, K or V, KV head),\n    e.g. 2 for one FP16 scale. Zero for the unquantized FP16 cache.\n    \"\"\"\n    layers = cfg[\"num_hidden_layers\"]\n    kv_heads = cfg[\"num_key_value_heads\"]\n    values = 2 * layers * kv_heads * head_dim(cfg)  # K and V, in every layer, for every KV head\n    scales = 2 * layers * kv_heads * scale_bytes  # one scale per K/V head per layer\n    total = values * bytes_per_elem + scales\n    if total != int(total):\n        raise ValueError(f\"{total} bytes per token is not a whole number\")\n    return int(total)",
+              "explain": [
+                "**The signature.** By default it assumes FP16 and no scales, so the plain call `kv_bytes_per_token(cfg)` gives the baseline 12,288. It's split over three lines only to stay under the 100-character line limit.",
+                "**`values`** counts how many numbers one token stores: 2 (one key and one value) × 24 layers × 2 KV heads × 64 = **6,144 numbers**.",
+                "**`scales`** counts the extra bytes INT8 and INT4 need: one 2-byte scale for each K or V head in each layer, 2 × 24 × 2 × 2 = **192 bytes**. For FP16, `scale_bytes` is 0, so this is 0.",
+                "**`total`** is numbers × bytes per number, plus scales. FP16: 6,144 × 2 = **12,288**. INT8: 6,144 × 1 + 192 = **6,336**. INT4: 6,144 × 0.5 + 192 = **3,264**.",
+                "**The whole-number check.** Multiplying by 0.5 could give a fraction for an odd-sized model. A fractional byte count means a mistake, so the function refuses instead of silently rounding.",
+                "`int(total)` returns a plain integer, which is what memory sizes should be."
+              ]
+            },
+            {
+              "title": "`blocks_for_budget`: from bytes to blocks",
+              "lines": [
+                44,
+                49
+              ],
+              "code": "def blocks_for_budget(kv_budget_bytes: int, bytes_per_token: int, block_size: int = 16) -> int:\n    \"\"\"How many whole KV blocks of block_size tokens fit in kv_budget_bytes.\"\"\"\n    if kv_budget_bytes < 0:\n        raise ValueError(\"the KV budget can't be negative\")\n    block_bytes = block_size * bytes_per_token\n    return kv_budget_bytes // block_bytes",
+              "explain": [
+                "Folio stores the KV cache in **blocks** of 16 tokens (you'll build them in Week 6). This answers: how many whole blocks fit in the memory we have?",
+                "One FP16 block takes 16 × 12,288 = **196,608 bytes**.",
+                "`//` rounds down, because a partial block can't hold 16 tokens. Under a 2 GiB cap Folio has 890,982,656 bytes for KV, so 890,982,656 // 196,608 = **4,531 blocks**.",
+                "A negative budget means the caller made a mistake (for example, the weights don't fit), so it raises an error."
+              ]
+            }
+          ],
+          "full": "\"\"\"KV-cache memory arithmetic shared by every track.\n\nEvery memory number in Folio comes from these three functions: how many bytes\none token's keys and values take, and how many 16-token blocks fit in a budget.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom typing import Any\n\n# Bytes needed to store one number at each precision Folio supports.\nFP16 = 2.0\nINT8 = 1.0\nINT4 = 0.5\n\n\ndef head_dim(cfg: dict[str, Any]) -> int:\n    \"\"\"Width of one attention head: hidden_size / num_attention_heads (896 / 14 = 64).\"\"\"\n    hidden = cfg[\"hidden_size\"]\n    heads = cfg[\"num_attention_heads\"]\n    if hidden % heads != 0:\n        raise ValueError(f\"hidden_size {hidden} is not divisible by {heads} heads\")\n    return hidden // heads\n\n\ndef kv_bytes_per_token(\n    cfg: dict[str, Any], bytes_per_elem: float = FP16, scale_bytes: int = 0\n) -> int:\n    \"\"\"Bytes of KV cache one token needs across the whole model.\n\n    scale_bytes: bytes of quantization scale stored per (layer, K or V, KV head),\n    e.g. 2 for one FP16 scale. Zero for the unquantized FP16 cache.\n    \"\"\"\n    layers = cfg[\"num_hidden_layers\"]\n    kv_heads = cfg[\"num_key_value_heads\"]\n    values = 2 * layers * kv_heads * head_dim(cfg)  # K and V, in every layer, for every KV head\n    scales = 2 * layers * kv_heads * scale_bytes  # one scale per K/V head per layer\n    total = values * bytes_per_elem + scales\n    if total != int(total):\n        raise ValueError(f\"{total} bytes per token is not a whole number\")\n    return int(total)\n\n\ndef blocks_for_budget(kv_budget_bytes: int, bytes_per_token: int, block_size: int = 16) -> int:\n    \"\"\"How many whole KV blocks of block_size tokens fit in kv_budget_bytes.\"\"\"\n    if kv_budget_bytes < 0:\n        raise ValueError(\"the KV budget can't be negative\")\n    block_bytes = block_size * bytes_per_token\n    return kv_budget_bytes // block_bytes\n"
+        }
+      ]
+    },
+    {
+      "key": "test",
+      "title": "Test it",
+      "minutes": 12,
+      "files": [
+        {
+          "path": "tests/test_memory_math.py",
+          "action": "create",
+          "purpose": "Tests pin the exact numbers, so a later change that breaks the formula fails CI immediately.",
+          "chunks": [
+            {
+              "title": "Setup: imports and Qwen's numbers",
+              "lines": [
+                1,
+                16
+              ],
+              "code": "\"\"\"Pin Folio's KV-cache memory numbers for Qwen2.5-0.5B-Instruct.\"\"\"\n\nimport pytest\n\nfrom folio.utils.memory import FP16, INT4, INT8, blocks_for_budget, head_dim, kv_bytes_per_token\n\n# The fields we need, copied from models/Qwen2.5-0.5B-Instruct/config.json.\n# Tests never read files or the network, so they run the same everywhere.\nQWEN = {\n    \"hidden_size\": 896,\n    \"num_attention_heads\": 14,\n    \"num_key_value_heads\": 2,\n    \"num_hidden_layers\": 24,\n}\n\nKV_BUDGET_2GIB = 890_982_656  # 2 GiB minus weights and the activation reserve",
+              "explain": [
+                "`import pytest` gives you `pytest.raises`, used below to check that errors are raised.",
+                "`QWEN` copies only the four config fields the functions read. Tests never open files or use the network, so they behave the same on every laptop and in CI.",
+                "`KV_BUDGET_2GIB` is the memory left for the KV cache under a 2 GiB cap (the Project Bible shows the subtraction). The underscores in `890_982_656` are just digit separators."
+              ]
+            },
+            {
+              "title": "Testing `head_dim`",
+              "lines": [
+                19,
+                25
+              ],
+              "code": "def test_head_dim():\n    assert head_dim(QWEN) == 64\n\n\ndef test_head_dim_rejects_uneven_split():\n    with pytest.raises(ValueError):\n        head_dim({**QWEN, \"num_attention_heads\": 15})",
+              "explain": [
+                "Every function whose name starts with `test_` is a test. pytest finds and runs them.",
+                "`assert` fails the test if the comparison is false.",
+                "`with pytest.raises(ValueError):` passes only if the code inside raises `ValueError`. 896 ÷ 15 isn't a whole number, so it must.",
+                "`{**QWEN, \"num_attention_heads\": 15}` makes a copy of `QWEN` with one field changed. The original stays untouched for the other tests."
+              ]
+            },
+            {
+              "title": "Testing the three precisions",
+              "lines": [
+                28,
+                37
+              ],
+              "code": "def test_kv_bytes_fp16():\n    assert kv_bytes_per_token(QWEN) == 12_288\n\n\ndef test_kv_bytes_int8_with_scales():\n    assert kv_bytes_per_token(QWEN, INT8, scale_bytes=2) == 6_336\n\n\ndef test_kv_bytes_int4_with_scales():\n    assert kv_bytes_per_token(QWEN, INT4, scale_bytes=2) == 3_264",
+              "explain": [
+                "One test per precision, so a failure tells you exactly which number broke.",
+                "The expected values are the hand calculations from the code walkthrough: 12,288, 6,336 and 3,264."
+              ]
+            },
+            {
+              "title": "Documenting the GQA saving",
+              "lines": [
+                40,
+                42
+              ],
+              "code": "def test_mha_would_be_7x():\n    mha = {**QWEN, \"num_key_value_heads\": 14}\n    assert kv_bytes_per_token(mha) == 86_016 == 7 * kv_bytes_per_token(QWEN)",
+              "explain": [
+                "This builds a pretend Qwen with 14 KV heads (plain multi-head attention) and checks it would need **86,016 bytes**, exactly 7× more.",
+                "`a == b == c` checks both equalities at once. The test doubles as documentation of why GQA matters."
+              ]
+            },
+            {
+              "title": "Testing the block counts",
+              "lines": [
+                45,
+                48
+              ],
+              "code": "def test_blocks_for_budget():\n    assert blocks_for_budget(KV_BUDGET_2GIB, kv_bytes_per_token(QWEN, FP16)) == 4_531\n    assert blocks_for_budget(KV_BUDGET_2GIB, 6_336) == 8_788\n    assert blocks_for_budget(KV_BUDGET_2GIB, 3_264) == 17_060",
+              "explain": [
+                "The three block counts every track uses: **4,531** (FP16), **8,788** (INT8) and **17,060** (INT4) blocks under the 2 GiB cap.",
+                "The first line calls `kv_bytes_per_token` instead of typing 12,288, so it also checks the two functions work together."
+              ]
+            }
+          ],
+          "full": "\"\"\"Pin Folio's KV-cache memory numbers for Qwen2.5-0.5B-Instruct.\"\"\"\n\nimport pytest\n\nfrom folio.utils.memory import FP16, INT4, INT8, blocks_for_budget, head_dim, kv_bytes_per_token\n\n# The fields we need, copied from models/Qwen2.5-0.5B-Instruct/config.json.\n# Tests never read files or the network, so they run the same everywhere.\nQWEN = {\n    \"hidden_size\": 896,\n    \"num_attention_heads\": 14,\n    \"num_key_value_heads\": 2,\n    \"num_hidden_layers\": 24,\n}\n\nKV_BUDGET_2GIB = 890_982_656  # 2 GiB minus weights and the activation reserve\n\n\ndef test_head_dim():\n    assert head_dim(QWEN) == 64\n\n\ndef test_head_dim_rejects_uneven_split():\n    with pytest.raises(ValueError):\n        head_dim({**QWEN, \"num_attention_heads\": 15})\n\n\ndef test_kv_bytes_fp16():\n    assert kv_bytes_per_token(QWEN) == 12_288\n\n\ndef test_kv_bytes_int8_with_scales():\n    assert kv_bytes_per_token(QWEN, INT8, scale_bytes=2) == 6_336\n\n\ndef test_kv_bytes_int4_with_scales():\n    assert kv_bytes_per_token(QWEN, INT4, scale_bytes=2) == 3_264\n\n\ndef test_mha_would_be_7x():\n    mha = {**QWEN, \"num_key_value_heads\": 14}\n    assert kv_bytes_per_token(mha) == 86_016 == 7 * kv_bytes_per_token(QWEN)\n\n\ndef test_blocks_for_budget():\n    assert blocks_for_budget(KV_BUDGET_2GIB, kv_bytes_per_token(QWEN, FP16)) == 4_531\n    assert blocks_for_budget(KV_BUDGET_2GIB, 6_336) == 8_788\n    assert blocks_for_budget(KV_BUDGET_2GIB, 3_264) == 17_060\n"
+        }
+      ],
+      "run": [
+        {
+          "title": "Run the tests",
+          "cmd": "pytest tests/test_memory_math.py -q",
+          "explain": "Runs only today's tests. `-q` keeps the output short.",
+          "expect": ".......   [100%]\n7 passed"
+        },
+        {
+          "title": "Run every check CI runs",
+          "cmd": "pytest -q\nruff check .\nruff format --check .",
+          "explain": "The whole test suite, the linter and the formatter check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+          "expect": "... passed\nAll checks passed!\n... files already formatted"
+        }
+      ]
+    },
+    {
+      "key": "ship",
+      "title": "Save and share your work",
+      "minutes": 6,
+      "commands": [
+        {
+          "title": "Write your notes",
+          "cmd": "",
+          "explain": "In `notes/a/W1D4.md`, explain in your own words why GQA makes Qwen's KV cache 7× smaller, and show the arithmetic. Three or four sentences is enough."
+        },
+        {
+          "title": "Check what changed",
+          "cmd": "git status",
+          "explain": "Lists what's new. Git shows a new folder as one line, so `folio/utils/` stands for `__init__.py` and `memory.py` inside it.",
+          "expect": "Untracked files:\n  folio/utils/\n  notes/a/W1D4.md\n  tests/test_memory_math.py"
+        },
+        {
+          "title": "Stage the files",
+          "cmd": "git add folio/utils tests/test_memory_math.py notes/a/W1D4.md",
+          "explain": "Tells Git which files go into the next commit."
+        },
+        {
+          "title": "Commit",
+          "cmd": "git commit -m \"feat(utils): add KV-cache memory math\"",
+          "explain": "Saves a snapshot with a message. `feat(utils):` follows the team's commit style: what kind of change, then where."
+        },
+        {
+          "title": "Push",
+          "cmd": "git push -u origin a/w1d4-kv-memory-math",
+          "explain": "Uploads your branch to GitHub. `-u` remembers the link, so next time `git push` alone is enough."
+        },
+        {
+          "title": "Open the pull request",
+          "cmd": "gh pr create --title \"feat(utils): KV-cache memory math (A-W1-D4)\" --body \"Adds head_dim, kv_bytes_per_token and blocks_for_budget, with tests pinning 12,288 / 6,336 / 3,264 bytes per token and 4,531 / 8,788 / 17,060 blocks under the 2 GiB cap.\"",
+          "explain": "Opens a PR from your branch into `main`. GitHub asks your reviewer (Developer B) automatically, and CI starts running.",
+          "expect": "https://github.com/sdukea/folio/pull/<number>"
+        }
+      ],
+      "after": "Wait for CI to go green and for B's approval, then merge with **Squash and merge** on the PR page."
+    },
+    {
+      "key": "check",
+      "title": "Check yourself",
+      "minutes": 0,
+      "questions": [
+        {
+          "q": "How many query heads and KV heads does Qwen2.5-0.5B have, and how many query heads share each KV head?",
+          "a": "14 query heads and 2 KV heads, so 7 query heads share each KV head."
+        },
+        {
+          "q": "Why does GQA save memory without reducing the number of attention patterns?",
+          "a": "Only K and V are stored, and their size depends on the number of KV heads. Each of the 14 query heads still computes its own attention against the shared keys, so there are still 14 patterns per layer."
+        },
+        {
+          "q": "Why does `blocks_for_budget` round down instead of up?",
+          "a": "A partial block can't hold 16 tokens, so it's useless. Rounding up would promise memory that doesn't exist."
+        },
+        {
+          "label": "Interview",
+          "q": "What is grouped-query attention, and why do modern LLMs use it?",
+          "a": "Groups of query heads share one key/value head. Attention is still computed per query head, but only the shared K and V are cached, so the KV cache shrinks by the group size: 7× for Qwen2.5-0.5B. KV memory limits how many requests fit in a batch, so GQA directly raises how many users a server can handle, with little quality loss compared with full multi-head attention."
+        }
+      ]
+    }
+  ],
+  "deps": {
+    "needs": [],
+    "unblocks": [
+      {
+        "id": "B-W7-D1",
+        "note": "the memory budget converts bytes to blocks with these functions"
+      },
+      {
+        "id": "C-W7-D1",
+        "note": "the memory-cap experiment uses them"
+      }
+    ]
+  }
+}
