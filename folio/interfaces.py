@@ -53,6 +53,24 @@ class SequenceStatus(enum.Enum):
         return self.name.startswith("FINISHED_")
 
 
+class InvalidTransition(Exception):
+    """Raised when a Sequence is moved to a status the state machine forbids."""
+
+
+S = SequenceStatus
+FINISHED = frozenset({S.FINISHED_STOPPED, S.FINISHED_LENGTH, S.FINISHED_ABORTED})
+
+# Every move a request may make. Anything else is a bug and raises InvalidTransition.
+ALLOWED_TRANSITIONS: dict[SequenceStatus, frozenset[SequenceStatus]] = {
+    S.WAITING: frozenset({S.RUNNING, S.FINISHED_ABORTED}),
+    S.RUNNING: frozenset({S.PREEMPTED, S.FINISHED_STOPPED, S.FINISHED_LENGTH, S.FINISHED_ABORTED}),
+    S.PREEMPTED: frozenset({S.RUNNING, S.FINISHED_ABORTED}),
+    S.FINISHED_STOPPED: frozenset(),
+    S.FINISHED_LENGTH: frozenset(),
+    S.FINISHED_ABORTED: frozenset(),
+}
+
+
 @dataclass
 class Sequence:
     """One request in flight. Owned by Track B; read by A (token ids) and C (status, timing)."""
@@ -74,6 +92,35 @@ class Sequence:
     def num_tokens(self) -> int:
         """Prompt plus everything generated so far."""
         return len(self.prompt_token_ids) + len(self.output_token_ids)
+
+    @property
+    def num_prompt_tokens(self) -> int:
+        return len(self.prompt_token_ids)
+
+    @property
+    def num_output_tokens(self) -> int:
+        return len(self.output_token_ids)
+
+    @property
+    def all_token_ids(self) -> list[int]:
+        """Prompt followed by output, as a new list: what a re-prefill after preemption reads."""
+        return self.prompt_token_ids + self.output_token_ids
+
+    @property
+    def is_finished(self) -> bool:
+        return self.status in FINISHED
+
+    def set_status(self, new: SequenceStatus) -> None:
+        """Move to `new`, or raise InvalidTransition if the state machine forbids it."""
+        if new not in ALLOWED_TRANSITIONS[self.status]:
+            raise InvalidTransition(f"{self.status.name} -> {new.name}")
+        self.status = new
+
+    def append_token(self, token_id: int) -> None:
+        """Record one generated token. Only a running sequence can generate."""
+        if self.status is not SequenceStatus.RUNNING:
+            raise InvalidTransition(f"append_token while {self.status.name}")
+        self.output_token_ids.append(token_id)
 
 
 @dataclass
