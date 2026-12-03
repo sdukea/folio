@@ -55,7 +55,7 @@
             "additionalProperties": false
           }
         },
-        "days": { "type": "array", "minItems": 78, "maxItems": 78, "items": { "$ref": "day.schema.json" } }
+        "days": { "type": "array", "minItems": 60, "maxItems": 78, "items": { "if": { "required": ["format"] }, "then": { "$ref": "day2.schema.json" }, "else": { "$ref": "day.schema.json" } } }
       },
       "additionalProperties": false
     },

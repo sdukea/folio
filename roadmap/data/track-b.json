@@ -75,161 +75,245 @@
   ],
   "days": [
     {
+      "format": 2,
       "id": "B-W1-D1",
       "track": "B",
       "week": 1,
       "day": 1,
-      "title": "Tokens and tokenization",
+      "title": "Tokens: how big real requests are",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
-      "shared": true,
       "time": {
-        "learn_min": 20,
-        "build_min": 38
+        "learn_min": 23,
+        "build_min": 30
       },
-      "why": "Everything Folio measures is counted in [[token|tokens]]: memory (12,288 bytes of [[kv-cache|KV cache]] per token), speed (tokens per second), limits (`max_tokens`) and cost. Before touching any model code, you need to see what a token actually is for Qwen2.5 and why the same sentence can cost very different amounts.\n\n**Track B today:** you'll own scheduling and memory, so you look at tokens as the unit of *work*: how many tokens real requests have, and what they cost in KV cache.",
-      "explainer": "**Intuition.** A language model can't read letters; it reads a sequence of integers. A [[tokenizer]] chops text into pieces it has seen often (whole common words, fragments of rare ones, punctuation, single digits) and looks each piece up in a fixed vocabulary. Qwen2.5's vocabulary has **151,936** entries.\n\n**Real examples from Qwen2.5's tokenizer:**\n\n| Text | Tokens | Ids |\n|---|---|---|\n| `Hello, world!` | `Hello` `,` ` world` `!` | 9707, 11, 1879, 0 |\n| `unbelievably` | `un` `belie` `vably` | 359, 31798, 88134 |\n| `12345678` | one token per digit | 16 … 23 |\n| `hello` vs ` hello` | different tokens | 14990 vs 23811 |\n\nNotice that the leading space is part of the token (` world`), that numbers split digit by digit, and that a word can become several tokens.\n\n**How the vocabulary is built.** [[bpe|Byte-pair encoding]] starts from the 256 possible bytes and repeatedly merges the most frequent adjacent pair into a new token, until the vocabulary is full. Frequent strings end up as single tokens; rare ones stay split.\n\n**Special tokens.** Some ids aren't text at all. Qwen2.5 uses `<|im_start|>` (151644) and `<|im_end|>` (151645) to mark chat turns, and `<|endoftext|>` (151643). The [[chat-template|chat template]] wraps a conversation in these markers: a one-word user message (\"Hello!\") becomes **31 tokens** once the default system prompt and markers are added. That overhead is real memory and real [[prefill|prefill]] time on every request.\n\n**Why Folio cares.** A request's size is its token count, not its character count. The [[scheduler|scheduler]] admits requests by tokens, the KV cache grows by 12,288 bytes per token, and every benchmark reports tokens per second. Getting a feel for tokens now makes every later number meaningful.",
-      "eighty_twenty": {
-        "focus": [
-          "A token is an integer id for a common chunk of text; the model only ever sees ids.",
-          "Token counts, not characters, set memory and time costs.",
-          "Special tokens and the chat template add overhead to every request."
-        ],
-        "skip": [
-          "Implementing BPE yourself (Karpathy does it later in the same video; optional).",
-          "Unicode encodings (UTF-8 vs UTF-16).",
-          "Tokenizer training details."
-        ]
-      },
-      "resource": {
-        "title": "Let's build the GPT Tokenizer",
-        "author": "Andrej Karpathy (YouTube)",
-        "type": "video",
-        "url": "https://www.youtube.com/watch?v=zduSFxRajkE",
-        "locator": "00:00:00–00:14:56: chapters \"intro: Tokenization, GPT-2 paper, tokenization-related issues\" and \"tokenization by example in a Web UI (tiktokenizer)\" (from 00:05:50). Stop at \"strings in Python, Unicode code points\" (00:14:56).",
-        "minutes": 15,
-        "focus": [
-          "The list of LLM quirks that trace back to tokenization (spelling, arithmetic, non-English text).",
-          "In the tiktokenizer demo (05:50 onwards): how spaces, numbers and capitalization change the tokens.",
-          "Why non-English text and code cost more tokens per character.",
-          "That different tokenizers (GPT-2 vs GPT-4) split the same text differently. Qwen has its own."
-        ],
-        "skip": [
-          "Everything from 00:14:56 on (Unicode, the BPE implementation).",
-          "The GPT-2 paper excerpt details."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Chapter list from the video's description (fetched from youtube.com); video length 133 min."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "scripts/request_sizes.py",
-            "action": "create"
-          },
-          {
-            "path": "notes/b/W1D1.md",
-            "action": "create",
-            "note": "observations + Feynman note"
-          }
-        ],
-        "signatures": "def kv_bytes(num_tokens: int, bytes_per_token: int = 12_288) -> int:\n    \"\"\"FP16 KV-cache bytes for a sequence of `num_tokens` tokens (Qwen2.5-0.5B).\"\"\"",
-        "tasks": [
-          {
-            "id": "env",
-            "text": "Clone `sdukea/folio` in VS Code (Command Palette → *Git: Clone*), then create a local environment: `uv venv --python 3.12 .venv && source .venv/bin/activate && uv pip install torch transformers`. (C's `pyproject.toml` lands today; you'll switch to `uv pip install -e \".[dev]\"` once it's merged.)",
-            "minutes": 10
-          },
-          {
-            "id": "data",
-            "text": "Fetch the small Azure trace: `bash scripts/download_data.sh` (stop it with Ctrl-C after the Azure and tokenizer files if your connection is slow), then `python scripts/preprocess_data.py`.",
-            "minutes": 6
-          },
-          {
-            "id": "script",
-            "text": "Write `scripts/request_sizes.py`: load `data/processed/azure_conv.parquet` and print p50/p90/p99 of `context_tokens` and the KV bytes each needs.",
-            "minutes": 12
-          },
-          {
-            "id": "notes",
-            "text": "In `notes/b/W1D1.md`: how many p50 requests fit in 1 GiB of FP16 KV cache? How many p99 requests?",
-            "minutes": 7
-          },
-          {
-            "id": "ship",
-            "text": "Commit, push and open the PR.",
-            "minutes": 3
-          }
-        ],
-        "starter": [
-          {
-            "path": "scripts/request_sizes.py",
-            "lang": "python",
-            "code": "\"\"\"How big are real requests, in tokens and in KV-cache bytes?\"\"\"\n\nimport numpy as np\nimport pyarrow.parquet as pq\n\nBYTES_PER_TOKEN = 12_288   # 2 (K,V) x 24 layers x 2 KV heads x 64 head_dim x 2 bytes (FP16)\nGIB = 2**30\n\n\ndef kv_bytes(num_tokens: int, bytes_per_token: int = BYTES_PER_TOKEN) -> int:\n    return num_tokens * bytes_per_token\n\n\nt = pq.read_table(\"data/processed/azure_conv.parquet\")\nctx = np.asarray(t.column(\"context_tokens\"))\ngen = np.asarray(t.column(\"generated_tokens\"))\ntotal = ctx + gen\n# TODO: for p in (50, 90, 99): print the percentile of `total` and kv_bytes(...) in MiB\n# TODO: print how many requests of each size fit in 1 GiB (GIB // kv_bytes(...))\n"
-          }
-        ],
-        "acceptance": [
-          "The script prints p50/p90/p99 request sizes and their KV bytes.",
-          "Your note answers the 1 GiB question with numbers (the p50 conversation request is about 1,020 + 129 tokens).",
-          "No data files are committed (`git status` shows only the script and the note)."
-        ],
-        "tests": [
-          {
-            "name": "manual check",
-            "cases": "`kv_bytes(1)` is 12,288 and `kv_bytes(2048)` is 25,165,824 (24 MiB). Check both in a REPL."
-          }
-        ],
-        "hints": [
-          "Percentiles of the *sum* aren't the sum of percentiles: compute `total = ctx + gen` first, then take percentiles of that.",
-          "1 GiB is 2³⁰ = 1,073,741,824 bytes, not 10⁹."
-        ]
-      },
-      "git": {
-        "branch": "b/w1d1-request-sizes",
-        "commits": [
-          "chore(scripts): measure request sizes in tokens and KV bytes",
-          "docs(notes): add B-W1-D1 notes"
-        ],
-        "pr_title": "chore(scripts): request sizes in tokens and KV bytes (B-W1-D1)",
-        "reviewer": "C",
-        "ci": [
-          "No CI yet: the ci.yml workflow lands on C-W1-D2. Run `pytest -q && ruff check .` locally if they're installed."
-        ],
-        "issue": {
-          "title": "B-W1-D1 · chore(scripts): request sizes in tokens and KV bytes",
-          "body": "Write scripts/request_sizes.py and notes/b/W1D1.md.\n\n- [ ] p50/p90/p99 printed\n- [ ] 1 GiB question answered\n\nMilestone: Week 1 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Measure how many tokens real chat requests use, and how much KV-cache memory each one needs.",
+      "before": [
+        "Nothing from the other tracks today."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "How many tokens is `Hello, world!` for Qwen2.5, and why isn't it 2?",
-          "a": "4: `Hello`, `,`, ` world` and `!`. Punctuation gets its own tokens, and the space attaches to the following word."
+          "title": "Clone the repository",
+          "cmd": "git clone https://github.com/sdukea/folio.git\ncd folio",
+          "explain": "Downloads the project and moves into its folder. In VS Code you can also use **Command Palette → Git: Clone**.",
+          "expect": "Cloning into 'folio'..."
         },
         {
-          "kind": "why",
-          "q": "Why does Folio size memory and admission decisions in tokens rather than characters?",
-          "a": "The model computes and caches per token: every token costs one row of K and V in every layer (12,288 bytes for Qwen2.5-0.5B at FP16) and one position of attention work. Characters per token vary a lot (digits are 1 per token, common words several characters per token), so characters would be a poor predictor."
+          "title": "Tell Git who you are (once per laptop)",
+          "cmd": "git config --global user.name \"Your Name\"\ngit config --global user.email \"you@example.com\"",
+          "explain": "Every commit records an author. Use the email of your GitHub account, so GitHub links commits to you."
         },
         {
-          "kind": "what-breaks",
-          "q": "What would go wrong if a benchmark measured prompt length in characters to pick 'short' and 'long' requests?",
-          "a": "Requests with many digits, code or non-English text would be classified as short while actually being token-heavy. The scheduler's memory estimates and the benchmark's 'long vs short' comparison would both be wrong."
-        },
-        {
-          "kind": "apply",
-          "q": "A user sends the single word \"Hello!\" through the chat API. Roughly how much FP16 KV cache does its prompt occupy?",
-          "a": "About 31 tokens with the default system prompt and chat markers, so 31 × 12,288 ≈ 381 KB, nearly all of it template overhead."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w1d1-request-sizes",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w1d1-request-sizes'"
         }
       ],
-      "feynman": "In `notes/b/W1D1.md`, explain why an inference server should think about requests in tokens, and what one token costs in memory for Qwen2.5-0.5B.",
-      "interview": [
+      "steps": [
         {
-          "q": "Why do LLMs struggle with tasks like counting letters or reversing strings?",
-          "a": "They never see letters. Text is converted to tokens (sub-word chunks) before the model sees it, so 'strawberry' might be one or a few tokens with no explicit character boundaries. Character-level tasks require the model to have memorized each token's spelling, which it does only imperfectly."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 8,
+          "md": "**What the model actually reads.** A language model can't read letters. It reads a list of integers. A [[tokenizer]] chops text into pieces it has seen often (common words, pieces of rare words, punctuation, single digits) and looks each piece up in a fixed vocabulary of **151,936** entries.\n\n**Real examples from Qwen2.5's tokenizer** (you'll print these yourself today):\n\n| Text | Pieces | Ids |\n|---|---|---|\n| `Hello, world!` | `Hello` `,` ` world` `!` | 9707, 11, 1879, 0 |\n| `unbelievably` | `un` `belie` `vably` | 359, 31798, 88134 |\n| `12345678` | one piece per digit | 16 … 23 |\n| `hello` vs ` hello` | two different pieces | 14990 vs 23811 |\n\nThree things to notice: the space belongs to the piece (` world`), numbers split digit by digit, and one word can become several tokens.\n\n**Special tokens.** Some ids aren't text. `<|im_start|>` (151644) and `<|im_end|>` (151645) mark the start and end of each chat turn, and `<|endoftext|>` is 151643. The [[chat-template|chat template]] wraps a conversation in these markers plus a default system prompt, so the one-word message `Hello!` becomes **31 tokens**.\n\n**Why Folio cares.** A request's size is its token count. Memory grows by 12,288 bytes per token, the scheduler admits requests by tokens, and every benchmark reports tokens per second."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 15,
+          "resource": {
+            "title": "Let's build the GPT Tokenizer",
+            "author": "Andrej Karpathy (YouTube)",
+            "type": "video",
+            "url": "https://www.youtube.com/watch?v=zduSFxRajkE",
+            "minutes": 15,
+            "what": "00:00:00–00:14:56: chapters \"intro: Tokenization, GPT-2 paper, tokenization-related issues\" and \"tokenization by example in a Web UI (tiktokenizer)\" (from 00:05:50). Stop at \"strings in Python, Unicode code points\" (00:14:56).",
+            "look_for": [
+              "The list of LLM quirks that trace back to tokenization (spelling, arithmetic, non-English text).",
+              "In the tiktokenizer demo (05:50 onwards): how spaces, numbers and capitalization change the tokens.",
+              "Why non-English text and code cost more tokens per character.",
+              "That different tokenizers (GPT-2 vs GPT-4) split the same text differently. Qwen has its own."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 18,
+          "prep": [
+            {
+              "title": "Create a Python environment",
+              "cmd": "uv venv --python 3.12 .venv\nsource .venv/bin/activate\nuv pip install torch transformers numpy pyarrow",
+              "explain": "Makes a private Python 3.12 environment in `.venv` and installs what today's script needs. On Windows, activate with `.venv\\Scripts\\activate`. From tomorrow, C's `pyproject.toml` installs everything with one command.",
+              "expect": "Installed ... packages"
+            },
+            {
+              "title": "Download the data and tokenizer",
+              "cmd": "bash scripts/download_data.sh\npython scripts/preprocess_data.py",
+              "explain": "Fetches the datasets and Qwen's tokenizer files into `data/` and `models/` (both are gitignored, so they're never committed), then prepares them. It's resumable: if it stops, run it again.",
+              "expect": "Done. Next: python scripts/preprocess_data.py"
+            }
+          ],
+          "files": [
+            {
+              "path": "scripts/request_sizes.py",
+              "action": "create",
+              "purpose": "Reads a real trace of chat requests from Microsoft Azure and prints their sizes and memory cost.",
+              "chunks": [
+                {
+                  "title": "What the script is for",
+                  "lines": [
+                    1,
+                    5
+                  ],
+                  "code": "\"\"\"How big are real requests, in tokens and in KV-cache bytes?\n\nRun: python scripts/request_sizes.py\nReads the Azure conversation trace prepared by scripts/preprocess_data.py.\n\"\"\"",
+                  "explain": [
+                    "The docstring names the input file. `preprocess_data.py` created it from the Azure trace you downloaded."
+                  ]
+                },
+                {
+                  "title": "Imports and constants",
+                  "lines": [
+                    7,
+                    13
+                  ],
+                  "code": "import numpy as np\nimport pyarrow.parquet as pq\n\nTRACE = \"data/processed/azure_conv.parquet\"\nBYTES_PER_TOKEN = 12_288  # 2 (K, V) x 24 layers x 2 KV heads x 64 head_dim x 2 bytes (FP16)\nMIB = 2**20\nGIB = 2**30",
+                  "explain": [
+                    "NumPy does the statistics; `pyarrow.parquet` reads `.parquet` files, a compact table format.",
+                    "`BYTES_PER_TOKEN` is the KV-cache cost of one token: 2 × 24 × 2 × 64 × 2 = 12,288 bytes. Track A turns this formula into a tested function on Thursday.",
+                    "`MIB` and `GIB` are 2²⁰ and 2³⁰ bytes, for printing sizes."
+                  ]
+                },
+                {
+                  "title": "`kv_bytes`: tokens to bytes",
+                  "lines": [
+                    16,
+                    18
+                  ],
+                  "code": "def kv_bytes(num_tokens: int, bytes_per_token: int = BYTES_PER_TOKEN) -> int:\n    \"\"\"FP16 KV-cache bytes for a sequence of `num_tokens` tokens (Qwen2.5-0.5B).\"\"\"\n    return num_tokens * bytes_per_token",
+                  "explain": [
+                    "Memory grows linearly with tokens: a request with n tokens needs n × 12,288 bytes. `kv_bytes(2048)` is 25,165,824 bytes, exactly 24 MiB."
+                  ]
+                },
+                {
+                  "title": "`main`: read the trace and print percentiles",
+                  "lines": [
+                    21,
+                    32
+                  ],
+                  "code": "def main() -> None:\n    table = pq.read_table(TRACE)\n    prompt = np.asarray(table.column(\"context_tokens\"))\n    output = np.asarray(table.column(\"generated_tokens\"))\n    total = prompt + output\n    print(f\"{len(total):,} requests in {TRACE}\\n\")\n    print(f\"{'':6}{'prompt':>8}{'output':>8}{'total':>8}{'KV cache':>13}{'fit in 1 GiB':>14}\")\n    for p in (50, 90, 99):\n        size = int(np.percentile(total, p))\n        kv = kv_bytes(size)\n        row = f\"p{p:<5}{np.percentile(prompt, p):>8,.0f}{np.percentile(output, p):>8,.0f}{size:>8,}\"\n        print(f\"{row}{kv / MIB:>9.1f} MiB{GIB // kv:>14,}\")",
+                  "explain": [
+                    "`pq.read_table` loads the file; `.column(...)` picks one column; `np.asarray` turns it into a NumPy array.",
+                    "`context_tokens` is the prompt length, `generated_tokens` the answer length. Their sum is what the KV cache must hold at the end.",
+                    "`np.percentile(total, 50)` is the median (p50): half the requests are smaller. p99 means only 1 in 100 is bigger. Servers plan for the big ones, not the average.",
+                    "Percentiles don't add up: the p50 total (1,412) isn't p50 prompt + p50 output (1,020 + 129), because the median prompt and the median answer come from different requests.",
+                    "`GIB // kv` is how many requests of that size fit in 1 GiB of KV cache."
+                  ]
+                },
+                {
+                  "title": "Run `main` only when executed",
+                  "lines": [
+                    35,
+                    36
+                  ],
+                  "code": "if __name__ == \"__main__\":\n    main()",
+                  "explain": [
+                    "Runs `main()` when you start the file with `python`."
+                  ]
+                }
+              ],
+              "full": "\"\"\"How big are real requests, in tokens and in KV-cache bytes?\n\nRun: python scripts/request_sizes.py\nReads the Azure conversation trace prepared by scripts/preprocess_data.py.\n\"\"\"\n\nimport numpy as np\nimport pyarrow.parquet as pq\n\nTRACE = \"data/processed/azure_conv.parquet\"\nBYTES_PER_TOKEN = 12_288  # 2 (K, V) x 24 layers x 2 KV heads x 64 head_dim x 2 bytes (FP16)\nMIB = 2**20\nGIB = 2**30\n\n\ndef kv_bytes(num_tokens: int, bytes_per_token: int = BYTES_PER_TOKEN) -> int:\n    \"\"\"FP16 KV-cache bytes for a sequence of `num_tokens` tokens (Qwen2.5-0.5B).\"\"\"\n    return num_tokens * bytes_per_token\n\n\ndef main() -> None:\n    table = pq.read_table(TRACE)\n    prompt = np.asarray(table.column(\"context_tokens\"))\n    output = np.asarray(table.column(\"generated_tokens\"))\n    total = prompt + output\n    print(f\"{len(total):,} requests in {TRACE}\\n\")\n    print(f\"{'':6}{'prompt':>8}{'output':>8}{'total':>8}{'KV cache':>13}{'fit in 1 GiB':>14}\")\n    for p in (50, 90, 99):\n        size = int(np.percentile(total, p))\n        kv = kv_bytes(size)\n        row = f\"p{p:<5}{np.percentile(prompt, p):>8,.0f}{np.percentile(output, p):>8,.0f}{size:>8,}\"\n        print(f\"{row}{kv / MIB:>9.1f} MiB{GIB // kv:>14,}\")\n\n\nif __name__ == \"__main__\":\n    main()\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 6,
+          "run": [
+            {
+              "title": "Run the script",
+              "cmd": "python scripts/request_sizes.py",
+              "explain": "Prints three rows: the median, p90 and p99 request.",
+              "expect": "19,366 requests in data/processed/azure_conv.parquet\n\n        prompt  output   total     KV cache  fit in 1 GiB\np50      1,020     129   1,412     16.5 MiB            61\np90      2,734     424   2,819     33.0 MiB            30\np99      4,142     601   4,259     49.9 MiB            20"
+            },
+            {
+              "title": "Check the function by hand",
+              "cmd": "python -c \"import sys; sys.path.insert(0, 'scripts'); from request_sizes import kv_bytes; print(kv_bytes(1), kv_bytes(2048))\"",
+              "explain": "One token is 12,288 bytes; 2,048 tokens are exactly 24 MiB.",
+              "expect": "12288 25165824"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W1D1.md`: how many median requests fit in 1 GiB of FP16 KV cache, and how many p99 requests. What does that mean for a server with limited memory?"
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Untracked files:\n  notes/\n  scripts/request_sizes.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add notes scripts/request_sizes.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(scripts): measure request sizes and their KV-cache bytes\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w1d1-request-sizes",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(scripts): measure request sizes and their KV-cache bytes (B-W1-D1)\" --body \"Adds scripts/request_sizes.py: p50/p90/p99 request sizes from the Azure conversation trace and their FP16 KV-cache bytes (61 median or 20 p99 requests per GiB).\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "There's no CI yet, so wait for your reviewer's approval, then **Squash and merge**. Data files are gitignored, so `git status` shows only your script."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "How many tokens is `Hello, world!` for Qwen2.5, and why isn't it 2?",
+              "a": "4: `Hello`, `,`, ` world` and `!`. Punctuation gets its own tokens, and the space attaches to the following word."
+            },
+            {
+              "q": "Why does Folio size memory and admission decisions in tokens rather than characters?",
+              "a": "The model computes and caches per token: every token costs one row of K and V in every layer (12,288 bytes for Qwen2.5-0.5B at FP16) and one position of attention work. Characters per token vary a lot (digits are 1 per token, common words several characters per token), so characters would be a poor predictor."
+            },
+            {
+              "q": "What would go wrong if a benchmark measured prompt length in characters to pick 'short' and 'long' requests?",
+              "a": "Requests with many digits, code or non-English text would be classified as short while actually being token-heavy. The scheduler's memory estimates and the benchmark's 'long vs short' comparison would both be wrong."
+            },
+            {
+              "q": "A user sends the single word \"Hello!\" through the chat API. Roughly how much FP16 KV cache does its prompt occupy?",
+              "a": "About 31 tokens with the default system prompt and chat markers, so 31 × 12,288 ≈ 381 KB, nearly all of it template overhead."
+            },
+            {
+              "label": "Interview",
+              "q": "Why do LLMs struggle with tasks like counting letters or reversing strings?",
+              "a": "They never see letters. Text is converted to tokens (sub-word chunks) before the model sees it, so 'strawberry' might be one or a few tokens with no explicit character boundaries. Character-level tasks require the model to have memorized each token's spelling, which it does only imperfectly."
+            }
+          ]
         }
       ],
       "deps": {
@@ -243,173 +327,313 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W1-D2",
       "track": "B",
       "week": 1,
       "day": 2,
-      "title": "Embeddings, logits, softmax and temperature",
+      "title": "Sampling parameters: the knobs every request carries",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
-      "shared": true,
       "time": {
-        "learn_min": 20,
-        "build_min": 38
+        "learn_min": 22,
+        "build_min": 36
       },
-      "why": "A model turns token ids into vectors at the start and back into token probabilities at the end. Those two ends, the [[embedding]] table and the [[logits]], are the model's interface to the outside world. Understanding them (and [[temperature]]) explains what Folio's sampler does and why Qwen2.5 has no separate output matrix.\n\n**Track B today:** you start `folio/interfaces.py`, the one file all three tracks share. First up: `SamplingParams` (where temperature lives) and `SequenceStatus`.",
-      "explainer": "**Embeddings: ids become vectors.** The first layer is a lookup table with one row per vocabulary token. For [[qwen|Qwen2.5-0.5B]] it has shape **[151,936, 896]**: every token id selects a vector of 896 numbers. A prompt of *T* tokens becomes a matrix of shape `[T, 896]`. The table alone holds 136,134,656 parameters, **27.6% of the whole model**. Directions in this space carry meaning: tokens used in similar contexts end up with similar vectors.\n\n**Unembedding: vectors become scores.** After all 24 layers, each position still holds an 896-number vector. To predict the next token, the model compares that vector with every token's vector by a dot product, giving **151,936 scores**, the logits. Qwen2.5-0.5B **ties** these two ends together: the output step reuses the embedding table (transposed), so there's no separate `lm_head` weight in the checkpoint.\n\n**Softmax: scores become probabilities.** [[softmax|Softmax]] exponentiates each score and divides by the total, so the results are positive and sum to 1. Bigger scores win exponentially.\n\n**Temperature: how sharp.** Dividing the logits by a temperature *T* before softmax changes how peaked the distribution is. For three tokens with logits [2.0, 1.0, 0.1]:\n\n| T | probabilities |\n|---|---|\n| 1.0 | 0.659, 0.242, 0.099 |\n| 0.5 | 0.864, 0.117, 0.019 (sharper) |\n| 2.0 | 0.502, 0.304, 0.194 (flatter) |\n\n*T* → 0 approaches always picking the top token ([[greedy-decoding|greedy]]). Qwen2.5-Instruct's `generation_config.json` defaults to temperature 0.7, top_p 0.8 and top_k 20: mildly creative. Folio's correctness tests use greedy, so outputs are deterministic and comparable.\n\n**In Folio.** `SamplingParams.temperature` (Track B, today) carries this knob from the API request to the [[sampler]] (Track A, Week 4), which applies it to exactly these logits.",
-      "eighty_twenty": {
-        "focus": [
-          "The embedding table is [151,936, 896]; looking up rows turns ids into vectors.",
-          "Logits are dot products with every token's embedding: 151,936 scores per position.",
-          "Softmax turns scores into probabilities; temperature sharpens or flattens them."
-        ],
-        "skip": [
-          "How embeddings are learned during training.",
-          "Positional information (Week 2, RoPE).",
-          "Top-k and top-p (Week 4)."
-        ]
-      },
-      "resource": {
-        "title": "Transformers, the tech behind LLMs | Deep Learning Chapter 5",
-        "author": "3Blue1Brown (YouTube)",
-        "type": "video",
-        "url": "https://www.youtube.com/watch?v=wjZofJX0v4M",
-        "locator": "12:27–26:03: chapters \"Word embeddings\" (12:27), \"Embeddings beyond words\" (18:25), \"Unembedding\" (20:22) and \"Softmax with temperature\" (22:22). Stop at \"Up next\" (26:03).",
-        "minutes": 14,
-        "focus": [
-          "Embeddings as directions in a high-dimensional space (the famous king − man + woman example).",
-          "\"Embeddings beyond words\": after a few layers, a token's vector absorbs context from the text around it.",
-          "Unembedding: the last vector times a matrix gives a score for every vocabulary token.",
-          "The temperature demo: watch how T changes the probability bars."
-        ],
-        "skip": [
-          "0:00–12:27 (overview and deep-learning premise; nice but not needed today).",
-          "\"Up next\" (26:03 on)."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Chapter list from the video's description (fetched from youtube.com); video length 27 min."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/interfaces.py",
-            "action": "create"
-          },
-          {
-            "path": "tests/test_interfaces.py",
-            "action": "create"
-          },
-          {
-            "path": "notes/b/W1D2.md",
-            "action": "create"
-          }
-        ],
-        "signatures": "@dataclass(frozen=True)\nclass SamplingParams:\n    temperature: float = 1.0\n    top_p: float = 1.0\n    top_k: int = -1\n    max_tokens: int = 256\n    stop: tuple[str, ...] = ()\n    seed: int | None = None\n    @property\n    def is_greedy(self) -> bool: ...\n\nclass SequenceStatus(enum.Enum):\n    WAITING, RUNNING, PREEMPTED, FINISHED_STOPPED, FINISHED_LENGTH, FINISHED_ABORTED\n    @property\n    def is_finished(self) -> bool: ...",
-        "tasks": [
-          {
-            "id": "branch",
-            "text": "Pull main, install with `uv pip install -e \".[dev]\"`, create the branch.",
-            "minutes": 3
-          },
-          {
-            "id": "params",
-            "text": "Write `SamplingParams` with validation in `__post_init__` and the `is_greedy` property.",
-            "minutes": 12
-          },
-          {
-            "id": "status",
-            "text": "Write `SequenceStatus` with all six members and `is_finished`.",
-            "minutes": 6
-          },
-          {
-            "id": "tests",
-            "text": "Write the tests below.",
-            "minutes": 12
-          },
-          {
-            "id": "ship",
-            "text": "Run `pytest -q`, commit, push, open the PR (reviewer: C).",
-            "minutes": 5
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/interfaces.py",
-            "lang": "python",
-            "code": "\"\"\"Shared contracts between Track A (model), Track B (engine) and Track C (serving).\n\nChanging anything here needs a PR approved by all three developers.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport enum\nfrom dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass SamplingParams:\n    \"\"\"How to pick tokens and when to stop. Mirrors the OpenAI request fields.\"\"\"\n    temperature: float = 1.0        # 0.0 means greedy\n    top_p: float = 1.0              # 1.0 disables nucleus sampling\n    top_k: int = -1                 # -1 disables top-k\n    max_tokens: int = 256\n    stop: tuple[str, ...] = ()\n    seed: int | None = None\n\n    def __post_init__(self) -> None:\n        # TODO: raise ValueError if temperature < 0, top_p not in (0, 1],\n        #       top_k is 0 or < -1, or max_tokens < 1\n        ...\n\n    @property\n    def is_greedy(self) -> bool:\n        ...  # TODO\n\n\nclass SequenceStatus(enum.Enum):\n    WAITING = enum.auto()\n    RUNNING = enum.auto()\n    PREEMPTED = enum.auto()\n    # TODO: FINISHED_STOPPED, FINISHED_LENGTH, FINISHED_ABORTED\n\n    @property\n    def is_finished(self) -> bool:\n        ...  # TODO\n"
-          }
-        ],
-        "acceptance": [
-          "`SamplingParams()` has the defaults shown; invalid values raise `ValueError`.",
-          "`SamplingParams` is frozen (assigning a field raises `FrozenInstanceError`).",
-          "`SequenceStatus.FINISHED_LENGTH.is_finished` is True; `RUNNING.is_finished` is False.",
-          "Tests pass locally."
-        ],
-        "tests": [
-          {
-            "name": "test_sampling_defaults",
-            "cases": "Defaults: temperature 1.0, top_p 1.0, top_k −1, max_tokens 256; `SamplingParams(temperature=0).is_greedy` is True."
-          },
-          {
-            "name": "test_sampling_validation",
-            "cases": "`pytest.raises(ValueError)` for temperature −0.1, top_p 0, top_p 1.5, top_k 0, max_tokens 0."
-          },
-          {
-            "name": "test_status_finished",
-            "cases": "Exactly the three FINISHED_* members report `is_finished`."
-          }
-        ],
-        "hints": [
-          "`@dataclass(frozen=True)` still allows `__post_init__`; it just can't assign fields there. Validation only reads them, so that's fine.",
-          "Why frozen? The same SamplingParams object is shared by the API layer, the engine and the sampler. Immutability means nobody can change it under someone else's feet."
-        ]
-      },
-      "git": {
-        "branch": "b/w1d2-sampling-params",
-        "commits": [
-          "feat(interfaces): add SamplingParams and SequenceStatus",
-          "test(interfaces): validate sampling params and statuses"
-        ],
-        "pr_title": "feat(interfaces): SamplingParams and SequenceStatus (B-W1-D2)",
-        "reviewer": "C",
-        "ci": [
-          "No CI yet: the ci.yml workflow lands on C-W1-D2. Run `pytest -q && ruff check .` locally if they're installed."
-        ],
-        "issue": {
-          "title": "B-W1-D2 · feat(interfaces): SamplingParams and SequenceStatus",
-          "body": "Start folio/interfaces.py.\n\n- [ ] validation tests\n- [ ] six statuses\n\nMilestone: Week 1 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Start `folio/interfaces.py`, the file all three tracks share, with `SamplingParams` and `SequenceStatus`.",
+      "before": [
+        "C's Day 1 PR is merged, so the project installs with one command."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "What is the shape of Qwen2.5-0.5B's embedding table, and what fraction of the model is it?",
-          "a": "[151,936, 896] = 136,134,656 parameters, about 27.6% of the 494,032,768 total."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why does the Qwen2.5-0.5B checkpoint have no `lm_head.weight` tensor?",
-          "a": "It uses tied embeddings: the output projection reuses the input embedding table (transposed). The config says `tie_word_embeddings: true`. This saves 136 M parameters, a big share for a small model."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What happens to sampling if temperature is set to 0 and the code divides logits by it naively?",
-          "a": "Division by zero gives inf/NaN logits and softmax breaks. Samplers special-case T = 0 as greedy (argmax). Folio's SamplingParams treats 0.0 as greedy for exactly this reason."
-        },
-        {
-          "kind": "apply",
-          "q": "With logits [2.0, 1.0, 0.1], which temperature makes the top token about 86% likely: 0.5, 1 or 2?",
-          "a": "0.5 gives 0.864. Temperature 1 gives 0.659 and 2 gives 0.502."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w1d2-sampling-params",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w1d2-sampling-params'"
         }
       ],
-      "feynman": "In `notes/b/W1D2.md`, explain what temperature does to the next-token probabilities, and why `temperature=0` must be treated as a special case in code.",
-      "interview": [
+      "steps": [
         {
-          "q": "What does temperature do in LLM sampling, mathematically?",
-          "a": "It divides the logits by T before softmax: p_i = exp(z_i/T) / Σ_j exp(z_j/T). T < 1 exaggerates differences between logits, so the distribution concentrates on the top tokens (more deterministic). T > 1 compresses them, so the distribution flattens (more diverse). T → 0 approaches argmax (greedy)."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 8,
+          "md": "**Ids become vectors.** The model's first layer is a lookup table with one row per token: shape **[151,936, 896]**. Token id 9707 picks row 9707, a list of 896 numbers. A prompt of T tokens becomes a `[T, 896]` table of numbers. The lookup table alone is 136,134,656 parameters, **27.6% of the whole model**.\n\n**Vectors become scores.** After 24 layers, each position still holds 896 numbers. To predict the next token, the model compares them with every row of the same lookup table, giving **151,936 scores** called [[logits]]. Reusing the table for both ends is called tied embeddings, which is why the checkpoint has no separate `lm_head` weight.\n\n**Scores become probabilities.** [[softmax|Softmax]] turns scores into probabilities: it makes them all positive and makes them add up to 1. Bigger scores win by a lot.\n\n**Temperature.** Dividing the scores by a [[temperature]] T before softmax makes the choice sharper or flatter. For three tokens with scores [2.0, 1.0, 0.1]:\n\n| T | probabilities |\n|---|---|\n| 1.0 | 0.659, 0.242, 0.099 |\n| 0.5 | 0.864, 0.117, 0.019 (sharper) |\n| 2.0 | 0.502, 0.304, 0.194 (flatter) |\n\nAs T gets close to 0, the model always picks the top token: [[greedy-decoding|greedy decoding]]. Folio's correctness tests use greedy, so the same prompt always gives the same answer."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 14,
+          "resource": {
+            "title": "Transformers, the tech behind LLMs | Deep Learning Chapter 5",
+            "author": "3Blue1Brown (YouTube)",
+            "type": "video",
+            "url": "https://www.youtube.com/watch?v=wjZofJX0v4M",
+            "minutes": 14,
+            "what": "12:27–26:03: chapters \"Word embeddings\" (12:27), \"Embeddings beyond words\" (18:25), \"Unembedding\" (20:22) and \"Softmax with temperature\" (22:22). Stop at \"Up next\" (26:03).",
+            "look_for": [
+              "Embeddings as directions in a high-dimensional space (the famous king − man + woman example).",
+              "\"Embeddings beyond words\": after a few layers, a token's vector absorbs context from the text around it.",
+              "Unembedding: the last vector times a matrix gives a score for every vocabulary token.",
+              "The temperature demo: watch how T changes the probability bars."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 18,
+          "prep": [
+            {
+              "title": "Install the project",
+              "cmd": "source .venv/bin/activate\nuv pip install -e \".[dev]\"",
+              "explain": "Installs Folio and its tools from `pyproject.toml`. `-e` (editable) means your code changes take effect without reinstalling. Run this whenever `pyproject.toml` changes.",
+              "expect": "Installed ... packages"
+            }
+          ],
+          "files": [
+            {
+              "path": "folio/interfaces.py",
+              "action": "create",
+              "purpose": "The contract between the three tracks: the shapes of the objects they pass to each other. Today: what a request asks for, and the states it can be in.",
+              "chunks": [
+                {
+                  "title": "Why this file is special",
+                  "lines": [
+                    1,
+                    4
+                  ],
+                  "code": "\"\"\"Shared contracts between Track A (model), Track B (engine) and Track C (serving).\n\nChanging anything here needs a PR approved by all three developers.\n\"\"\"",
+                  "explain": [
+                    "Every track imports it, so changing it can break someone else's code. That's why any change needs all three developers' approval."
+                  ]
+                },
+                {
+                  "title": "Imports",
+                  "lines": [
+                    6,
+                    9
+                  ],
+                  "code": "from __future__ import annotations\n\nimport enum\nfrom dataclasses import dataclass",
+                  "explain": [
+                    "`enum` makes a fixed set of named values. `dataclass` writes the boring parts of a class for you (the constructor, printing, comparing)."
+                  ]
+                },
+                {
+                  "title": "`SamplingParams`: the fields",
+                  "lines": [
+                    12,
+                    21
+                  ],
+                  "code": "@dataclass(frozen=True)\nclass SamplingParams:\n    \"\"\"How to pick tokens and when to stop. Mirrors the OpenAI request fields.\"\"\"\n\n    temperature: float = 1.0  # 0.0 means greedy: always pick the most likely token\n    top_p: float = 1.0  # 1.0 disables nucleus sampling\n    top_k: int = -1  # -1 disables top-k\n    max_tokens: int = 256\n    stop: tuple[str, ...] = ()\n    seed: int | None = None",
+                  "explain": [
+                    "`@dataclass` turns the annotated fields into constructor arguments: `SamplingParams(temperature=0.7)`.",
+                    "`frozen=True` makes objects read-only after creation. A request's settings shouldn't change halfway through generation.",
+                    "The defaults mirror OpenAI's API: temperature 1.0, nucleus sampling and top-k off, up to 256 new tokens, no stop strings, no fixed random seed. `-1` and `1.0` mean \"off\".",
+                    "`stop` is a **tuple**, not a list, because frozen objects should only hold values that can't be changed."
+                  ]
+                },
+                {
+                  "title": "Rejecting bad values",
+                  "lines": [
+                    23,
+                    31
+                  ],
+                  "code": "    def __post_init__(self) -> None:\n        if self.temperature < 0:\n            raise ValueError(f\"temperature must be >= 0, got {self.temperature}\")\n        if not 0 < self.top_p <= 1:\n            raise ValueError(f\"top_p must be in (0, 1], got {self.top_p}\")\n        if self.top_k == 0 or self.top_k < -1:\n            raise ValueError(f\"top_k must be -1 (off) or >= 1, got {self.top_k}\")\n        if self.max_tokens < 1:\n            raise ValueError(f\"max_tokens must be >= 1, got {self.max_tokens}\")",
+                  "explain": [
+                    "A dataclass calls `__post_init__` right after setting the fields. It's the place to validate.",
+                    "Each `if` rejects one impossible value with a `ValueError` and a message saying what was wrong. Track C turns these into HTTP 400 errors in Week 2.",
+                    "`not 0 < self.top_p <= 1` is a chained comparison: top_p must be above 0 and at most 1."
+                  ]
+                },
+                {
+                  "title": "`is_greedy`",
+                  "lines": [
+                    33,
+                    35
+                  ],
+                  "code": "    @property\n    def is_greedy(self) -> bool:\n        return self.temperature == 0",
+                  "explain": [
+                    "`@property` lets you write `params.is_greedy` without brackets, like a field, though it's computed.",
+                    "Temperature 0 means always picking the most likely token: greedy decoding."
+                  ]
+                },
+                {
+                  "title": "`SequenceStatus`: the six states of a request",
+                  "lines": [
+                    38,
+                    50
+                  ],
+                  "code": "class SequenceStatus(enum.Enum):\n    \"\"\"Where a request is in its life. See the state diagram in docs/design.md.\"\"\"\n\n    WAITING = enum.auto()\n    RUNNING = enum.auto()\n    PREEMPTED = enum.auto()\n    FINISHED_STOPPED = enum.auto()\n    FINISHED_LENGTH = enum.auto()\n    FINISHED_ABORTED = enum.auto()\n\n    @property\n    def is_finished(self) -> bool:\n        return self.name.startswith(\"FINISHED_\")",
+                  "explain": [
+                    "`enum.auto()` gives each member a unique value; only the names matter.",
+                    "A request starts `WAITING`, runs (`RUNNING`), may be paused to free memory (`PREEMPTED`, Week 7), and ends in one of three ways: stopped naturally, hit `max_tokens`, or aborted.",
+                    "`is_finished` uses the naming convention: every final state starts with `FINISHED_`."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Shared contracts between Track A (model), Track B (engine) and Track C (serving).\n\nChanging anything here needs a PR approved by all three developers.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport enum\nfrom dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass SamplingParams:\n    \"\"\"How to pick tokens and when to stop. Mirrors the OpenAI request fields.\"\"\"\n\n    temperature: float = 1.0  # 0.0 means greedy: always pick the most likely token\n    top_p: float = 1.0  # 1.0 disables nucleus sampling\n    top_k: int = -1  # -1 disables top-k\n    max_tokens: int = 256\n    stop: tuple[str, ...] = ()\n    seed: int | None = None\n\n    def __post_init__(self) -> None:\n        if self.temperature < 0:\n            raise ValueError(f\"temperature must be >= 0, got {self.temperature}\")\n        if not 0 < self.top_p <= 1:\n            raise ValueError(f\"top_p must be in (0, 1], got {self.top_p}\")\n        if self.top_k == 0 or self.top_k < -1:\n            raise ValueError(f\"top_k must be -1 (off) or >= 1, got {self.top_k}\")\n        if self.max_tokens < 1:\n            raise ValueError(f\"max_tokens must be >= 1, got {self.max_tokens}\")\n\n    @property\n    def is_greedy(self) -> bool:\n        return self.temperature == 0\n\n\nclass SequenceStatus(enum.Enum):\n    \"\"\"Where a request is in its life. See the state diagram in docs/design.md.\"\"\"\n\n    WAITING = enum.auto()\n    RUNNING = enum.auto()\n    PREEMPTED = enum.auto()\n    FINISHED_STOPPED = enum.auto()\n    FINISHED_LENGTH = enum.auto()\n    FINISHED_ABORTED = enum.auto()\n\n    @property\n    def is_finished(self) -> bool:\n        return self.name.startswith(\"FINISHED_\")\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 12,
+          "files": [
+            {
+              "path": "tests/test_interfaces.py",
+              "action": "create",
+              "purpose": "Checks the defaults, the validation and the enum.",
+              "chunks": [
+                {
+                  "title": "Imports",
+                  "lines": [
+                    1,
+                    5
+                  ],
+                  "code": "import dataclasses\n\nimport pytest\n\nfrom folio.interfaces import SamplingParams, SequenceStatus",
+                  "explain": [
+                    "`dataclasses` is imported for its `FrozenInstanceError`."
+                  ]
+                },
+                {
+                  "title": "The defaults",
+                  "lines": [
+                    8,
+                    12
+                  ],
+                  "code": "def test_sampling_defaults():\n    p = SamplingParams()\n    assert (p.temperature, p.top_p, p.top_k, p.max_tokens) == (1.0, 1.0, -1, 256)\n    assert not p.is_greedy\n    assert SamplingParams(temperature=0).is_greedy",
+                  "explain": [
+                    "Comparing a tuple of four fields checks them all in one line."
+                  ]
+                },
+                {
+                  "title": "Every invalid value, in one test",
+                  "lines": [
+                    15,
+                    28
+                  ],
+                  "code": "@pytest.mark.parametrize(\n    \"bad\",\n    [\n        {\"temperature\": -0.1},\n        {\"top_p\": 0},\n        {\"top_p\": 1.5},\n        {\"top_k\": 0},\n        {\"top_k\": -2},\n        {\"max_tokens\": 0},\n    ],\n)\ndef test_sampling_validation(bad):\n    with pytest.raises(ValueError):\n        SamplingParams(**bad)",
+                  "explain": [
+                    "`@pytest.mark.parametrize` runs the same test once per item in the list: six bad values, six test runs.",
+                    "`SamplingParams(**bad)` unpacks the dictionary into keyword arguments, so `{\"top_p\": 0}` becomes `SamplingParams(top_p=0)`."
+                  ]
+                },
+                {
+                  "title": "Frozen really means frozen",
+                  "lines": [
+                    31,
+                    34
+                  ],
+                  "code": "def test_sampling_params_are_frozen():\n    p = SamplingParams()\n    with pytest.raises(dataclasses.FrozenInstanceError):\n        p.temperature = 0.5",
+                  "explain": [
+                    "Assigning to a field must raise `FrozenInstanceError`."
+                  ]
+                },
+                {
+                  "title": "Exactly three finished states",
+                  "lines": [
+                    37,
+                    43
+                  ],
+                  "code": "def test_status_finished():\n    finished = {s for s in SequenceStatus if s.is_finished}\n    assert finished == {\n        SequenceStatus.FINISHED_STOPPED,\n        SequenceStatus.FINISHED_LENGTH,\n        SequenceStatus.FINISHED_ABORTED,\n    }",
+                  "explain": [
+                    "A **set comprehension** collects every status whose `is_finished` is true, then compares it with the expected set. Order doesn't matter in a set."
+                  ]
+                }
+              ],
+              "full": "import dataclasses\n\nimport pytest\n\nfrom folio.interfaces import SamplingParams, SequenceStatus\n\n\ndef test_sampling_defaults():\n    p = SamplingParams()\n    assert (p.temperature, p.top_p, p.top_k, p.max_tokens) == (1.0, 1.0, -1, 256)\n    assert not p.is_greedy\n    assert SamplingParams(temperature=0).is_greedy\n\n\n@pytest.mark.parametrize(\n    \"bad\",\n    [\n        {\"temperature\": -0.1},\n        {\"top_p\": 0},\n        {\"top_p\": 1.5},\n        {\"top_k\": 0},\n        {\"top_k\": -2},\n        {\"max_tokens\": 0},\n    ],\n)\ndef test_sampling_validation(bad):\n    with pytest.raises(ValueError):\n        SamplingParams(**bad)\n\n\ndef test_sampling_params_are_frozen():\n    p = SamplingParams()\n    with pytest.raises(dataclasses.FrozenInstanceError):\n        p.temperature = 0.5\n\n\ndef test_status_finished():\n    finished = {s for s in SequenceStatus if s.is_finished}\n    assert finished == {\n        SequenceStatus.FINISHED_STOPPED,\n        SequenceStatus.FINISHED_LENGTH,\n        SequenceStatus.FINISHED_ABORTED,\n    }\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/test_interfaces.py -q",
+              "explain": "The parametrized test counts as six.",
+              "expect": "9 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W1D2.md`: why `SamplingParams` is frozen, and which status a request is in while it waits for memory."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Untracked files:\n  folio/interfaces.py\n  notes/b/W1D2.md\n  tests/test_interfaces.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/interfaces.py notes/b/W1D2.md tests/test_interfaces.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(interfaces): add SamplingParams and SequenceStatus\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w1d2-sampling-params",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(interfaces): add SamplingParams and SequenceStatus (B-W1-D2)\" --body \"Starts folio/interfaces.py with SamplingParams (validated, frozen) and SequenceStatus (six states, is_finished), with tests.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "What is the shape of Qwen2.5-0.5B's embedding table, and what fraction of the model is it?",
+              "a": "[151,936, 896] = 136,134,656 parameters, about 27.6% of the 494,032,768 total."
+            },
+            {
+              "q": "Why does the Qwen2.5-0.5B checkpoint have no `lm_head.weight` tensor?",
+              "a": "It uses tied embeddings: the output projection reuses the input embedding table (transposed). The config says `tie_word_embeddings: true`. This saves 136 M parameters, a big share for a small model."
+            },
+            {
+              "q": "What happens to sampling if temperature is set to 0 and the code divides logits by it naively?",
+              "a": "Division by zero gives inf/NaN logits and softmax breaks. Samplers special-case T = 0 as greedy (argmax). Folio's SamplingParams treats 0.0 as greedy for exactly this reason."
+            },
+            {
+              "q": "With logits [2.0, 1.0, 0.1], which temperature makes the top token about 86% likely: 0.5, 1 or 2?",
+              "a": "0.5 gives 0.864. Temperature 1 gives 0.659 and 2 gives 0.502."
+            },
+            {
+              "label": "Interview",
+              "q": "What does temperature do in LLM sampling, mathematically?",
+              "a": "It divides the logits by T before softmax: p_i = exp(z_i/T) / Σ_j exp(z_j/T). T < 1 exaggerates differences between logits, so the distribution concentrates on the top tokens (more deterministic). T > 1 compresses them, so the distribution flattens (more diverse). T → 0 approaches argmax (greedy)."
+            }
+          ]
         }
       ],
       "deps": {
@@ -432,176 +656,265 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W1-D3",
       "track": "B",
       "week": 1,
       "day": 3,
-      "title": "Self-attention: Q, K, V and the causal mask",
+      "title": "The Sequence: one request inside the engine",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
-      "shared": true,
       "time": {
-        "learn_min": 20,
-        "build_min": 38
+        "learn_min": 22,
+        "build_min": 36
       },
-      "why": "[[attention|Attention]] is the one operation where tokens exchange information, and it's what the KV cache exists to speed up. Every later component (the KV cache, paged memory, [[batching|batching]] masks) only makes sense once you can picture queries, keys and values moving through it.\n\n**Track B today:** you define `Sequence`, the [[sequence|object that represents one request inside the engine]], and draw its lifecycle.",
-      "explainer": "**Intuition.** Read the sentence \"the fluffy blue creature\". To understand \"creature\", it helps to look back at \"fluffy\" and \"blue\". Attention lets each token ask a question of the earlier tokens and pull in information from the ones that answer best.\n\n**Mechanics, for one head.** Each token's 896-number vector is multiplied by three learned matrices to get three 64-number vectors ([[query-key-value|Q, K, V]]):\n- the **query**: what this token is looking for;\n- the **key**: what this token offers to others;\n- the **value**: the information it passes on if chosen.\n\nFor a 5-token prompt, `q`, `k` and `v` each have shape `[5, 64]`. Then:\n\n```\nscores  = q @ k.T / sqrt(64)        # [5, 5]: how well each query matches each key\nscores  = scores + causal_mask      # -inf above the diagonal: no peeking ahead\nweights = softmax(scores, dim=-1)   # each row sums to 1\nout     = weights @ v               # [5, 64]: a weighted mix of earlier values\n```\n\nThe division by √64 = 8 keeps the scores from growing with the vector size, which would make softmax too peaked.\n\n**The [[causal-mask|causal mask]].** Row *i* of `scores` may only use keys 0…*i*. During generation, later tokens don't exist yet, so the model is trained never to look at them. Entries above the diagonal are set to −∞ before softmax, which turns them into exactly 0 weight.\n\n**Why this matters for Folio.** Look at what a *new* token needs: its own query, plus the keys and values of **every earlier token**. Those earlier keys and values never change. Storing them instead of recomputing them is the [[kv-cache|KV cache]], and storing them efficiently for many users is what most of Folio is about.\n\nQwen2.5-0.5B runs this in 14 heads per layer, across 24 layers. Tomorrow covers how those heads share keys and values.",
-      "eighty_twenty": {
-        "focus": [
-          "Each token makes a query, a key and a value; scores = q·k / √d.",
-          "The causal mask blocks attention to later tokens (−∞ → weight 0).",
-          "A new token needs every earlier token's K and V, which is why caching them pays off."
-        ],
-        "skip": [
-          "Cross-attention (used in translation models, not in Qwen).",
-          "Multiple heads (tomorrow).",
-          "How Q/K/V matrices are trained."
-        ]
-      },
-      "resource": {
-        "title": "Attention in transformers, step-by-step | Deep Learning Chapter 6",
-        "author": "3Blue1Brown (YouTube)",
-        "type": "video",
-        "url": "https://www.youtube.com/watch?v=eMlx5fFNoYc",
-        "locator": "1:39–15:44: chapters \"Motivating examples\" (1:39), \"The attention pattern\" (4:29), \"Masking\" (11:08), \"Context size\" (12:42) and \"Values\" (13:10). Stop at \"Counting parameters\" (15:44).",
-        "minutes": 14,
-        "focus": [
-          "The attention pattern grid (4:29): queries down one side, keys along the other.",
-          "Why scores are divided by the square root of the key dimension.",
-          "Masking (11:08): setting future entries to −∞ before softmax.",
-          "Context size (12:42): the pattern grows with the square of the context length."
-        ],
-        "skip": [
-          "Counting parameters (15:44) and everything after it.",
-          "The recap of embeddings (0:00–1:39)."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Chapter list from the video's description (fetched from youtube.com); video length 26 min."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/interfaces.py",
-            "action": "edit",
-            "note": "add Sequence"
-          },
-          {
-            "path": "tests/test_interfaces.py",
-            "action": "edit"
-          },
-          {
-            "path": "docs/design.md",
-            "action": "create",
-            "note": "engine section: lifecycle diagram"
-          }
-        ],
-        "signatures": "@dataclass\nclass Sequence:\n    request_id: str\n    prompt_token_ids: list[int]\n    sampling_params: SamplingParams\n    output_token_ids: list[int] = field(default_factory=list)\n    status: SequenceStatus = SequenceStatus.WAITING\n    block_table: list[int] = field(default_factory=list)\n    arrival_time: float = field(default_factory=time.monotonic)\n    first_token_time: float | None = None\n    finish_time: float | None = None\n    num_preemptions: int = 0\n    ttft_slo_s: float | None = None\n    tpot_slo_s: float | None = None",
-        "tasks": [
-          {
-            "id": "seq",
-            "text": "Add the `Sequence` dataclass to `folio/interfaces.py` (starter).",
-            "minutes": 8
-          },
-          {
-            "id": "diagram",
-            "text": "Create `docs/design.md` with an *Engine* section containing a Mermaid state diagram of the six statuses and the moves between them.",
-            "minutes": 12
-          },
-          {
-            "id": "tests",
-            "text": "Add tests: default status, independent default lists, monotonic arrival times.",
-            "minutes": 12
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR.",
-            "minutes": 4
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/interfaces.py (additions)",
-            "lang": "python",
-            "code": "import time\nfrom dataclasses import dataclass, field\n\n\n@dataclass\nclass Sequence:\n    \"\"\"One request in flight. Owned by Track B; read by A (token ids) and C (status, timing).\"\"\"\n    request_id: str\n    prompt_token_ids: list[int]\n    sampling_params: SamplingParams\n    output_token_ids: list[int] = field(default_factory=list)\n    status: SequenceStatus = SequenceStatus.WAITING\n    block_table: list[int] = field(default_factory=list)      # physical KV block ids (Week 6)\n    arrival_time: float = field(default_factory=time.monotonic)\n    first_token_time: float | None = None\n    finish_time: float | None = None\n    num_preemptions: int = 0\n    # TODO: ttft_slo_s and tpot_slo_s (float | None, default None) for Week 10 scheduling policies\n"
-          },
-          {
-            "path": "docs/design.md (start)",
-            "lang": "markdown",
-            "code": "# Folio design notes\n\n## Engine (Track B)\n\n### Request lifecycle\n\n```mermaid\nstateDiagram-v2\n    [*] --> WAITING: add_request\n    WAITING --> RUNNING: admitted (blocks available)\n    RUNNING --> PREEMPTED: memory needed by others\n    PREEMPTED --> RUNNING: re-prefill\n    %% TODO: the three FINISHED_* transitions, and aborts from WAITING / PREEMPTED\n```\n"
-          }
-        ],
-        "acceptance": [
-          "`Sequence(request_id=\"r\", prompt_token_ids=[1, 2], sampling_params=SamplingParams())` works with every other field defaulted.",
-          "Two sequences never share an `output_token_ids` or `block_table` list.",
-          "The state diagram renders on GitHub and shows all six statuses.",
-          "CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_sequence_defaults",
-            "cases": "status WAITING, empty outputs and block table, `first_token_time is None`."
-          },
-          {
-            "name": "test_default_lists_are_independent",
-            "cases": "Append to one sequence's `output_token_ids`; the other's stays empty."
-          },
-          {
-            "name": "test_arrival_time_monotonic",
-            "cases": "Create two sequences one after the other: `s2.arrival_time >= s1.arrival_time`."
-          }
-        ],
-        "hints": [
-          "`field(default_factory=list)` creates a new list per instance. A plain `= []` default would be shared by every Sequence, a classic Python bug (dataclasses refuse it for exactly that reason).",
-          "Use `time.monotonic()`, not `time.time()`: wall-clock time can jump (NTP adjustments), which would corrupt latency measurements."
-        ]
-      },
-      "git": {
-        "branch": "b/w1d3-sequence-dataclass",
-        "commits": [
-          "feat(interfaces): add Sequence dataclass",
-          "docs(engine): add request lifecycle diagram"
-        ],
-        "pr_title": "feat(interfaces): Sequence dataclass and lifecycle diagram (B-W1-D3)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W1-D3 · feat(interfaces): Sequence dataclass and lifecycle diagram",
-          "body": "Add Sequence to folio/interfaces.py and the lifecycle diagram to docs/design.md.\n\n- [ ] defaults tested\n- [ ] diagram renders\n\nMilestone: Week 1 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Add the `Sequence` class every track uses, and draw the request lifecycle in `docs/design.md`.",
+      "before": [
+        "Your `interfaces.py` PR from yesterday is merged."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "For a 5-token prompt and one head of size 64, what are the shapes of q, the score matrix and the output?",
-          "a": "q is [5, 64]; scores are [5, 5]; the output is [5, 64]."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why are the scores divided by √64 before softmax?",
-          "a": "Dot products of 64-dimensional vectors grow in magnitude with the dimension. Without scaling, softmax would saturate (one weight near 1, the rest near 0), which hurts learning and makes attention brittle. Dividing by √d keeps the variance of the scores roughly constant."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What would happen at inference if the causal mask were left out?",
-          "a": "During prefill, each prompt token would attend to tokens after it, which the model never saw in training, so its hidden states (and its cached K/V) would be wrong. Outputs would degrade and stop matching the reference implementation."
-        },
-        {
-          "kind": "apply",
-          "q": "When generating token number 101, which keys and values does attention need?",
-          "a": "The new token's own K and V plus those of all 100 earlier tokens, in every layer and every KV head. The earlier 100 are unchanged since they were computed, so they can come from a cache."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w1d3-sequence",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w1d3-sequence'"
         }
       ],
-      "feynman": "In `notes/b/W1D3.md`, explain how attention uses the keys and values of earlier tokens, and which fields of `Sequence` will eventually point at where those keys and values are stored.",
-      "interview": [
+      "steps": [
         {
-          "q": "Walk me through scaled dot-product attention.",
-          "a": "Project each token to a query, key and value. Compute scores QKᵀ/√d_k, add a causal mask (−∞ above the diagonal) for autoregressive models, apply softmax row-wise to get attention weights, and multiply by V to get a weighted mix of values. The cost is quadratic in sequence length for prefill; during decode, each new query attends over all cached keys, so cost is linear in context per step."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 8,
+          "md": "**The idea.** In \"the fluffy blue creature\", understanding \"creature\" is easier if you look back at \"fluffy\" and \"blue\". [[attention|Attention]] lets each token look back at earlier tokens and pull in information from the ones that matter.\n\n**Three vectors per token.** Each token's 896 numbers are multiplied by three learned matrices, giving three 64-number vectors ([[query-key-value|Q, K and V]]):\n- the **query**: what this token is looking for;\n- the **key**: what this token offers;\n- the **value**: the information it passes on.\n\n**The calculation, for a 5-token prompt** (each of q, k, v has shape `[5, 64]`):\n\n```\nscores  = q @ k.T / sqrt(64)     # [5, 5]: how well each query matches each key\nscores  = add the causal mask    # -inf above the diagonal: no looking ahead\nweights = softmax(scores)        # each row adds up to 1\nout     = weights @ v            # [5, 64]: a weighted mix of the values\n```\n\nDividing by √64 = 8 keeps the scores from growing with the vector size.\n\n**The [[causal-mask|causal mask]].** Token i may only look at tokens 0 to i, because later tokens don't exist yet when it's generated. Setting future scores to −∞ makes softmax give them exactly 0 weight.\n\n**Why this matters for Folio.** A new token needs its own query plus the keys and values of **every earlier token**, and those never change. Keeping them in memory instead of recomputing them is the [[kv-cache|KV cache]]. Fitting many users' KV caches into limited memory is what Folio is about."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 14,
+          "resource": {
+            "title": "Attention in transformers, step-by-step | Deep Learning Chapter 6",
+            "author": "3Blue1Brown (YouTube)",
+            "type": "video",
+            "url": "https://www.youtube.com/watch?v=eMlx5fFNoYc",
+            "minutes": 14,
+            "what": "1:39–15:44: chapters \"Motivating examples\" (1:39), \"The attention pattern\" (4:29), \"Masking\" (11:08), \"Context size\" (12:42) and \"Values\" (13:10). Stop at \"Counting parameters\" (15:44).",
+            "look_for": [
+              "The attention pattern grid (4:29): queries down one side, keys along the other.",
+              "Why scores are divided by the square root of the key dimension.",
+              "Masking (11:08): setting future entries to −∞ before softmax.",
+              "Context size (12:42): the pattern grows with the square of the context length."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 18,
+          "files": [
+            {
+              "path": "docs/design.md",
+              "action": "create",
+              "purpose": "The design document you'll grow all project. Today: the request lifecycle as a diagram.",
+              "chunks": [
+                {
+                  "title": "The lifecycle diagram",
+                  "lines": [
+                    1,
+                    23
+                  ],
+                  "code": "# Folio design notes\n\n## Engine (Track B)\n\n### Request lifecycle\n\nEvery request is a `Sequence` (in `folio/interfaces.py`) with one of six statuses.\n\n```mermaid\nstateDiagram-v2\n    [*] --> WAITING: add_request\n    WAITING --> RUNNING: admitted (memory available)\n    RUNNING --> PREEMPTED: memory needed by others\n    PREEMPTED --> RUNNING: re-admitted (prefill again)\n    RUNNING --> FINISHED_STOPPED: end-of-sequence or stop string\n    RUNNING --> FINISHED_LENGTH: reached max_tokens\n    WAITING --> FINISHED_ABORTED: client disconnected\n    RUNNING --> FINISHED_ABORTED: client disconnected\n    PREEMPTED --> FINISHED_ABORTED: client disconnected\n    FINISHED_STOPPED --> [*]\n    FINISHED_LENGTH --> [*]\n    FINISHED_ABORTED --> [*]\n```",
+                  "explain": [
+                    "A ```` ```mermaid ```` code block is drawn as a diagram on GitHub. `stateDiagram-v2` draws states and arrows.",
+                    "`[*]` is the start or end point. Each line `A --> B: label` is an arrow labelled with what causes it.",
+                    "Aborts can happen in three states (waiting, running, preempted), because a user can disconnect at any time."
+                  ]
+                }
+              ],
+              "full": "# Folio design notes\n\n## Engine (Track B)\n\n### Request lifecycle\n\nEvery request is a `Sequence` (in `folio/interfaces.py`) with one of six statuses.\n\n```mermaid\nstateDiagram-v2\n    [*] --> WAITING: add_request\n    WAITING --> RUNNING: admitted (memory available)\n    RUNNING --> PREEMPTED: memory needed by others\n    PREEMPTED --> RUNNING: re-admitted (prefill again)\n    RUNNING --> FINISHED_STOPPED: end-of-sequence or stop string\n    RUNNING --> FINISHED_LENGTH: reached max_tokens\n    WAITING --> FINISHED_ABORTED: client disconnected\n    RUNNING --> FINISHED_ABORTED: client disconnected\n    PREEMPTED --> FINISHED_ABORTED: client disconnected\n    FINISHED_STOPPED --> [*]\n    FINISHED_LENGTH --> [*]\n    FINISHED_ABORTED --> [*]\n```\n"
+            },
+            {
+              "path": "folio/interfaces.py",
+              "action": "edit",
+              "purpose": "You add `Sequence` at the end, and two imports at the top.",
+              "chunks": [
+                {
+                  "title": "New imports",
+                  "lines": [
+                    8,
+                    10
+                  ],
+                  "code": "import enum\nimport time\nfrom dataclasses import dataclass, field",
+                  "explain": [
+                    "`time` gives `time.monotonic()`, a clock that never jumps backwards (unlike the wall clock, which can change for daylight saving). Good for measuring durations.",
+                    "`field` customizes a dataclass field; you need it for default lists."
+                  ]
+                },
+                {
+                  "title": "`Sequence`: the fields",
+                  "lines": [
+                    54,
+                    69
+                  ],
+                  "code": "@dataclass\nclass Sequence:\n    \"\"\"One request in flight. Owned by Track B; read by A (token ids) and C (status, timing).\"\"\"\n\n    request_id: str\n    prompt_token_ids: list[int]\n    sampling_params: SamplingParams\n    output_token_ids: list[int] = field(default_factory=list)\n    status: SequenceStatus = SequenceStatus.WAITING\n    block_table: list[int] = field(default_factory=list)  # physical KV block ids (Week 6)\n    arrival_time: float = field(default_factory=time.monotonic)\n    first_token_time: float | None = None\n    finish_time: float | None = None\n    num_preemptions: int = 0\n    ttft_slo_s: float | None = None  # latency targets used by Week 9's scheduling policies\n    tpot_slo_s: float | None = None",
+                  "explain": [
+                    "Not frozen: the engine updates a sequence every step (new tokens, new status).",
+                    "The first three fields are required: an id, the prompt as token ids, and the sampling settings.",
+                    "`field(default_factory=list)` gives **each** sequence its own new empty list. Writing `= []` would make every sequence share one list, a classic Python bug (and dataclasses refuse it).",
+                    "`block_table` will hold which memory blocks store this sequence's KV cache (Week 6).",
+                    "`arrival_time` is stamped automatically when the sequence is created; `first_token_time` and `finish_time` are filled in by the engine. Track C computes TTFT and latency from these.",
+                    "`num_preemptions` counts how often it was paused for memory; the two SLO fields are latency targets used in Week 9."
+                  ]
+                },
+                {
+                  "title": "`num_tokens`",
+                  "lines": [
+                    71,
+                    74
+                  ],
+                  "code": "    @property\n    def num_tokens(self) -> int:\n        \"\"\"Prompt plus everything generated so far.\"\"\"\n        return len(self.prompt_token_ids) + len(self.output_token_ids)",
+                  "explain": [
+                    "The current length: prompt plus everything generated so far. The KV cache grows with it."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Shared contracts between Track A (model), Track B (engine) and Track C (serving).\n\nChanging anything here needs a PR approved by all three developers.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport enum\nimport time\nfrom dataclasses import dataclass, field\n\n\n@dataclass(frozen=True)\nclass SamplingParams:\n    \"\"\"How to pick tokens and when to stop. Mirrors the OpenAI request fields.\"\"\"\n\n    temperature: float = 1.0  # 0.0 means greedy: always pick the most likely token\n    top_p: float = 1.0  # 1.0 disables nucleus sampling\n    top_k: int = -1  # -1 disables top-k\n    max_tokens: int = 256\n    stop: tuple[str, ...] = ()\n    seed: int | None = None\n\n    def __post_init__(self) -> None:\n        if self.temperature < 0:\n            raise ValueError(f\"temperature must be >= 0, got {self.temperature}\")\n        if not 0 < self.top_p <= 1:\n            raise ValueError(f\"top_p must be in (0, 1], got {self.top_p}\")\n        if self.top_k == 0 or self.top_k < -1:\n            raise ValueError(f\"top_k must be -1 (off) or >= 1, got {self.top_k}\")\n        if self.max_tokens < 1:\n            raise ValueError(f\"max_tokens must be >= 1, got {self.max_tokens}\")\n\n    @property\n    def is_greedy(self) -> bool:\n        return self.temperature == 0\n\n\nclass SequenceStatus(enum.Enum):\n    \"\"\"Where a request is in its life. See the state diagram in docs/design.md.\"\"\"\n\n    WAITING = enum.auto()\n    RUNNING = enum.auto()\n    PREEMPTED = enum.auto()\n    FINISHED_STOPPED = enum.auto()\n    FINISHED_LENGTH = enum.auto()\n    FINISHED_ABORTED = enum.auto()\n\n    @property\n    def is_finished(self) -> bool:\n        return self.name.startswith(\"FINISHED_\")\n\n\n@dataclass\nclass Sequence:\n    \"\"\"One request in flight. Owned by Track B; read by A (token ids) and C (status, timing).\"\"\"\n\n    request_id: str\n    prompt_token_ids: list[int]\n    sampling_params: SamplingParams\n    output_token_ids: list[int] = field(default_factory=list)\n    status: SequenceStatus = SequenceStatus.WAITING\n    block_table: list[int] = field(default_factory=list)  # physical KV block ids (Week 6)\n    arrival_time: float = field(default_factory=time.monotonic)\n    first_token_time: float | None = None\n    finish_time: float | None = None\n    num_preemptions: int = 0\n    ttft_slo_s: float | None = None  # latency targets used by Week 9's scheduling policies\n    tpot_slo_s: float | None = None\n\n    @property\n    def num_tokens(self) -> int:\n        \"\"\"Prompt plus everything generated so far.\"\"\"\n        return len(self.prompt_token_ids) + len(self.output_token_ids)\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 10,
+          "files": [
+            {
+              "path": "tests/test_interfaces.py",
+              "action": "edit",
+              "purpose": "You add three tests for `Sequence`, and import it at the top.",
+              "chunks": [
+                {
+                  "title": "The new import",
+                  "lines": [
+                    5,
+                    5
+                  ],
+                  "code": "from folio.interfaces import SamplingParams, Sequence, SequenceStatus",
+                  "explain": [
+                    "`Sequence` joins the import line."
+                  ]
+                },
+                {
+                  "title": "A helper and three tests",
+                  "lines": [
+                    46,
+                    67
+                  ],
+                  "code": "def make_seq(request_id: str = \"r\") -> Sequence:\n    return Sequence(request_id, prompt_token_ids=[1, 2], sampling_params=SamplingParams())\n\n\ndef test_sequence_defaults():\n    s = make_seq()\n    assert s.status is SequenceStatus.WAITING\n    assert s.output_token_ids == [] and s.block_table == []\n    assert s.first_token_time is None\n    assert s.num_tokens == 2\n\n\ndef test_default_lists_are_independent():\n    a, b = make_seq(\"a\"), make_seq(\"b\")\n    a.output_token_ids.append(7)\n    assert b.output_token_ids == []\n    assert a.num_tokens == 3\n\n\ndef test_arrival_time_monotonic():\n    first, second = make_seq(\"1\"), make_seq(\"2\")\n    assert second.arrival_time >= first.arrival_time",
+                  "explain": [
+                    "`make_seq` builds a small sequence so each test doesn't repeat the constructor.",
+                    "`test_sequence_defaults` checks the starting state: waiting, empty lists, no timings, 2 tokens.",
+                    "`test_default_lists_are_independent` appends to one sequence's list and checks the other's is still empty: the `default_factory` bug check.",
+                    "`test_arrival_time_monotonic`: a sequence created later never has an earlier arrival time."
+                  ]
+                }
+              ],
+              "full": "import dataclasses\n\nimport pytest\n\nfrom folio.interfaces import SamplingParams, Sequence, SequenceStatus\n\n\ndef test_sampling_defaults():\n    p = SamplingParams()\n    assert (p.temperature, p.top_p, p.top_k, p.max_tokens) == (1.0, 1.0, -1, 256)\n    assert not p.is_greedy\n    assert SamplingParams(temperature=0).is_greedy\n\n\n@pytest.mark.parametrize(\n    \"bad\",\n    [\n        {\"temperature\": -0.1},\n        {\"top_p\": 0},\n        {\"top_p\": 1.5},\n        {\"top_k\": 0},\n        {\"top_k\": -2},\n        {\"max_tokens\": 0},\n    ],\n)\ndef test_sampling_validation(bad):\n    with pytest.raises(ValueError):\n        SamplingParams(**bad)\n\n\ndef test_sampling_params_are_frozen():\n    p = SamplingParams()\n    with pytest.raises(dataclasses.FrozenInstanceError):\n        p.temperature = 0.5\n\n\ndef test_status_finished():\n    finished = {s for s in SequenceStatus if s.is_finished}\n    assert finished == {\n        SequenceStatus.FINISHED_STOPPED,\n        SequenceStatus.FINISHED_LENGTH,\n        SequenceStatus.FINISHED_ABORTED,\n    }\n\n\ndef make_seq(request_id: str = \"r\") -> Sequence:\n    return Sequence(request_id, prompt_token_ids=[1, 2], sampling_params=SamplingParams())\n\n\ndef test_sequence_defaults():\n    s = make_seq()\n    assert s.status is SequenceStatus.WAITING\n    assert s.output_token_ids == [] and s.block_table == []\n    assert s.first_token_time is None\n    assert s.num_tokens == 2\n\n\ndef test_default_lists_are_independent():\n    a, b = make_seq(\"a\"), make_seq(\"b\")\n    a.output_token_ids.append(7)\n    assert b.output_token_ids == []\n    assert a.num_tokens == 3\n\n\ndef test_arrival_time_monotonic():\n    first, second = make_seq(\"1\"), make_seq(\"2\")\n    assert second.arrival_time >= first.arrival_time\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/test_interfaces.py -q",
+              "expect": "12 passed",
+              "explain": "Yesterday's 9 plus today's 3."
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            },
+            {
+              "title": "Look at the diagram",
+              "cmd": "",
+              "explain": "After pushing, open `docs/design.md` on GitHub (in your branch). The diagram should show all six states."
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 8,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W1D3.md`: which fields of `Sequence` Track C will use, and why `default_factory` matters."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   folio/interfaces.py\n  modified:   tests/test_interfaces.py\nUntracked files:\n  docs/design.md\n  notes/b/W1D3.md"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/interfaces.py tests/test_interfaces.py docs/design.md notes/b/W1D3.md",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(interfaces): add Sequence and the request lifecycle diagram\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w1d3-sequence",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(interfaces): add Sequence and the request lifecycle diagram (B-W1-D3)\" --body \"Adds Sequence to folio/interfaces.py (independent default lists, monotonic arrival time) and the request lifecycle diagram in docs/design.md.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "For a 5-token prompt and one head of size 64, what are the shapes of q, the score matrix and the output?",
+              "a": "q is [5, 64]; scores are [5, 5]; the output is [5, 64]."
+            },
+            {
+              "q": "Why are the scores divided by √64 before softmax?",
+              "a": "Dot products of 64-dimensional vectors grow in magnitude with the dimension. Without scaling, softmax would saturate (one weight near 1, the rest near 0), which hurts learning and makes attention brittle. Dividing by √d keeps the variance of the scores roughly constant."
+            },
+            {
+              "q": "What would happen at inference if the causal mask were left out?",
+              "a": "During prefill, each prompt token would attend to tokens after it, which the model never saw in training, so its hidden states (and its cached K/V) would be wrong. Outputs would degrade and stop matching the reference implementation."
+            },
+            {
+              "q": "When generating token number 101, which keys and values does attention need?",
+              "a": "The new token's own K and V plus those of all 100 earlier tokens, in every layer and every KV head. The earlier 100 are unchanged since they were computed, so they can come from a cache."
+            },
+            {
+              "label": "Interview",
+              "q": "Walk me through scaled dot-product attention.",
+              "a": "Project each token to a query, key and value. Compute scores QKᵀ/√d_k, add a causal mask (−∞ above the diagonal) for autoregressive models, apply softmax row-wise to get attention weights, and multiply by V to get a weighted mix of values. The cost is quadratic in sequence length for prefill; during decode, each new query attends over all cached keys, so cost is linear in context per step."
+            }
+          ]
         }
       ],
       "deps": {
@@ -628,166 +941,287 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W1-D4",
       "track": "B",
       "week": 1,
       "day": 4,
-      "title": "Multi-head and grouped-query attention; the decoder block",
+      "title": "The contracts: how the three tracks plug together",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
-      "shared": true,
       "time": {
-        "learn_min": 20,
+        "learn_min": 18,
         "build_min": 38
       },
-      "why": "Qwen2.5-0.5B uses 14 query heads but only 2 key/value heads. That single design choice ([[gqa|grouped-query attention]]) shrinks the KV cache 7×, and it's why serving many users on a small device is possible at all. Today you also see how attention fits into a full [[transformer-block|decoder block]].\n\n**Track B today:** you finish the first draft of `interfaces.py`: what the scheduler hands the model each step, what the engine reports back, and the protocols each track implements.",
-      "explainer": "**Many heads.** One attention pattern can only capture one kind of relationship at a time. So each layer runs several heads in parallel, each with its own projections, on its own 64-number slice: Qwen2.5-0.5B has 896 ÷ 64 = **14 query heads** per layer. Their outputs are concatenated back to 896 numbers and mixed by an output matrix (`o_proj`).\n\n**Sharing keys and values.** In plain [[mha|multi-head attention]], every head also has its own keys and values. But K and V are exactly what the KV cache stores, so each extra KV head costs memory for every token of every user. GQA lets groups of query heads share one K/V head:\n\n| Variant | Query heads | KV heads | KV cache per token (Qwen2.5-0.5B, [[fp16|FP16]]) |\n|---|---|---|---|\n| MHA | 14 | 14 | 86,016 B |\n| **GQA (actual)** | **14** | **2** | **12,288 B** |\n| MQA (all share one) | 14 | 1 | 6,144 B |\n\nEach of Qwen's 2 KV heads serves a group of 7 query heads. In code, the 2 K/V heads are repeated 7 times (`repeat_kv`) so every query head has a partner. Studies (the GQA paper, Llama 2) found GQA keeps quality close to MHA, while MQA can lose some.\n\n**The decoder block.** One layer of Qwen2 is:\n\n```\nh = x + Attention(RMSNorm(x))      # tokens exchange information\ny = h + MLP(RMSNorm(h))            # each token is processed on its own\n```\n\nThe `x + …` additions are [[residual-connection|residual connections]]: each sub-layer adds a correction to the stream instead of replacing it. [[rmsnorm|RMSNorm]] rescales each vector before the sub-layer. The MLP ([[swiglu|SwiGLU]]) widens each token to 4,864 numbers and back.\n\n**Real parameter counts per block:** attention 1,836,160 (q/o 802,816 each, k/v 114,688 each, plus biases on q, k and v), MLP 13,074,432, norms 1,792: **14,912,384** in total, × 24 blocks = 357.9 M. The MLP holds 88% of each block.",
-      "eighty_twenty": {
-        "focus": [
-          "14 query heads, 2 KV heads: each KV head serves 7 query heads.",
-          "Fewer KV heads → proportionally smaller KV cache (7× vs MHA here).",
-          "Block = x + Attn(Norm(x)), then + MLP(Norm(·)); 24 blocks."
-        ],
-        "skip": [
-          "The GQA paper's uptraining recipe (how MHA checkpoints are converted).",
-          "Multi-head latent attention and other newer variants.",
-          "The code examples section of today's reading."
-        ]
-      },
-      "resource": {
-        "title": "Grouped-Query Attention (GQA): bonus material for Build a Large Language Model (From Scratch)",
-        "author": "Sebastian Raschka (GitHub: LLMs-from-scratch)",
-        "type": "article",
-        "url": "https://github.com/rasbt/LLMs-from-scratch/blob/main/ch04/04_gqa/README.md",
-        "locator": "Sections \"Introduction\" and \"GQA Memory Savings\" (including the memory-estimator output and the plot). Stop at \"GQA Code Examples\".",
-        "minutes": 10,
-        "focus": [
-          "The figure: 6 query heads grouped onto 3 KV heads.",
-          "The KV storage formula. Plug in Qwen2.5-0.5B's numbers (2 KV heads, head_dim 64, 24 layers) and check you get 12,288 bytes per token.",
-          "Why MQA (one KV group) saves the most memory but can hurt quality.",
-          "The plot: how the savings grow with context length."
-        ],
-        "skip": [
-          "\"GQA Code Examples\" and the scripts.",
-          "The 8B-model example numbers (look at the ratio, not the absolute sizes)."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the README from GitHub; headings Introduction, GQA Memory Savings, GQA Code Examples; ~840 words."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/interfaces.py",
-            "action": "edit",
-            "note": "SchedulerOutput, RequestOutput, protocols"
-          },
-          {
-            "path": "tests/test_interfaces.py",
-            "action": "edit"
-          }
-        ],
-        "signatures": "@dataclass class SchedulerOutput: seqs, is_prefill, num_batched_tokens, preempted\n@dataclass class RequestOutput: request_id, new_token_ids, delta_text, finished, finish_reason\nclass ModelRunner(Protocol): def execute(self, sched) -> list[int]\nclass Engine(Protocol): add_request, step, abort, has_unfinished\nclass EngineClient(Protocol): generate (async iterator), abort",
-        "tasks": [
-          {
-            "id": "dataclasses",
-            "text": "Add `SchedulerOutput` and `RequestOutput` (starter).",
-            "minutes": 8
-          },
-          {
-            "id": "protocols",
-            "text": "Add the `ModelRunner`, `Engine` and `EngineClient` protocols with docstrings.",
-            "minutes": 10
-          },
-          {
-            "id": "tests",
-            "text": "Write a test that a tiny class with an `execute` method passes as a `ModelRunner` for a type checker and at runtime (use `typing.runtime_checkable`).",
-            "minutes": 10
-          },
-          {
-            "id": "review",
-            "text": "Read the whole file top to bottom. Post three open questions on the PR for A and C to answer on Day 6.",
-            "minutes": 6
-          },
-          {
-            "id": "ship",
-            "text": "Commit, push, open the PR (reviewer: C; tag A as well).",
-            "minutes": 4
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/interfaces.py (additions)",
-            "lang": "python",
-            "code": "from collections.abc import AsyncIterator\nfrom typing import Protocol\n\nimport torch\n\n\n@dataclass\nclass SchedulerOutput:\n    \"\"\"The scheduler's decision for one engine step.\"\"\"\n    seqs: list[Sequence]                  # sequences that run this step, in batch order\n    is_prefill: bool                      # prefill steps and decode steps run separately\n    num_batched_tokens: int\n    preempted: list[Sequence] = field(default_factory=list)\n\n\n@dataclass\nclass RequestOutput:\n    \"\"\"What the engine reports per request per step; what Track C streams.\"\"\"\n    request_id: str\n    new_token_ids: list[int]\n    delta_text: str\n    finished: bool\n    finish_reason: str | None = None      # \"stop\" | \"length\" | \"abort\" | None\n\n\nclass ModelRunner(Protocol):\n    \"\"\"Track A. The FakeModelRunner (B-W2-D2) implements the same protocol.\"\"\"\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        \"\"\"Run one forward pass for sched.seqs and return one new token id per sequence.\"\"\"\n        ...\n    # forward(input_ids, positions, kv_cache, attn_metadata) is added by Track A in Week 5,\n    # together with AttnMetadata and KVCacheStore.\n\n\nclass Engine(Protocol):\n    \"\"\"Track B. Synchronous: one step() is one forward pass.\"\"\"\n    def add_request(self, request_id: str, prompt_token_ids: list[int],\n                    params: SamplingParams, arrival_time: float | None = None) -> None: ...\n    def step(self) -> list[RequestOutput]: ...\n    def abort(self, request_id: str) -> None: ...\n    def has_unfinished(self) -> bool: ...\n\n\nclass EngineClient(Protocol):\n    \"\"\"Track C. The async face of the engine used by the HTTP server.\"\"\"\n    def generate(self, request_id: str, prompt: str,\n                 params: SamplingParams) -> AsyncIterator[RequestOutput]: ...\n    async def abort(self, request_id: str) -> None: ...\n"
-          }
-        ],
-        "acceptance": [
-          "`interfaces.py` has SamplingParams, SequenceStatus, Sequence, SchedulerOutput, RequestOutput, ModelRunner, Engine and EngineClient, each with a docstring.",
-          "`isinstance(DummyRunner(), ModelRunner)` is True with `@runtime_checkable`.",
-          "Three open questions are posted on the PR. CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_model_runner_protocol",
-            "cases": "A class with only `execute(self, sched)` passes `isinstance(..., ModelRunner)`; a class without it fails."
-          },
-          {
-            "name": "test_request_output_defaults",
-            "cases": "`finish_reason` defaults to None."
-          }
-        ],
-        "hints": [
-          "A `Protocol` is structural typing: any class with matching methods satisfies it, without inheriting. That's what lets fakes and real implementations be swapped freely.",
-          "`@runtime_checkable` only checks that the method names exist, not their signatures. Tests still need to call the methods."
-        ]
-      },
-      "git": {
-        "branch": "b/w1d4-interfaces-protocols",
-        "commits": [
-          "feat(interfaces): add SchedulerOutput, RequestOutput and engine protocols",
-          "test(interfaces): check protocol conformance"
-        ],
-        "pr_title": "feat(interfaces): scheduler output and track protocols (B-W1-D4)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W1-D4 · feat(interfaces): scheduler output and track protocols",
-          "body": "Complete the first draft of folio/interfaces.py.\n\n- [ ] protocols with docstrings\n- [ ] 3 open questions posted for Day 6\n\nMilestone: Week 1 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Finish `interfaces.py` with the step result types and the three protocols each track implements.",
+      "before": [
+        "Your `Sequence` PR is merged."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "How many query heads and KV heads does Qwen2.5-0.5B have, and what is the group size?",
-          "a": "14 query heads, 2 KV heads, so groups of 7 query heads share each KV head."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why does reducing KV heads save memory during inference but not reduce the number of attention patterns?",
-          "a": "Only K and V are cached, and their size is proportional to the number of KV heads. Each query head still computes its own attention pattern (its own query against the shared keys), so there are still 14 patterns per layer."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What breaks if `repeat_kv` repeats the KV heads in the wrong order (interleaved instead of grouped)?",
-          "a": "Query heads would be paired with the wrong KV head (e.g. query head 1 with KV head 1 instead of 0). The pretrained weights expect heads 0–6 to use KV head 0 and 7–13 to use KV head 1, so attention outputs and logits would stop matching Hugging Face."
-        },
-        {
-          "kind": "apply",
-          "q": "How large would Qwen2.5-0.5B's KV cache be per token if it used full MHA?",
-          "a": "2 × 24 layers × 14 heads × 64 × 2 bytes = 86,016 bytes, 7× the actual 12,288."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w1d4-protocols",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w1d4-protocols'"
         }
       ],
-      "feynman": "In `notes/b/W1D4.md`, explain grouped-query attention briefly, then explain what a `Protocol` is and why fakes make it possible for three people to build in parallel.",
-      "interview": [
+      "steps": [
         {
-          "q": "What is grouped-query attention and why do modern LLMs use it?",
-          "a": "GQA lets groups of query heads share a single key/value head. Attention patterns are still computed per query head, but only the shared K and V are stored, so the KV cache shrinks by the group factor (7× for Qwen2.5-0.5B: 14 query heads, 2 KV heads). Since decode is memory-bandwidth-bound and KV memory limits batch size, this directly increases throughput and concurrent users, with little quality loss compared with MHA."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 8,
+          "md": "**Today's question:** how much memory does one token cost? That number decides how many users Folio can serve at once.\n\n**What gets stored.** When the model reads a token, every layer turns it into a **key** and a **value** for each KV head. Every later token looks back at them, so Folio keeps them in memory instead of recomputing them. That memory is the [[kv-cache|KV cache]].\n\n**Count the numbers for one token:**\n\n| | |\n|---|---|\n| K and V | × 2 |\n| layers | × 24 |\n| KV heads | × 2 |\n| numbers per head | × 64 |\n| **total** | **6,144 numbers** |\n\nAt [[fp16|FP16]], each number takes 2 bytes: **12,288 bytes per token**.\n\n**Why only 2 KV heads?** Qwen has 14 query heads, but they share 2 sets of keys and values, 7 query heads each. This is [[gqa|grouped-query attention]] (GQA). Each query head still does its own attention; only K and V are shared, and only K and V are stored. If every head had its own K and V ([[mha|multi-head attention]]), each token would need **86,016 bytes**, 7× more.\n\n**Smaller numbers.** Later you'll store K and V in 8 or 4 bits: 1 byte (INT8) or half a byte (INT4) per number, plus one small 2-byte scale per head per layer, which adds 192 bytes per token:\n\n| Precision | Bytes per token |\n|---|---|\n| FP16 | 6,144 × 2 = **12,288** |\n| INT8 | 6,144 × 1 + 192 = **6,336** |\n| INT4 | 6,144 × 0.5 + 192 = **3,264** |\n\n**From bytes to users.** Folio stores the cache in blocks of 16 tokens. Under a 2 GiB cap, 890,982,656 bytes are left for the KV cache: 4,531 FP16 blocks. A user with a 1,024-token conversation needs 64 blocks, so about **70 users** fit. At INT4, about 266 do. That gap is what this project measures."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "Grouped-Query Attention (GQA): bonus material for Build a Large Language Model (From Scratch)",
+            "author": "Sebastian Raschka (GitHub: LLMs-from-scratch)",
+            "type": "article",
+            "url": "https://github.com/rasbt/LLMs-from-scratch/blob/main/ch04/04_gqa/README.md",
+            "minutes": 10,
+            "what": "Sections \"Introduction\" and \"GQA Memory Savings\" (including the memory-estimator output and the plot). Stop at \"GQA Code Examples\".",
+            "look_for": [
+              "The figure: 6 query heads grouped onto 3 KV heads.",
+              "The KV storage formula. Plug in Qwen2.5-0.5B's numbers (2 KV heads, head_dim 64, 24 layers) and check you get 12,288 bytes per token.",
+              "Why MQA (one KV group) saves the most memory but can hurt quality.",
+              "The plot: how the savings grow with context length."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 20,
+          "files": [
+            {
+              "path": "folio/interfaces.py",
+              "action": "edit",
+              "purpose": "You add two imports at the top, then two dataclasses and three protocols at the end.",
+              "chunks": [
+                {
+                  "title": "New import: AsyncIterator",
+                  "lines": [
+                    10,
+                    10
+                  ],
+                  "code": "from collections.abc import AsyncIterator",
+                  "explain": [
+                    "`AsyncIterator` is the type of something you loop over with `async for`. Track C's server streams tokens that way."
+                  ]
+                },
+                {
+                  "title": "New import: Protocol",
+                  "lines": [
+                    12,
+                    12
+                  ],
+                  "code": "from typing import Protocol, runtime_checkable",
+                  "explain": [
+                    "A **Protocol** describes the methods a class must have, without forcing it to inherit from anything. `runtime_checkable` makes `isinstance` work with it."
+                  ]
+                },
+                {
+                  "title": "`SchedulerOutput`: one step's plan",
+                  "lines": [
+                    79,
+                    86
+                  ],
+                  "code": "@dataclass\nclass SchedulerOutput:\n    \"\"\"The scheduler's decision for one engine step.\"\"\"\n\n    seqs: list[Sequence]  # the sequences that run this step, in batch order\n    is_prefill: bool  # prefill steps and decode steps run separately\n    num_batched_tokens: int  # tokens processed this step, across all sequences\n    preempted: list[Sequence] = field(default_factory=list)",
+                  "explain": [
+                    "The scheduler (Track B) decides each step which sequences run. This bundles that decision for the model (Track A).",
+                    "Prefill steps (reading prompts) and decode steps (one new token each) run separately, so `is_prefill` says which this is.",
+                    "`num_batched_tokens` is how many tokens the model processes this step: the whole prompts for prefill, one per sequence for decode."
+                  ]
+                },
+                {
+                  "title": "`RequestOutput`: what a request gets after a step",
+                  "lines": [
+                    89,
+                    97
+                  ],
+                  "code": "@dataclass\nclass RequestOutput:\n    \"\"\"What the engine reports for one request after one step; what Track C streams.\"\"\"\n\n    request_id: str\n    new_token_ids: list[int]\n    delta_text: str\n    finished: bool\n    finish_reason: str | None = None  # \"stop\" | \"length\" | \"abort\" | None while running",
+                  "explain": [
+                    "The engine (B) produces one per running request per step; the server (C) streams them to the user.",
+                    "`delta_text` is the new text since the last step. `finish_reason` stays `None` until the request ends, then says why: `\"stop\"`, `\"length\"` or `\"abort\"`, the values OpenAI's API uses."
+                  ]
+                },
+                {
+                  "title": "`ModelRunner`: what Track A builds",
+                  "lines": [
+                    100,
+                    106
+                  ],
+                  "code": "@runtime_checkable\nclass ModelRunner(Protocol):\n    \"\"\"Track A. Runs the model. B's FakeModelRunner (Week 2) has the same shape.\"\"\"\n\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        \"\"\"Run one forward pass for sched.seqs and return one new token id per sequence.\"\"\"\n        ...",
+                  "explain": [
+                    "One method: run a forward pass for the scheduled sequences and return one new token id each.",
+                    "The `...` body means \"no implementation here\": a protocol only describes the shape. Next week you'll write a fake runner with this shape, so the engine can be built before the real model exists."
+                  ]
+                },
+                {
+                  "title": "`Engine`: what Track B builds",
+                  "lines": [
+                    109,
+                    125
+                  ],
+                  "code": "@runtime_checkable\nclass Engine(Protocol):\n    \"\"\"Track B. Synchronous: one step() is one forward pass.\"\"\"\n\n    def add_request(\n        self,\n        request_id: str,\n        prompt_token_ids: list[int],\n        params: SamplingParams,\n        arrival_time: float | None = None,\n    ) -> None: ...\n\n    def step(self) -> list[RequestOutput]: ...\n\n    def abort(self, request_id: str) -> None: ...\n\n    def has_unfinished(self) -> bool: ...",
+                  "explain": [
+                    "`add_request` queues a new request; `step` runs one forward pass and returns outputs; `abort` cancels a request; `has_unfinished` says whether there's work left.",
+                    "It's synchronous: each `step()` blocks until the forward pass is done."
+                  ]
+                },
+                {
+                  "title": "`EngineClient`: what Track C builds",
+                  "lines": [
+                    128,
+                    136
+                  ],
+                  "code": "@runtime_checkable\nclass EngineClient(Protocol):\n    \"\"\"Track C. The async face of the engine, used by the HTTP server.\"\"\"\n\n    def generate(\n        self, request_id: str, prompt: str, params: SamplingParams\n    ) -> AsyncIterator[RequestOutput]: ...\n\n    async def abort(self, request_id: str) -> None: ...",
+                  "explain": [
+                    "The asynchronous face of the engine. `generate` streams `RequestOutput`s for one request while other requests are served at the same time.",
+                    "`async def abort` can be awaited from the web server when a user disconnects."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Shared contracts between Track A (model), Track B (engine) and Track C (serving).\n\nChanging anything here needs a PR approved by all three developers.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport enum\nimport time\nfrom collections.abc import AsyncIterator\nfrom dataclasses import dataclass, field\nfrom typing import Protocol, runtime_checkable\n\n\n@dataclass(frozen=True)\nclass SamplingParams:\n    \"\"\"How to pick tokens and when to stop. Mirrors the OpenAI request fields.\"\"\"\n\n    temperature: float = 1.0  # 0.0 means greedy: always pick the most likely token\n    top_p: float = 1.0  # 1.0 disables nucleus sampling\n    top_k: int = -1  # -1 disables top-k\n    max_tokens: int = 256\n    stop: tuple[str, ...] = ()\n    seed: int | None = None\n\n    def __post_init__(self) -> None:\n        if self.temperature < 0:\n            raise ValueError(f\"temperature must be >= 0, got {self.temperature}\")\n        if not 0 < self.top_p <= 1:\n            raise ValueError(f\"top_p must be in (0, 1], got {self.top_p}\")\n        if self.top_k == 0 or self.top_k < -1:\n            raise ValueError(f\"top_k must be -1 (off) or >= 1, got {self.top_k}\")\n        if self.max_tokens < 1:\n            raise ValueError(f\"max_tokens must be >= 1, got {self.max_tokens}\")\n\n    @property\n    def is_greedy(self) -> bool:\n        return self.temperature == 0\n\n\nclass SequenceStatus(enum.Enum):\n    \"\"\"Where a request is in its life. See the state diagram in docs/design.md.\"\"\"\n\n    WAITING = enum.auto()\n    RUNNING = enum.auto()\n    PREEMPTED = enum.auto()\n    FINISHED_STOPPED = enum.auto()\n    FINISHED_LENGTH = enum.auto()\n    FINISHED_ABORTED = enum.auto()\n\n    @property\n    def is_finished(self) -> bool:\n        return self.name.startswith(\"FINISHED_\")\n\n\n@dataclass\nclass Sequence:\n    \"\"\"One request in flight. Owned by Track B; read by A (token ids) and C (status, timing).\"\"\"\n\n    request_id: str\n    prompt_token_ids: list[int]\n    sampling_params: SamplingParams\n    output_token_ids: list[int] = field(default_factory=list)\n    status: SequenceStatus = SequenceStatus.WAITING\n    block_table: list[int] = field(default_factory=list)  # physical KV block ids (Week 6)\n    arrival_time: float = field(default_factory=time.monotonic)\n    first_token_time: float | None = None\n    finish_time: float | None = None\n    num_preemptions: int = 0\n    ttft_slo_s: float | None = None  # latency targets used by Week 9's scheduling policies\n    tpot_slo_s: float | None = None\n\n    @property\n    def num_tokens(self) -> int:\n        \"\"\"Prompt plus everything generated so far.\"\"\"\n        return len(self.prompt_token_ids) + len(self.output_token_ids)\n\n\n@dataclass\nclass SchedulerOutput:\n    \"\"\"The scheduler's decision for one engine step.\"\"\"\n\n    seqs: list[Sequence]  # the sequences that run this step, in batch order\n    is_prefill: bool  # prefill steps and decode steps run separately\n    num_batched_tokens: int  # tokens processed this step, across all sequences\n    preempted: list[Sequence] = field(default_factory=list)\n\n\n@dataclass\nclass RequestOutput:\n    \"\"\"What the engine reports for one request after one step; what Track C streams.\"\"\"\n\n    request_id: str\n    new_token_ids: list[int]\n    delta_text: str\n    finished: bool\n    finish_reason: str | None = None  # \"stop\" | \"length\" | \"abort\" | None while running\n\n\n@runtime_checkable\nclass ModelRunner(Protocol):\n    \"\"\"Track A. Runs the model. B's FakeModelRunner (Week 2) has the same shape.\"\"\"\n\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        \"\"\"Run one forward pass for sched.seqs and return one new token id per sequence.\"\"\"\n        ...\n\n\n@runtime_checkable\nclass Engine(Protocol):\n    \"\"\"Track B. Synchronous: one step() is one forward pass.\"\"\"\n\n    def add_request(\n        self,\n        request_id: str,\n        prompt_token_ids: list[int],\n        params: SamplingParams,\n        arrival_time: float | None = None,\n    ) -> None: ...\n\n    def step(self) -> list[RequestOutput]: ...\n\n    def abort(self, request_id: str) -> None: ...\n\n    def has_unfinished(self) -> bool: ...\n\n\n@runtime_checkable\nclass EngineClient(Protocol):\n    \"\"\"Track C. The async face of the engine, used by the HTTP server.\"\"\"\n\n    def generate(\n        self, request_id: str, prompt: str, params: SamplingParams\n    ) -> AsyncIterator[RequestOutput]: ...\n\n    async def abort(self, request_id: str) -> None: ...\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 10,
+          "files": [
+            {
+              "path": "tests/test_interfaces.py",
+              "action": "edit",
+              "purpose": "You import the new names and add two tests.",
+              "chunks": [
+                {
+                  "title": "The import",
+                  "lines": [
+                    5,
+                    12
+                  ],
+                  "code": "from folio.interfaces import (\n    ModelRunner,\n    RequestOutput,\n    SamplingParams,\n    SchedulerOutput,\n    Sequence,\n    SequenceStatus,\n)",
+                  "explain": [
+                    "With more names, the import is split one per line inside brackets. ruff keeps them sorted."
+                  ]
+                },
+                {
+                  "title": "Protocols in action",
+                  "lines": [
+                    77,
+                    96
+                  ],
+                  "code": "class DummyRunner:\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        return [0 for _ in sched.seqs]\n\n\nclass NotARunner:\n    def run(self, sched: SchedulerOutput) -> list[int]:\n        return []\n\n\ndef test_model_runner_protocol():\n    assert isinstance(DummyRunner(), ModelRunner)\n    assert not isinstance(NotARunner(), ModelRunner)\n    sched = SchedulerOutput(seqs=[make_seq()], is_prefill=True, num_batched_tokens=2)\n    assert DummyRunner().execute(sched) == [0]\n\n\ndef test_request_output_defaults():\n    out = RequestOutput(\"r\", new_token_ids=[5], delta_text=\"hi\", finished=False)\n    assert out.finish_reason is None",
+                  "explain": [
+                    "`DummyRunner` has an `execute` method, so it counts as a `ModelRunner` without inheriting from it: that's how protocols work (\"duck typing\").",
+                    "`NotARunner` has a differently named method, so `isinstance` must say no.",
+                    "`test_request_output_defaults` checks a running request has no finish reason yet."
+                  ]
+                }
+              ],
+              "full": "import dataclasses\n\nimport pytest\n\nfrom folio.interfaces import (\n    ModelRunner,\n    RequestOutput,\n    SamplingParams,\n    SchedulerOutput,\n    Sequence,\n    SequenceStatus,\n)\n\n\ndef test_sampling_defaults():\n    p = SamplingParams()\n    assert (p.temperature, p.top_p, p.top_k, p.max_tokens) == (1.0, 1.0, -1, 256)\n    assert not p.is_greedy\n    assert SamplingParams(temperature=0).is_greedy\n\n\n@pytest.mark.parametrize(\n    \"bad\",\n    [\n        {\"temperature\": -0.1},\n        {\"top_p\": 0},\n        {\"top_p\": 1.5},\n        {\"top_k\": 0},\n        {\"top_k\": -2},\n        {\"max_tokens\": 0},\n    ],\n)\ndef test_sampling_validation(bad):\n    with pytest.raises(ValueError):\n        SamplingParams(**bad)\n\n\ndef test_sampling_params_are_frozen():\n    p = SamplingParams()\n    with pytest.raises(dataclasses.FrozenInstanceError):\n        p.temperature = 0.5\n\n\ndef test_status_finished():\n    finished = {s for s in SequenceStatus if s.is_finished}\n    assert finished == {\n        SequenceStatus.FINISHED_STOPPED,\n        SequenceStatus.FINISHED_LENGTH,\n        SequenceStatus.FINISHED_ABORTED,\n    }\n\n\ndef make_seq(request_id: str = \"r\") -> Sequence:\n    return Sequence(request_id, prompt_token_ids=[1, 2], sampling_params=SamplingParams())\n\n\ndef test_sequence_defaults():\n    s = make_seq()\n    assert s.status is SequenceStatus.WAITING\n    assert s.output_token_ids == [] and s.block_table == []\n    assert s.first_token_time is None\n    assert s.num_tokens == 2\n\n\ndef test_default_lists_are_independent():\n    a, b = make_seq(\"a\"), make_seq(\"b\")\n    a.output_token_ids.append(7)\n    assert b.output_token_ids == []\n    assert a.num_tokens == 3\n\n\ndef test_arrival_time_monotonic():\n    first, second = make_seq(\"1\"), make_seq(\"2\")\n    assert second.arrival_time >= first.arrival_time\n\n\nclass DummyRunner:\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        return [0 for _ in sched.seqs]\n\n\nclass NotARunner:\n    def run(self, sched: SchedulerOutput) -> list[int]:\n        return []\n\n\ndef test_model_runner_protocol():\n    assert isinstance(DummyRunner(), ModelRunner)\n    assert not isinstance(NotARunner(), ModelRunner)\n    sched = SchedulerOutput(seqs=[make_seq()], is_prefill=True, num_batched_tokens=2)\n    assert DummyRunner().execute(sched) == [0]\n\n\ndef test_request_output_defaults():\n    out = RequestOutput(\"r\", new_token_ids=[5], delta_text=\"hi\", finished=False)\n    assert out.finish_reason is None\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/test_interfaces.py -q",
+              "explain": "",
+              "expect": "14 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            },
+            {
+              "title": "Post three open questions on your PR",
+              "cmd": "",
+              "explain": "Read `interfaces.py` from top to bottom. Post three questions on the PR for A and C to answer at Saturday's teach-back, for example: who sets `first_token_time`?"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 8,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W1D4.md`: which track implements each protocol, and why the engine is synchronous but the client is async."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   folio/interfaces.py\n  modified:   tests/test_interfaces.py\nUntracked files:\n  notes/b/W1D4.md"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/interfaces.py tests/test_interfaces.py notes/b/W1D4.md",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(interfaces): add scheduler and request outputs and the three track protocols\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w1d4-protocols",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(interfaces): add scheduler and request outputs and the three track protocols (B-W1-D4)\" --body \"Completes folio/interfaces.py: SchedulerOutput, RequestOutput and the ModelRunner, Engine and EngineClient protocols (runtime-checkable), with tests. Three open questions in the comments.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "This file belongs to everyone: CODEOWNERS asks all three developers to review it. Merge when all have approved."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "How many query heads and KV heads does Qwen2.5-0.5B have, and what is the group size?",
+              "a": "14 query heads, 2 KV heads, so groups of 7 query heads share each KV head."
+            },
+            {
+              "q": "Why does reducing KV heads save memory during inference but not reduce the number of attention patterns?",
+              "a": "Only K and V are cached, and their size is proportional to the number of KV heads. Each query head still computes its own attention pattern (its own query against the shared keys), so there are still 14 patterns per layer."
+            },
+            {
+              "q": "What breaks if `repeat_kv` repeats the KV heads in the wrong order (interleaved instead of grouped)?",
+              "a": "Query heads would be paired with the wrong KV head (e.g. query head 1 with KV head 1 instead of 0). The pretrained weights expect heads 0–6 to use KV head 0 and 7–13 to use KV head 1, so attention outputs and logits would stop matching Hugging Face."
+            },
+            {
+              "q": "How large would Qwen2.5-0.5B's KV cache be per token if it used full MHA?",
+              "a": "2 × 24 layers × 14 heads × 64 × 2 bytes = 86,016 bytes, 7× the actual 12,288."
+            },
+            {
+              "label": "Interview",
+              "q": "What is grouped-query attention and why do modern LLMs use it?",
+              "a": "GQA lets groups of query heads share a single key/value head. Attention patterns are still computed per query head, but only the shared K and V are stored, so the KV cache shrinks by the group factor (7× for Qwen2.5-0.5B: 14 query heads, 2 KV heads). Since decode is memory-bandwidth-bound and KV memory limits batch size, this directly increases throughput and concurrent users, with little quality loss compared with MHA."
+            }
+          ]
         }
       ],
       "deps": {
@@ -814,152 +1248,177 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W1-D5",
       "track": "B",
       "week": 1,
       "day": 5,
-      "title": "Autoregressive generation, prefill vs decode, and the KV cache",
+      "title": "Prefill, decode and the KV cache: why one-at-a-time serving fails",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
-      "shared": true,
       "time": {
-        "learn_min": 20,
+        "learn_min": 17,
         "build_min": 38
       },
-      "why": "Today ties the week together: you'll see generation as a loop, split it into its two phases ([[prefill]] and [[decode]]), and run Hugging Face's `generate()` on your own laptop. The numbers you measure become Folio's first baseline, the thing every later optimization is compared against.\n\n**Track B today:** you run the baseline and use the numbers to describe what an engine has to decide on every step.",
-      "explainer": "**Generation is a loop.** To answer a prompt, the model predicts one token, appends it, and runs again on the longer sequence, until it emits an [[eos|end-of-sequence]] token (151645 or 151643 for Qwen2.5-Instruct) or reaches `max_tokens`. That's [[autoregressive|autoregressive generation]].\n\n**Two phases with very different costs.**\n- **Prefill** processes all prompt tokens in one forward pass. With a 31-token chat prompt, every layer computes Q, K and V for 31 tokens at once. It ends with the first output token. The time until then is [[ttft|TTFT]].\n- **Decode** then produces one token per forward pass. The only new work is the new token's Q, K and V; it needs the K and V of all earlier tokens too.\n\n**The KV cache.** Without a cache, every decode step would recompute K and V for the whole sequence: step *n* redoes *n* tokens of work, so generating *N* tokens costs about N²/2 token-computations. With a [[kv-cache|KV cache]], each layer keeps the K and V it already computed and only appends one new row per step, so the work per step stays flat. The price is memory: for Qwen2.5-0.5B, **12,288 bytes per token** (2 for K and V × 24 layers × 2 KV heads × 64 × 2 bytes). A 2,048-token conversation holds 24 MiB.\n\n**What you'll measure today.** Hugging Face's `model.generate()` uses a KV cache by default (`use_cache=True`). Two timings give a rough split:\n- `max_new_tokens=1` ≈ prefill + one step, a stand-in for TTFT;\n- `max_new_tokens=64`; subtract the first, divide by 63 → time per output token ([[tpot|TPOT]]).\n\nRun once more with `use_cache=False` and watch decode slow down as the sequence grows.\n\n**Why Folio exists.** HF `generate()` serves one request at a time. Folio's job is to serve many: batching their decode steps together and fitting all of their KV caches into a fixed amount of memory.",
-      "eighty_twenty": {
-        "focus": [
-          "Prefill = whole prompt in one pass (ends at the first token); decode = one token per pass.",
-          "The KV cache stores past K and V so each decode step does constant work.",
-          "Cost: 12,288 bytes per token for Qwen2.5-0.5B at FP16."
-        ],
-        "skip": [
-          "Batching and paged memory (Weeks 3–6).",
-          "Why decode is memory-bound in detail (the Bible covers it; Track A measures it in Week 4).",
-          "Sampling strategies beyond greedy."
-        ]
-      },
-      "resource": {
-        "title": "The KV Cache: Memory Usage in Transformers",
-        "author": "Efficient NLP (YouTube)",
-        "type": "video",
-        "url": "https://www.youtube.com/watch?v=80bIUggRJf4",
-        "locator": "Whole video, 0:00–end (8 min): chapters \"Introduction\", \"Review of self-attention\" (1:15), \"How the KV cache works\" (4:07), \"Memory usage and example\" (5:55).",
-        "minutes": 9,
-        "focus": [
-          "How the KV cache works (4:07): which rows are new each step and which are reused.",
-          "The memory formula at 5:55. Redo the calculation with Qwen2.5-0.5B's numbers.",
-          "Why the cache grows linearly with sequence length and batch size."
-        ],
-        "skip": [
-          "The self-attention review (1:15–4:07) if yesterday's video is still fresh."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Chapter list from the video's description (fetched from youtube.com); video length 8 min."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "docs/design.md",
-            "action": "edit",
-            "note": "Engine → What a step costs"
-          },
-          {
-            "path": "notes/b/W1D5.md",
-            "action": "create"
-          }
-        ],
-        "tasks": [
-          {
-            "id": "run",
-            "text": "Copy the starter into `scripts/hf_baseline.py` (A commits it; B and C run it locally from A's PR or the starter). Run it once with the cache and once with `--no-cache`.",
-            "minutes": 10
-          },
-          {
-            "id": "table",
-            "text": "In `docs/design.md`, add *What a step costs*: your TTFT and TPOT, and how many tokens per second one user gets.",
-            "minutes": 10
-          },
-          {
-            "id": "scale",
-            "text": "Estimate: if 10 users each wanted 45 tokens/s and the engine served them one at a time, how many tokens per second would it need? Is that possible with your TPOT? Write it up.",
-            "minutes": 10
-          },
-          {
-            "id": "ship",
-            "text": "Commit, push, open the PR.",
-            "minutes": 8
-          }
-        ],
-        "starter": [
-          {
-            "path": "scripts/hf_baseline.py",
-            "lang": "python",
-            "code": "\"\"\"Folio's first baseline: Hugging Face generate() on Qwen2.5-0.5B-Instruct, timed.\n\n    python scripts/hf_baseline.py [--device cpu|mps|cuda] [--no-cache]\n\nPrints rough TTFT (max_new_tokens=1) and TPOT, and writes results/baseline/<hostname>.json.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport argparse\nimport json\nimport platform\nimport socket\nimport time\nfrom pathlib import Path\n\nimport torch\nfrom transformers import AutoModelForCausalLM, AutoTokenizer\n\nMODEL = \"Qwen/Qwen2.5-0.5B-Instruct\"\nPROMPT = \"Explain in two sentences why the sky is blue.\"\n\n\ndef pick_device(name: str | None) -> str:\n    if name:\n        return name\n    if torch.cuda.is_available():\n        return \"cuda\"\n    if torch.backends.mps.is_available():\n        return \"mps\"\n    return \"cpu\"\n\n\ndef timed_generate(model, inputs, new_tokens: int, use_cache: bool, device: str) -> tuple[float, torch.Tensor]:\n    if device == \"cuda\":\n        torch.cuda.synchronize()\n    t0 = time.perf_counter()\n    out = model.generate(**inputs, max_new_tokens=new_tokens, min_new_tokens=new_tokens,\n                         do_sample=False, use_cache=use_cache)\n    if device == \"cuda\":\n        torch.cuda.synchronize()\n    return time.perf_counter() - t0, out\n\n\ndef main() -> None:\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--device\")\n    ap.add_argument(\"--no-cache\", action=\"store_true\")\n    ap.add_argument(\"--new-tokens\", type=int, default=64)\n    args = ap.parse_args()\n    device = pick_device(args.device)\n    dtype = torch.float32 if device == \"cpu\" else torch.float16\n\n    tok = AutoTokenizer.from_pretrained(MODEL)\n    model = AutoModelForCausalLM.from_pretrained(MODEL, torch_dtype=dtype).to(device).eval()\n    text = tok.apply_chat_template([{\"role\": \"user\", \"content\": PROMPT}], tokenize=False, add_generation_prompt=True)\n    inputs = tok(text, return_tensors=\"pt\").to(device)\n    prompt_len = inputs[\"input_ids\"].shape[1]\n    use_cache = not args.no_cache\n\n    timed_generate(model, inputs, 4, use_cache, device)                    # warmup\n    t_first, _ = timed_generate(model, inputs, 1, use_cache, device)       # ~ prefill + 1 step\n    t_all, out = timed_generate(model, inputs, args.new_tokens, use_cache, device)\n    tpot = (t_all - t_first) / (args.new_tokens - 1)\n\n    result = {\n        \"host\": socket.gethostname(), \"platform\": platform.platform(), \"device\": device,\n        \"dtype\": str(dtype), \"torch\": torch.__version__, \"use_cache\": use_cache,\n        \"prompt_tokens\": prompt_len, \"new_tokens\": args.new_tokens,\n        \"ttft_s\": round(t_first, 4), \"tpot_ms\": round(tpot * 1000, 2),\n        \"tokens_per_s\": round(1 / tpot, 1),\n        \"text\": tok.decode(out[0, prompt_len:], skip_special_tokens=True),\n    }\n    print(json.dumps(result, indent=2))\n    path = Path(\"results/baseline\") / f\"{socket.gethostname()}{'-nocache' if not use_cache else ''}.json\"\n    path.parent.mkdir(parents=True, exist_ok=True)\n    path.write_text(json.dumps(result, indent=2) + \"\\n\")\n\n\nif __name__ == \"__main__\":\n    main()\n"
-          }
-        ],
-        "acceptance": [
-          "Your laptop's numbers are in `docs/design.md` with the hardware named.",
-          "The 10-user estimate shows why sequential serving fails and batching is needed.",
-          "CI green."
-        ],
-        "tests": [
-          {
-            "name": "manual check",
-            "cases": "Your numbers are consistent: tokens/s ≈ 1000 / TPOT_ms."
-          }
-        ],
-        "hints": [
-          "Sequential serving means the engine's total output rate is 1 / TPOT. Ten users at 45 tokens/s need 450 tokens/s: compare that with your measured tokens/s."
-        ]
-      },
-      "git": {
-        "branch": "b/w1d5-step-costs",
-        "commits": [
-          "docs(engine): record step costs from the HF baseline"
-        ],
-        "pr_title": "docs(engine): what a step costs (B-W1-D5)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W1-D5 · docs(engine): what a step costs",
-          "body": "Run the HF baseline and write 'What a step costs' in docs/design.md.\n\n- [ ] numbers recorded\n- [ ] 10-user estimate\n\nMilestone: Week 1 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Measure what one step costs on your laptop, and show with numbers why serving users one at a time can't work.",
+      "before": [
+        "Your protocols PR is merged.",
+        "A's `scripts/hf_baseline.py` PR is open or merged. If it isn't merged yet: `gh pr checkout <number>` to run it."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "Which phase produces the first output token, and which metric does it determine?",
-          "a": "Prefill. It determines time to first token (TTFT), together with any queueing time before it."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why does generation without a KV cache get slower as the output gets longer?",
-          "a": "Each step recomputes K and V for every token so far, so step n costs work proportional to n and total work grows quadratically. With a cache, each step only computes the new token's K and V and reads the rest."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What breaks if the KV cache keeps a stale entry, e.g. a previous request's K/V at the start of the buffer?",
-          "a": "The new request's tokens would attend to keys and values from text they never saw, so outputs become wrong (and could leak another user's content). Cache bookkeeping (which rows belong to which sequence) is a correctness and privacy issue, which is why Folio tests it so heavily."
-        },
-        {
-          "kind": "apply",
-          "q": "A conversation has a 500-token prompt and a 300-token answer. How much FP16 KV cache does it hold at the end?",
-          "a": "800 tokens × 12,288 B = 9,830,400 B ≈ 9.4 MiB."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w1d5-step-cost",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w1d5-step-cost'"
         }
       ],
-      "feynman": "In `notes/b/W1D5.md`, explain prefill, decode and the KV cache, and why serving users one after another can't scale.",
-      "interview": [
+      "steps": [
         {
-          "q": "Explain the difference between prefill and decode, and why they have different performance characteristics.",
-          "a": "Prefill processes the whole prompt in one forward pass: many tokens share each weight read, so it's compute-bound and determines TTFT. Decode generates one token per pass: the whole model's weights (and the KV cache) must be read for very little compute, so it's memory-bandwidth-bound and determines time per output token. That's why serving systems batch many decode streams together and treat KV-cache memory as the scarce resource."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 8,
+          "md": "**Generation is a loop.** The model predicts one token, adds it to the text, and runs again on the longer text, until it produces an [[eos|end-of-sequence]] token or reaches `max_tokens`. That's [[autoregressive|autoregressive]] generation.\n\n**Two phases with very different costs.**\n- **[[prefill|Prefill]]** reads the whole prompt in one forward pass and produces the first output token. The time this takes is the time to first token, [[ttft|TTFT]].\n- **[[decode|Decode]]** then produces one token per forward pass. The time per token is [[tpot|TPOT]] (time per output token).\n\n**The KV cache.** Without a cache, every decode step recomputes keys and values for the whole text so far: step n redoes n tokens of work. With a [[kv-cache|KV cache]], each layer keeps the keys and values it already computed and adds one row per step, so each step's work stays small. The price is memory: 12,288 bytes per token, so a 2,048-token conversation holds 24 MiB.\n\n**What you'll measure.** Hugging Face's `model.generate()` uses a KV cache by default. Two timings split the work:\n- generate **1** token: that's prefill plus one step, our TTFT;\n- generate **64** tokens, subtract the first timing, divide by 63: that's TPOT.\n\nOn an Apple laptop GPU, TPOT is about 14 ms with the cache and about 61 ms without it, roughly 4× slower.\n\n**Why Folio exists.** `generate()` serves one request at a time. Folio's job is to serve many at once: running their decode steps together and fitting all their KV caches into a fixed amount of memory."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 9,
+          "resource": {
+            "title": "The KV Cache: Memory Usage in Transformers",
+            "author": "Efficient NLP (YouTube)",
+            "type": "video",
+            "url": "https://www.youtube.com/watch?v=80bIUggRJf4",
+            "minutes": 9,
+            "what": "Whole video, 0:00–end (8 min): chapters \"Introduction\", \"Review of self-attention\" (1:15), \"How the KV cache works\" (4:07), \"Memory usage and example\" (5:55).",
+            "look_for": [
+              "How the KV cache works (4:07): which rows are new each step and which are reused.",
+              "The memory formula at 5:55. Redo the calculation with Qwen2.5-0.5B's numbers.",
+              "Why the cache grows linearly with sequence length and batch size."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 28,
+          "prep": [
+            {
+              "title": "Measure your laptop",
+              "cmd": "python scripts/hf_baseline.py",
+              "explain": "Note `ttft_s` and `tpot_ms`. You'll put them in the design document."
+            }
+          ],
+          "files": [
+            {
+              "path": "docs/design.md",
+              "action": "edit",
+              "purpose": "You add a section with your measurements and the argument for batching.",
+              "chunks": [
+                {
+                  "title": "The measurements",
+                  "lines": [
+                    25,
+                    34
+                  ],
+                  "code": "### What a step costs\n\nMeasured with `scripts/hf_baseline.py` (Hugging Face `generate()`, greedy, FP16, KV cache on)\non an Apple laptop GPU (MPS), 40-token prompt, 64 new tokens:\n\n| | |\n|---|---|\n| TTFT (prefill + first token) | 28 ms |\n| TPOT (each later token) | 14.4 ms |\n| One user's speed | 1000 ÷ 14.4 ≈ 70 tokens/s |",
+                  "explain": [
+                    "Name the hardware: numbers mean nothing without it. Use **your** laptop's numbers; these are from an Apple laptop GPU.",
+                    "One user's speed is 1000 ÷ TPOT in milliseconds: 14.4 ms per token is about 70 tokens per second."
+                  ]
+                },
+                {
+                  "title": "The argument",
+                  "lines": [
+                    36,
+                    44
+                  ],
+                  "code": "**Why one-at-a-time serving fails.** Ten users who each want to read at 45 tokens/s need\n10 × 45 = 450 tokens/s in total. Served one after another, each token would have to take\n1000 ÷ 450 ≈ 2.2 ms, six times faster than our 14.4 ms. At 70 tokens/s, sequential serving\nkeeps only one or two users happy.\n\n**Why batching is the way out.** A decode step for one token is memory-bound: most of its\n14.4 ms goes into reading all 494 M weights. If one step produces a token for every user at\nonce, the weights are read once for the whole batch, so ten users cost little more than one.\nThat is what the engine is built to do, starting with static batching in Week 3.",
+                  "explain": [
+                    "Ten readers at 45 tokens/s need 450 tokens/s in total. Served one after another, each token would have to take 2.2 ms: six times faster than the hardware manages.",
+                    "Batching: one decode step mostly reads the 494 M weights from memory. If that one read produces a token for every user at once, ten users cost little more than one. That's the whole idea behind the engine you'll build."
+                  ]
+                }
+              ],
+              "full": "# Folio design notes\n\n## Engine (Track B)\n\n### Request lifecycle\n\nEvery request is a `Sequence` (in `folio/interfaces.py`) with one of six statuses.\n\n```mermaid\nstateDiagram-v2\n    [*] --> WAITING: add_request\n    WAITING --> RUNNING: admitted (memory available)\n    RUNNING --> PREEMPTED: memory needed by others\n    PREEMPTED --> RUNNING: re-admitted (prefill again)\n    RUNNING --> FINISHED_STOPPED: end-of-sequence or stop string\n    RUNNING --> FINISHED_LENGTH: reached max_tokens\n    WAITING --> FINISHED_ABORTED: client disconnected\n    RUNNING --> FINISHED_ABORTED: client disconnected\n    PREEMPTED --> FINISHED_ABORTED: client disconnected\n    FINISHED_STOPPED --> [*]\n    FINISHED_LENGTH --> [*]\n    FINISHED_ABORTED --> [*]\n```\n\n### What a step costs\n\nMeasured with `scripts/hf_baseline.py` (Hugging Face `generate()`, greedy, FP16, KV cache on)\non an Apple laptop GPU (MPS), 40-token prompt, 64 new tokens:\n\n| | |\n|---|---|\n| TTFT (prefill + first token) | 28 ms |\n| TPOT (each later token) | 14.4 ms |\n| One user's speed | 1000 ÷ 14.4 ≈ 70 tokens/s |\n\n**Why one-at-a-time serving fails.** Ten users who each want to read at 45 tokens/s need\n10 × 45 = 450 tokens/s in total. Served one after another, each token would have to take\n1000 ÷ 450 ≈ 2.2 ms, six times faster than our 14.4 ms. At 70 tokens/s, sequential serving\nkeeps only one or two users happy.\n\n**Why batching is the way out.** A decode step for one token is memory-bound: most of its\n14.4 ms goes into reading all 494 M weights. If one step produces a token for every user at\nonce, the weights are read once for the whole batch, so ten users cost little more than one.\nThat is what the engine is built to do, starting with static batching in Week 3.\n"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 10,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W1D5.md`: the 10-user calculation with your own laptop's numbers."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   docs/design.md\nUntracked files:\n  notes/b/W1D5.md"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add docs/design.md notes/b/W1D5.md",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"docs(design): measure what a step costs and why batching is needed\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w1d5-step-cost",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"docs(design): measure what a step costs and why batching is needed (B-W1-D5)\" --body \"Adds 'What a step costs' to docs/design.md: measured TTFT/TPOT on my laptop and the 10-user calculation showing why the engine must batch.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "Which phase produces the first output token, and which metric does it determine?",
+              "a": "Prefill. It determines time to first token (TTFT), together with any queueing time before it."
+            },
+            {
+              "q": "Why does generation without a KV cache get slower as the output gets longer?",
+              "a": "Each step recomputes K and V for every token so far, so step n costs work proportional to n and total work grows quadratically. With a cache, each step only computes the new token's K and V and reads the rest."
+            },
+            {
+              "q": "What breaks if the KV cache keeps a stale entry, e.g. a previous request's K/V at the start of the buffer?",
+              "a": "The new request's tokens would attend to keys and values from text they never saw, so outputs become wrong (and could leak another user's content). Cache bookkeeping (which rows belong to which sequence) is a correctness and privacy issue, which is why Folio tests it so heavily."
+            },
+            {
+              "q": "A conversation has a 500-token prompt and a 300-token answer. How much FP16 KV cache does it hold at the end?",
+              "a": "800 tokens × 12,288 B = 9,830,400 B ≈ 9.4 MiB."
+            },
+            {
+              "label": "Interview",
+              "q": "Explain the difference between prefill and decode, and why they have different performance characteristics.",
+              "a": "Prefill processes the whole prompt in one forward pass: many tokens share each weight read, so it's compute-bound and determines TTFT. Decode generates one token per pass: the whole model's weights (and the KV cache) must be read for very little compute, so it's memory-bandwidth-bound and determines time per output token. That's why serving systems batch many decode streams together and treat KV-cache memory as the scarce resource."
+            }
+          ]
         }
       ],
       "deps": {
@@ -978,122 +1437,123 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W1-D6",
       "track": "B",
       "week": 1,
       "day": 6,
-      "title": "Integration: interfaces merged, CI green, baseline everywhere, tag v0.1",
+      "title": "Integration: merge the week, compare laptops, tag v0.1",
       "tier": "Must",
       "kind": "integration",
       "status": "ready",
-      "shared": true,
       "time": {
         "learn_min": 10,
         "build_min": 50
       },
-      "why": "Week 1 ends with the three pieces everyone builds on: one agreed `interfaces.py`, a CI that guards `main`, and a measured baseline on every laptop. Today you merge, check, teach each other, and tag the first release.",
-      "resource": {
-        "title": "Reviewing proposed changes in a pull request",
-        "author": "GitHub Docs",
-        "type": "docs",
-        "url": "https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/reviewing-proposed-changes-in-a-pull-request",
-        "locator": "Sections \"About reviewing pull requests\", \"Starting a review\", \"Marking a file as viewed\" and \"Submitting your review\".",
-        "minutes": 10,
-        "focus": [
-          "The difference between a single comment and a review (comments batched, then Approve / Request changes).",
-          "Suggesting a concrete change in a comment.",
-          "Marking files as viewed to keep track of a long PR.",
-          "When to choose Request changes vs Comment."
-        ],
-        "skip": [
-          "\"Reviewing dependency changes\".",
-          "GitHub Codespaces instructions."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the page and listed its section anchors (about-reviewing-pull-requests, starting-a-review, marking-a-file-as-viewed, submitting-your-review)."
-        }
-      },
-      "integration": {
-        "checklist": [
-          {
-            "id": "merge",
-            "text": "Merge your open Week 1 PRs once approved (squash-merge, delete the branch).",
-            "minutes": 8
-          },
-          {
-            "id": "pull-test",
-            "text": "`git checkout main && git pull`, reinstall (`uv pip install -e \".[dev]\"`) and run `pytest -q && ruff check .`: all green.",
-            "minutes": 5
-          },
-          {
-            "id": "baseline",
-            "text": "Run `python scripts/hf_baseline.py` from `main` and confirm your numbers match what you recorded.",
-            "minutes": 7
-          },
-          {
-            "id": "own",
-            "text": "Apply the review feedback to `interfaces.py` and merge it: the Week 1 milestone depends on it.",
-            "minutes": 5
-          },
-          {
-            "id": "teach",
-            "text": "Teach-back call: each person explains their week in ~6 minutes (agenda below); ask one question to each teammate.",
-            "minutes": 20
-          },
-          {
-            "id": "review",
-            "text": "Review C's GitHub setup (C-W1-D4): try a direct push and confirm it's rejected.",
-            "minutes": 5
-          }
-        ],
-        "teach_back": [
-          "**A (6 min):** the checkpoint's 290 tensors and what each does; the reference attention and its tests; the KV bytes formula (12,288) and the baseline numbers.",
-          "**B (6 min):** walk through `folio/interfaces.py` top to bottom; the request lifecycle diagram; the three open questions from the PR.",
-          "**C (6 min):** the repo layout, CI jobs and markers, branch protection, the daily branch → PR → review flow, and the board."
-        ],
-        "cross_review": "A reviews B's interfaces PR, B reviews C's GitHub setup, C reviews A's memory math. Use a proper review (batched comments, then Approve or Request changes), as in today's reading.",
-        "milestone": "**Week 1 milestone:** the HF baseline runs on every laptop; `folio/interfaces.py` is merged; CI is green on `main`. When all three are true, C tags **v0.1** and writes a short release note listing each laptop's TTFT and TPOT."
-      },
-      "git": {
-        "branch": "b/w1d6-week1-wrap",
-        "commits": [
-          "docs(notes): add B-W1-D6 week summary"
-        ],
-        "pr_title": "docs(notes): Week 1 summary (B-W1-D6)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W1-D6 · Week 1 integration",
-          "body": "- [ ] Week 1 PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 1 · Labels: integration"
-        }
-      },
-      "check": [
+      "goal": "Merge every Week 1 PR, check everything passes together on `main`, and explain your week to the team.",
+      "before": [
+        "Every PR from this week is approved, or nearly. Bring your notes for the teach-back."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "What three things must be true to tag v0.1?",
-          "a": "The HF baseline runs on every laptop, `folio/interfaces.py` is merged, and CI is green on `main`."
-        },
-        {
-          "kind": "why",
-          "q": "Why does the team agree on `interfaces.py` before anyone builds the engine or the model?",
-          "a": "It's the only place the three tracks meet. With it fixed (and fakes implementing it), each track can build and test in parallel from Week 2 without waiting for the others, and integration becomes swapping a fake for the real implementation."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What breaks if someone changes a field name in `Sequence` without the other two approving?",
-          "a": "Code in the other tracks that reads that field fails, possibly only at integration time if their tests use their own fakes. That's why CODEOWNERS requires all three reviews on `interfaces.py`."
-        },
-        {
-          "kind": "apply",
-          "q": "Your TPOT is 40 ms. How many tokens per second does one user get, and how many users could a sequential server give 20 tokens/s each?",
-          "a": "1000 / 40 = 25 tokens/s for one user. Sequentially, the server's total is still 25 tokens/s, so just 1 user at 20 tokens/s. Batching is what changes this."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything merged this week.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         }
       ],
-      "feynman": "In `notes/b/W1D6.md`, write a half-page summary of Week 1: the five concepts you learned and how each one shows up in Folio's design.",
+      "steps": [
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "Reviewing proposed changes in a pull request",
+            "author": "GitHub Docs",
+            "type": "docs",
+            "url": "https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/reviewing-proposed-changes-in-a-pull-request",
+            "minutes": 10,
+            "what": "Sections \"About reviewing pull requests\", \"Starting a review\", \"Marking a file as viewed\" and \"Submitting your review\".",
+            "look_for": [
+              "The difference between a single comment and a review (comments batched, then Approve / Request changes).",
+              "Suggesting a concrete change in a comment.",
+              "Marking files as viewed to keep track of a long PR.",
+              "When to choose Request changes vs Comment."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "merge",
+          "title": "Merge the week and test it together",
+          "minutes": 20,
+          "commands": [
+            {
+              "title": "See which pull requests are still open",
+              "cmd": "gh pr list",
+              "explain": "Lists this week's open PRs. Each one needs green CI and an approval before it can merge."
+            },
+            {
+              "title": "Merge each approved pull request",
+              "cmd": "gh pr merge <number> --squash --delete-branch",
+              "explain": "Replace `<number>` with the PR's number from the list. `--squash` turns the PR into one commit on `main`; `--delete-branch` cleans up. Merge in the order the PRs depend on each other. Merge C's setup PRs first, then interfaces, then the rest."
+            },
+            {
+              "title": "Get the latest code",
+              "cmd": "git switch main\ngit pull",
+              "explain": "Downloads `main` with everyone's merged work.",
+              "expect": "Already up to date. (or a list of the files that changed)"
+            },
+            {
+              "title": "Reinstall",
+              "cmd": "uv pip install -e \".[dev]\"",
+              "explain": "Picks up any new dependencies added this week."
+            },
+            {
+              "title": "Run every test",
+              "cmd": "pytest -q\npytest -q -m model",
+              "explain": "All the fast tests, then the tests that load the real model weights. Everything must pass on `main` before the teach-back.",
+              "expect": "... passed"
+            }
+          ],
+          "md": "**Week 1 milestone:** the Hugging Face baseline runs on every laptop, `folio/interfaces.py` is merged, and CI is green on `main`."
+        },
+        {
+          "key": "teach",
+          "title": "Teach-back call",
+          "minutes": 20,
+          "md": "Each developer explains their week to the other two, about 6 minutes each. Answer questions as you go.\n\n- **A:** the checkpoint's 290 tensors and what each does; the reference attention and its tests; the KV formula (12,288 bytes per token) and your baseline numbers.\n- **B:** `folio/interfaces.py` top to bottom; the request lifecycle diagram; answers to your three open questions.\n- **C:** the repo layout, the two CI jobs and the test markers, branch protection, and the daily branch → PR → review flow."
+        },
+        {
+          "key": "review",
+          "title": "Review a teammate's work",
+          "minutes": 10,
+          "md": "Review one teammate's PR from this week properly, as in today's reading: read every changed file, leave your comments as one batched review, then choose **Approve** or **Request changes**.\n\nA reviews B's protocols PR, B reviews C's GitHub setup, C reviews A's memory math."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "What three things must be true to tag v0.1?",
+              "a": "The HF baseline runs on every laptop, `folio/interfaces.py` is merged, and CI is green on `main`."
+            },
+            {
+              "q": "Why does the team agree on `interfaces.py` before anyone builds the engine or the model?",
+              "a": "It's the only place the three tracks meet. With it fixed (and fakes implementing it), each track can build and test in parallel from Week 2 without waiting for the others, and integration becomes swapping a fake for the real implementation."
+            },
+            {
+              "q": "What breaks if someone changes a field name in `Sequence` without the other two approving?",
+              "a": "Code in the other tracks that reads that field fails, possibly only at integration time if their tests use their own fakes. That's why CODEOWNERS requires all three reviews on `interfaces.py`."
+            },
+            {
+              "q": "Your TPOT is 40 ms. How many tokens per second does one user get, and how many users could a sequential server give 20 tokens/s each?",
+              "a": "1000 / 40 = 25 tokens/s for one user. Sequentially, the server's total is still 25 tokens/s, so just 1 user at 20 tokens/s. Batching is what changes this."
+            }
+          ]
+        }
+      ],
       "deps": {
         "needs": [
           {

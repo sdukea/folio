@@ -266,6 +266,9 @@ details.reveal.warn > summary { color: var(--warn); }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(20px + env(safe-area-inset-bottom, 0px)); background: var(--ink); color: var(--bg); padding: 8px 16px; border-radius: 6px; font-size: 0.9rem; z-index: 20; }
 .error-box { border: 1px solid var(--warn); color: var(--ink); background: var(--surface); padding: 16px; border-radius: var(--radius); }
 /* ---- day format 2: one linear flow ---- */
+.code-head { gap: 8px; }
+.code-head > span { min-width: 0; overflow-wrap: anywhere; }
+.code-head .copy { flex: none; }
 .day.v2 .day-body { display: grid; gap: 18px; padding: 18px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .goal { border-left: 3px solid var(--track); padding: 4px 0 4px 14px; display: grid; gap: 6px; }
@@ -286,6 +289,7 @@ details.reveal.warn > summary { color: var(--warn); }
 .step-tick input { width: 20px; height: 20px; accent-color: var(--track); margin: 0; }
 .step.is-done .step-head h3 { color: var(--muted); }
 .step-body { display: grid; gap: 14px; min-width: 0; }
+.step-body > *, .day.v2 .day-body > *, .day-body > .step, .chunk > *, .file > * { min-width: 0; }
 .file { border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; display: grid; gap: 12px; min-width: 0; }
 .file-head { display: grid; gap: 2px; }
 .file-path { font-size: 0.98rem; font-weight: 600; }

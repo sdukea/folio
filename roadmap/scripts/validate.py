@@ -20,9 +20,12 @@ SCHEMA = ROOT / "schema"
 DATA = ROOT / "data"
 
 day_schema = json.loads((SCHEMA / "day.schema.json").read_text())
+day2_schema = json.loads((SCHEMA / "day2.schema.json").read_text())
 files_schema = json.loads((SCHEMA / "files.schema.json").read_text())
 registry = Registry().with_resources([
     ("day.schema.json", Resource.from_contents(day_schema)),
+    ("day2.schema.json", Resource.from_contents(day2_schema)),
+    (day2_schema["$id"], Resource.from_contents(day2_schema)),
     (day_schema["$id"], Resource.from_contents(day_schema)),
     (files_schema["$id"], Resource.from_contents(files_schema)),
 ])
@@ -59,7 +62,7 @@ for t in "abc":
             errors.append(f"{d['id']}: id doesn't match track/week/day")
         if (d["day"] == 6) != (d["kind"] == "integration"):
             errors.append(f"{d['id']}: day 6 must be the integration day")
-    for w in range(1, 14):
+    for w in sorted({d["week"] for d in track["days"]}):
         n = sum(1 for d in track["days"] if d["week"] == w)
         if n != 6:
             errors.append(f"track-{t}.json: week {w} has {n} days, expected 6")
@@ -94,6 +97,22 @@ for g in docs["glossary.json"]["terms"]:
 
 ready = [d for d in days.values() if d["status"] == "ready"]
 for d in ready:
+    if d.get("format") == 2:
+        mins = sum(st["minutes"] for st in d["steps"])
+        if mins > 60:
+            errors.append(f"{d['id']}: steps add up to {mins} min > 60")
+        if d["time"]["learn_min"] + d["time"]["build_min"] > 60:
+            errors.append(f"{d['id']}: learn + build > 60 min")
+        keys = [st["key"] for st in d["steps"]]
+        if len(keys) != len(set(keys)):
+            errors.append(f"{d['id']}: duplicate step keys")
+        if "check" not in keys:
+            errors.append(f"{d['id']}: no check step")
+        for side in ("needs", "unblocks"):
+            for dep in d["deps"].get(side, []):
+                if dep["id"] not in days:
+                    errors.append(f"{d['id']}: dependency on unknown day {dep['id']}")
+        continue
     tm = d["time"]
     if tm["learn_min"] + tm["build_min"] > 60:
         errors.append(f"{d['id']}: learn {tm['learn_min']} + build {tm['build_min']} > 60 min")
