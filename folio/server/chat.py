@@ -1,0 +1,68 @@
+"""Turn OpenAI chat messages into Qwen2.5's prompt format, and stream chat chunks."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import AsyncIterator
+from typing import Protocol
+
+from folio.interfaces import EngineClient, SamplingParams
+from folio.server.schemas import ChatMessage
+from folio.server.sse import sse_event
+
+DEFAULT_SYSTEM = "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+
+
+class Renderer(Protocol):
+    def render(self, messages: list[ChatMessage]) -> str: ...
+
+
+class PlainRenderer:
+    """Qwen2.5's chat format written out by hand. Needs no tokenizer files (used in tests)."""
+
+    def render(self, messages: list[ChatMessage]) -> str:
+        if not messages or messages[0].role != "system":
+            messages = [ChatMessage(role="system", content=DEFAULT_SYSTEM), *messages]
+        turns = [f"<|im_start|>{m.role}\n{m.content}<|im_end|>\n" for m in messages]
+        return "".join(turns) + "<|im_start|>assistant\n"
+
+
+class ChatRenderer:
+    """The model's own chat template, from its tokenizer files."""
+
+    def __init__(self, model_dir: str = "models/Qwen2.5-0.5B-Instruct") -> None:
+        from transformers import AutoTokenizer
+
+        self.tok = AutoTokenizer.from_pretrained(model_dir)
+
+    def render(self, messages: list[ChatMessage]) -> str:
+        return self.tok.apply_chat_template(
+            [m.model_dump() for m in messages], tokenize=False, add_generation_prompt=True
+        )
+
+
+async def chat_stream(
+    engine: EngineClient, request_id: str, model: str, prompt: str, params: SamplingParams
+) -> AsyncIterator[bytes]:
+    """OpenAI's chat stream: a role chunk, content chunks, an empty final chunk, then [DONE]."""
+    created = int(time.time())
+
+    def chunk(delta: dict, finish_reason: str | None = None) -> bytes:
+        return sse_event(
+            {
+                "id": request_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+            }
+        )
+
+    yield chunk({"role": "assistant"})
+    reason = None
+    async for out in engine.generate(request_id, prompt, params):
+        if out.delta_text:
+            yield chunk({"content": out.delta_text})
+        reason = out.finish_reason
+    yield chunk({}, reason)
+    yield sse_event("[DONE]")
