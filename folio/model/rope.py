@@ -38,3 +38,19 @@ class RotaryCache:
         if positions.max().item() >= self.max_positions:
             raise ValueError("position beyond the RoPE cache; raise max_positions")
         return self.cos[positions], self.sin[positions]
+
+
+def rotate_half(x: torch.Tensor) -> torch.Tensor:
+    """[..., d] -> [-x2, x1], where x1 and x2 are the first and second halves of the last dim."""
+    half = x.shape[-1] // 2
+    return torch.cat((-x[..., half:], x[..., :half]), dim=-1)
+
+
+def apply_rotary(
+    q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rotate queries [T, Hq, d] and keys [T, Hkv, d] by each token's angles (cos/sin: [T, d])."""
+    cos, sin = cos[:, None, :], sin[:, None, :]  # [T, 1, d]: the same angle for every head
+    q_rot = q * cos + rotate_half(q) * sin
+    k_rot = k * cos + rotate_half(k) * sin
+    return q_rot, k_rot

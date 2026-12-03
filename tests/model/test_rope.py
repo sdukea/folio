@@ -1,8 +1,8 @@
 import torch
 from transformers import Qwen2Config
-from transformers.models.qwen2.modeling_qwen2 import Qwen2RotaryEmbedding
+from transformers.models.qwen2.modeling_qwen2 import Qwen2RotaryEmbedding, apply_rotary_pos_emb
 
-from folio.model.rope import RotaryCache, rope_inv_freq
+from folio.model.rope import RotaryCache, apply_rotary, rope_inv_freq
 
 HEAD_DIM, THETA = 64, 1_000_000.0  # Qwen2.5-0.5B: 896 / 14 heads, rope_theta
 
@@ -37,3 +37,45 @@ def test_matches_hf():
     cos, sin = RotaryCache(HEAD_DIM, THETA, max_positions=2048).lookup(pos[0])
     torch.testing.assert_close(cos, hf_cos[0], atol=1e-6, rtol=0)
     torch.testing.assert_close(sin, hf_sin[0], atol=1e-6, rtol=0)
+
+
+def test_apply_rotary_matches_hf():
+    torch.manual_seed(0)
+    seq_len = 6
+    q, k = torch.randn(seq_len, 14, 64), torch.randn(seq_len, 2, 64)
+    cos, sin = RotaryCache(64, THETA, 128).lookup(torch.arange(seq_len))
+    q_ours, k_ours = apply_rotary(q, k, cos, sin)
+    # HF works on [batch, heads, T, d]; ours on [T, heads, d]. Transpose to compare.
+    q_hf, k_hf = apply_rotary_pos_emb(
+        q.transpose(0, 1)[None], k.transpose(0, 1)[None], cos[None], sin[None]
+    )
+    torch.testing.assert_close(q_ours, q_hf[0].transpose(0, 1), atol=1e-6, rtol=0)
+    torch.testing.assert_close(k_ours, k_hf[0].transpose(0, 1), atol=1e-6, rtol=0)
+
+
+def score(q, k, m: int, n: int, cache: RotaryCache) -> torch.Tensor:
+    """Attention score between a query at position m and a key at position n."""
+    cos_m, sin_m = cache.lookup(torch.tensor([m]))
+    cos_n, sin_n = cache.lookup(torch.tensor([n]))
+    q_rot, _ = apply_rotary(q, q, cos_m, sin_m)
+    k_rot, _ = apply_rotary(k, k, cos_n, sin_n)
+    return (q_rot * k_rot).sum()
+
+
+def test_score_depends_only_on_distance():
+    torch.manual_seed(1)
+    cache = RotaryCache(64, THETA, 64)
+    q, k = torch.randn(1, 1, 64), torch.randn(1, 1, 64)
+    torch.testing.assert_close(
+        score(q, k, 5, 3, cache), score(q, k, 12, 10, cache), atol=1e-4, rtol=0
+    )
+    assert not torch.allclose(score(q, k, 5, 3, cache), score(q, k, 5, 0, cache), atol=1e-4)
+
+
+def test_rotation_preserves_length():
+    torch.manual_seed(2)
+    cache = RotaryCache(64, THETA, 2048)
+    q = torch.randn(3, 14, 64)
+    cos, sin = cache.lookup(torch.tensor([0, 7, 1000]))
+    q_rot, _ = apply_rotary(q, q[:, :2], cos, sin)
+    torch.testing.assert_close(q_rot.norm(dim=-1), q.norm(dim=-1), atol=1e-5, rtol=0)
