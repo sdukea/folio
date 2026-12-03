@@ -59,8 +59,8 @@ for f in config.json generation_config.json tokenizer.json tokenizer_config.json
   [[ -f "$MODEL_DIR/$f" ]] || { echo "↓ $f"; curl -sL --fail -o "$MODEL_DIR/$f" "$QWEN/$f"; }
 done
 if [[ $WITH_MODEL == 1 ]]; then
-  [[ -f "$MODEL_DIR/model.safetensors" ]] || { echo "↓ model.safetensors (~988 MB)"; \
-    curl -L --fail --retry 3 -C - -o "$MODEL_DIR/model.safetensors" "$QWEN/model.safetensors"; }
+  # Size-checked, so an interrupted download resumes instead of being treated as complete.
+  fetch "$QWEN/model.safetensors" "$MODEL_DIR/model.safetensors" 988097824
 fi
 
 echo "Done. Next: python scripts/preprocess_data.py"
