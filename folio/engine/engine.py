@@ -6,7 +6,10 @@ import time
 from collections.abc import Callable
 
 from folio.engine.scheduler import FIFOScheduler
+from folio.engine.stop import StopChecker
 from folio.interfaces import ModelRunner, RequestOutput, SamplingParams, Sequence, SequenceStatus
+
+REASONS = {SequenceStatus.FINISHED_STOPPED: "stop", SequenceStatus.FINISHED_LENGTH: "length"}
 
 
 def placeholder_detokenize(token_ids: list[int]) -> str:
@@ -25,6 +28,7 @@ class LLMEngine:
         self.scheduler = FIFOScheduler()
         self.seqs: dict[str, Sequence] = {}
         self._aborted: list[Sequence] = []  # final outputs to report on the next step
+        self._stops: dict[str, StopChecker] = {}
 
     def add_request(
         self,
@@ -37,6 +41,7 @@ class LLMEngine:
         if arrival_time is not None:
             seq.arrival_time = arrival_time
         self.seqs[request_id] = seq
+        self._stops[request_id] = StopChecker(params)
         self.scheduler.add(seq)
 
     def step(self) -> list[RequestOutput]:
@@ -52,14 +57,15 @@ class LLMEngine:
             seq.append_token(token)
             if seq.first_token_time is None:
                 seq.first_token_time = now
-            text = self.detokenize([token])
-            if seq.num_output_tokens >= seq.sampling_params.max_tokens:
-                seq.set_status(SequenceStatus.FINISHED_LENGTH)
-                seq.finish_time = now
-                self.scheduler.finish(seq)
-                outputs.append(RequestOutput(seq.request_id, [token], text, True, "length"))
-            else:
+            checker = self._stops[seq.request_id]
+            text, finish = checker.update(token, self.detokenize([token]), seq.num_output_tokens)
+            if finish is None:
                 outputs.append(RequestOutput(seq.request_id, [token], text, False))
+                continue
+            seq.set_status(finish)
+            seq.finish_time = now
+            self.scheduler.finish(seq)
+            outputs.append(RequestOutput(seq.request_id, [token], text, True, REASONS[finish]))
         return outputs
 
     def abort(self, request_id: str) -> None:
