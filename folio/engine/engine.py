@@ -1,0 +1,79 @@
+"""Folio's engine: one step() is one forward pass."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+
+from folio.engine.scheduler import FIFOScheduler
+from folio.interfaces import ModelRunner, RequestOutput, SamplingParams, Sequence, SequenceStatus
+
+
+def placeholder_detokenize(token_ids: list[int]) -> str:
+    """Shows token ids as text until a real tokenizer is plugged in (Week 3)."""
+    return "".join(f"<{i}>" for i in token_ids)
+
+
+class LLMEngine:
+    """Implements the Engine protocol: add requests, then call step() until done."""
+
+    def __init__(
+        self, runner: ModelRunner, detokenize: Callable[[list[int]], str] | None = None
+    ) -> None:
+        self.runner = runner
+        self.detokenize = detokenize or placeholder_detokenize
+        self.scheduler = FIFOScheduler()
+        self.seqs: dict[str, Sequence] = {}
+        self._aborted: list[Sequence] = []  # final outputs to report on the next step
+
+    def add_request(
+        self,
+        request_id: str,
+        prompt_token_ids: list[int],
+        params: SamplingParams,
+        arrival_time: float | None = None,
+    ) -> None:
+        seq = Sequence(request_id, prompt_token_ids=list(prompt_token_ids), sampling_params=params)
+        if arrival_time is not None:
+            seq.arrival_time = arrival_time
+        self.seqs[request_id] = seq
+        self.scheduler.add(seq)
+
+    def step(self) -> list[RequestOutput]:
+        """Run one forward pass and return one output per request that moved."""
+        outputs = [self._final(seq, "abort") for seq in self._aborted]
+        self._aborted.clear()
+        sched = self.scheduler.schedule()
+        if sched is None:
+            return outputs
+        tokens = self.runner.execute(sched)
+        now = time.monotonic()
+        for seq, token in zip(sched.seqs, tokens, strict=True):
+            seq.append_token(token)
+            if seq.first_token_time is None:
+                seq.first_token_time = now
+            text = self.detokenize([token])
+            if seq.num_output_tokens >= seq.sampling_params.max_tokens:
+                seq.set_status(SequenceStatus.FINISHED_LENGTH)
+                seq.finish_time = now
+                self.scheduler.finish(seq)
+                outputs.append(RequestOutput(seq.request_id, [token], text, True, "length"))
+            else:
+                outputs.append(RequestOutput(seq.request_id, [token], text, False))
+        return outputs
+
+    def abort(self, request_id: str) -> None:
+        """Cancel a request. Its final output arrives with the next step()."""
+        seq = self.seqs.get(request_id)
+        if seq is None or seq.is_finished:
+            return
+        seq.set_status(SequenceStatus.FINISHED_ABORTED)
+        seq.finish_time = time.monotonic()
+        self.scheduler.finish(seq)
+        self._aborted.append(seq)
+
+    def has_unfinished(self) -> bool:
+        return bool(self._aborted) or any(not s.is_finished for s in self.seqs.values())
+
+    def _final(self, seq: Sequence, reason: str) -> RequestOutput:
+        return RequestOutput(seq.request_id, [], "", finished=True, finish_reason=reason)
