@@ -6,10 +6,12 @@ import uuid
 from collections.abc import Callable
 
 from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 
 from folio.interfaces import EngineClient
 from folio.server.fake_engine import FakeEngine
 from folio.server.schemas import CompletionChoice, CompletionRequest, CompletionResponse, Usage
+from folio.server.sse import completion_stream
 
 
 def count_words(text: str) -> int:
@@ -34,10 +36,16 @@ def create_app(
     async def health() -> dict:
         return {"status": "ok", "engine": type(app.state.engine).__name__}
 
-    @app.post("/v1/completions")
-    async def completions(req: CompletionRequest) -> CompletionResponse:
+    @app.post("/v1/completions", response_model=None)
+    async def completions(req: CompletionRequest) -> CompletionResponse | StreamingResponse:
         request_id = f"cmpl-{uuid.uuid4().hex[:12]}"
         params = req.to_sampling_params()
+        if req.stream:
+            return StreamingResponse(
+                completion_stream(app.state.engine, request_id, req.model, req.prompt, params),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache"},
+            )
         text, n_tokens, reason = "", 0, None
         async for out in app.state.engine.generate(request_id, req.prompt, params):
             text += out.delta_text
