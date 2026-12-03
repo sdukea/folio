@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio", "ruff", "hypothesis", "jsonschema"]
+dev = ["pytest>=8", "pytest-asyncio", "ruff", "hypothesis", "jsonschema", "openai"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["folio"]
