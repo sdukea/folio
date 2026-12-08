@@ -39,9 +39,9 @@ SCENARIOS = [
 
 
 @pytest.mark.parametrize("sc", SCENARIOS, ids=lambda s: s.name)
-def test_lifecycle(sc: Scenario):
+def test_lifecycle(sc: Scenario, make_scheduler):
     runner = FakeModelRunner(eos_after={"r": sc.eos_after} if sc.eos_after else None)
-    engine = LLMEngine(runner)
+    engine = LLMEngine(runner, scheduler=make_scheduler())
     engine.add_request("r", sc.prompt, sc.params)
     seen = []
 
