@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import torch
 
+from folio.engine.blocks import slot
 from folio.model.config import ModelConfig
 from folio.utils.memory import blocks_for_budget
 
@@ -43,15 +44,7 @@ class PagedKVPool:
 
 def slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]:
     """Where each position of a sequence lives in the pool, given the sequence's block table."""
-    out = []
-    for p in positions:
-        logical = p // block_size  # which of the sequence's blocks: 0 for positions 0-15, ...
-        if logical >= len(block_table):
-            raise IndexError(
-                f"position {p} needs block {logical}, but the table has {len(block_table)}"
-            )
-        out.append(block_table[logical] * block_size + p % block_size)
-    return out
+    return [slot(block_table, p, block_size) for p in positions]
 
 
 def pool_for_budget(
