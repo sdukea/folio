@@ -38,6 +38,7 @@ select = ["E", "F", "I", "B", "UP"]
 testpaths = ["tests"]
 addopts = "-ra"
 asyncio_default_fixture_loop_scope = "function"
+asyncio_mode = "auto"
 markers = [
     "model: needs the real Qwen2.5-0.5B weights (nightly job and local runs only)",
     "slow: takes more than ~10 seconds",
