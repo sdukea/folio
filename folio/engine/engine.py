@@ -8,6 +8,7 @@ from collections.abc import Callable
 from folio.engine.detok import IncrementalDetokenizer
 from folio.engine.scheduler import FIFOScheduler, Scheduler
 from folio.engine.stop import StopChecker
+from folio.engine.timeline import StepRecord
 from folio.interfaces import ModelRunner, RequestOutput, SamplingParams, Sequence, SequenceStatus
 
 REASONS = {SequenceStatus.FINISHED_STOPPED: "stop", SequenceStatus.FINISHED_LENGTH: "length"}
@@ -37,6 +38,7 @@ class LLMEngine:
         self._aborted: list[Sequence] = []  # final outputs to report on the next step
         self._stops: dict[str, StopChecker] = {}
         self._detoks: dict[str, IncrementalDetokenizer] = {}
+        self.timeline: list[StepRecord] = []  # one record per forward pass
 
     def add_request(
         self,
@@ -75,8 +77,17 @@ class LLMEngine:
                 continue
             seq.set_status(finish)
             seq.finish_time = now
-            self.scheduler.finish(seq)
+            self._release(seq)
             outputs.append(RequestOutput(seq.request_id, [token], text, True, REASONS[finish]))
+        finished = tuple(o.request_id for o in outputs if o.finished and o.finish_reason != "abort")
+        self.timeline.append(
+            StepRecord(
+                step=len(self.timeline) + 1,
+                kind="P" if sched.is_prefill else "D",
+                request_ids=tuple(s.request_id for s in sched.seqs),
+                finished=finished,
+            )
+        )
         return outputs
 
     def abort(self, request_id: str) -> None:
@@ -86,11 +97,18 @@ class LLMEngine:
             return
         seq.set_status(SequenceStatus.FINISHED_ABORTED)
         seq.finish_time = time.monotonic()
-        self.scheduler.finish(seq)
+        self._release(seq)
         self._aborted.append(seq)
 
     def has_unfinished(self) -> bool:
         return bool(self._aborted) or any(not s.is_finished for s in self.seqs.values())
+
+    def _release(self, seq: Sequence) -> None:
+        """A request is done: free its scheduler slot and whatever the runner holds for it."""
+        self.scheduler.finish(seq)
+        free = getattr(self.runner, "free", None)  # runners with a KV cache define free()
+        if free is not None:
+            free(seq)
 
     def _token_text(self, seq: Sequence, token: int) -> str:
         detok = self._detoks.get(seq.request_id)
