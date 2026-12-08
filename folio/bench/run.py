@@ -14,6 +14,7 @@ from folio.bench.arrivals import arrival_times
 from folio.bench.datasets import length_stats, load_sharegpt, sample
 from folio.bench.loadgen import run_concurrent, run_with_arrivals
 from folio.bench.results import write_results
+from folio.bench.traces import burstgpt_workload
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -28,6 +29,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--burstiness", type=float, default=1.0)
     ap.add_argument("--max-tokens-cap", type=int, default=64, help="keeps runs short on laptops")
     ap.add_argument("--synthetic", action="store_true", help="fixed prompts instead of ShareGPT")
+    ap.add_argument("--trace", choices=["poisson", "burstgpt"], default="poisson")
     ap.add_argument("--warmup", type=int, default=3, help="requests sent first and not recorded")
     ap.add_argument("--out-dir", default="results")
     return ap.parse_args(argv)
@@ -47,8 +49,12 @@ def build_payloads(args: argparse.Namespace) -> tuple[list[dict], dict]:
 
 
 def run(args: argparse.Namespace, transport=None) -> Path:
-    payloads, workload = build_payloads(args)
-    times = arrival_times(len(payloads), args.rate, seed=args.seed, burstiness=args.burstiness)
+    if args.trace == "burstgpt":  # real arrival times and lengths, scaled to --rate
+        payloads, times = burstgpt_workload(args.n, args.rate, max_tokens_cap=args.max_tokens_cap)
+        workload = {"dataset": "burstgpt", "n": args.n}
+    else:
+        payloads, workload = build_payloads(args)
+        times = arrival_times(len(payloads), args.rate, seed=args.seed, burstiness=args.burstiness)
     if args.warmup:  # wake the server up: the first requests pay one-off costs
         asyncio.run(run_concurrent(args.base_url, payloads[: args.warmup], 1, transport))
     records, duration = asyncio.run(
