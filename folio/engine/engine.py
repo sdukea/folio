@@ -29,8 +29,10 @@ class LLMEngine:
         *,
         scheduler: Scheduler | None = None,
         tokenizer=None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.runner = runner
+        self.clock = clock  # every timestamp comes from here, so tests can use a fake clock
         self.detokenize = detokenize or placeholder_detokenize
         self.tokenizer = tokenizer  # if given, real text is streamed instead of placeholders
         self.scheduler = scheduler or FIFOScheduler()
@@ -48,8 +50,7 @@ class LLMEngine:
         arrival_time: float | None = None,
     ) -> None:
         seq = Sequence(request_id, prompt_token_ids=list(prompt_token_ids), sampling_params=params)
-        if arrival_time is not None:
-            seq.arrival_time = arrival_time
+        seq.arrival_time = self.clock() if arrival_time is None else arrival_time
         self.seqs[request_id] = seq
         self._stops[request_id] = StopChecker(params)
         if self.tokenizer is not None:
@@ -64,7 +65,7 @@ class LLMEngine:
         if sched is None:
             return outputs
         tokens = self.runner.execute(sched)
-        now = time.monotonic()
+        now = self.clock()
         for seq, token in zip(sched.seqs, tokens, strict=True):
             seq.append_token(token)
             if seq.first_token_time is None:
@@ -96,7 +97,7 @@ class LLMEngine:
         if seq is None or seq.is_finished:
             return
         seq.set_status(SequenceStatus.FINISHED_ABORTED)
-        seq.finish_time = time.monotonic()
+        seq.finish_time = self.clock()
         self._release(seq)
         self._aborted.append(seq)
 
@@ -116,3 +117,13 @@ class LLMEngine:
 
     def _final(self, seq: Sequence, reason: str) -> RequestOutput:
         return RequestOutput(seq.request_id, [], "", finished=True, finish_reason=reason)
+
+
+def request_metrics(seq: Sequence) -> dict[str, float | None]:
+    """Engine-side latency of one finished request, from its timestamps (None if undefined)."""
+    ttft = seq.first_token_time - seq.arrival_time if seq.first_token_time is not None else None
+    e2e = seq.finish_time - seq.arrival_time if seq.finish_time is not None else None
+    tpot = None
+    if seq.num_output_tokens >= 2 and seq.first_token_time is not None and seq.finish_time:
+        tpot = (seq.finish_time - seq.first_token_time) / (seq.num_output_tokens - 1)
+    return {"ttft_s": ttft, "e2e_s": e2e, "tpot_s": tpot}
