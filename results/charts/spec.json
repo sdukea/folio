@@ -1,0 +1,20 @@
+{
+  "charts": [
+    {
+      "kind": "progression",
+      "out": "results/charts/progression",
+      "entries": [
+        ["no cache", "results/baseline-nocache-rate0.5.json"],
+        ["kv cache", "results/baseline-cached-rate0.5.json"]
+      ]
+    },
+    {
+      "kind": "latency_vs_rate",
+      "out": "results/charts/static-vs-continuous",
+      "sweeps": [
+        ["static", "results/sweep-static"],
+        ["continuous", "results/sweep-continuous"]
+      ]
+    }
+  ]
+}
