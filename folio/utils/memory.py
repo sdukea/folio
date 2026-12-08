@@ -47,3 +47,8 @@ def blocks_for_budget(kv_budget_bytes: int, bytes_per_token: int, block_size: in
         raise ValueError("the KV budget can't be negative")
     block_bytes = block_size * bytes_per_token
     return kv_budget_bytes // block_bytes
+
+
+def bytes_per_decode_step(weight_bytes: int, context_tokens: int, kv_bytes_per_tok: int) -> int:
+    """Bytes one decode step must read: every weight once, plus the whole KV cache so far."""
+    return weight_bytes + context_tokens * kv_bytes_per_tok
