@@ -71,12 +71,16 @@ TERM_RE = re.compile(r"\[\[([a-z0-9-]+)(?:\|[^\]]+)?\]\]")
 DAY_RE = re.compile(r"\[day:([ABC]-W\d+-D\d)\]")
 
 
+CODE_KEYS = {"code", "full", "cmd", "expect"}  # shown verbatim, never parsed for links
+
+
 def walk_strings(obj):
     if isinstance(obj, str):
         yield obj
     elif isinstance(obj, dict):
-        for v in obj.values():
-            yield from walk_strings(v)
+        for k, v in obj.items():
+            if k not in CODE_KEYS:
+                yield from walk_strings(v)
     elif isinstance(obj, list):
         for v in obj:
             yield from walk_strings(v)

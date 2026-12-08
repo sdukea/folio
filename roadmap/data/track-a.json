@@ -8450,6 +8450,7 @@
       }
     },
     {
+      "format": 2,
       "id": "A-W6-D1",
       "track": "A",
       "week": 6,
@@ -8460,160 +8461,278 @@
       "status": "ready",
       "time": {
         "learn_min": 20,
-        "build_min": 38
+        "build_min": 34
       },
-      "why": "Contiguous caches reserve memory for tokens that may never exist. Paged memory stores every sequence's keys and values in one shared pool of fixed-size blocks, so memory is only used for real tokens. Today you build the pool's tensor layout and the address arithmetic, [[slot-mapping|slot mapping]], that tells each token where it lives.",
-      "explainer": "**The pool.** One pair of tensors for the whole server, sized by the [[memory-budget|memory budget]]:\n\n```\nk_pool, v_pool: [num_layers, num_blocks, block_size, num_kv_heads, head_dim]\n              = [24,         4531,       16,         2,            64]   (FP16, 2 GiB budget)\n```\n\nEach block holds 16 tokens' K (or V) for one layer: 16 × 2 × 64 × 2 B = 4,096 bytes. K and V across all 24 layers make **196,608 bytes per block**, so 4,531 blocks take 890,830,848 bytes, just under the 890,982,656-byte KV budget from the Bible.\n\n**Who owns what.** Track B's block manager (this week) decides which physical blocks each sequence gets and records them in its **[[block-table|block table]]**, e.g. `[7, 2, 9]`. Track A's code only *uses* tables: it never allocates.\n\n**Slot mapping.** Treat each layer's pool as a flat array of `num_blocks × block_size` slots. The slot for a token at position *p* in a sequence with table *T*:\n\n```\nslot = T[p // 16] * 16 + p % 16\n```\n\nWorked example from the Bible: table [7, 2, 9], position 37 → logical block 2, offset 5 → physical block 9 → **slot 149**. For a step's new tokens, `slot_mapping` is the list of their slots, one per token in the packed row, the same order as `input_ids`. nano-vllm computes exactly this in `prepare_prefill`/`prepare_decode` (Week 5's readings).\n\n**PagedAttention's idea (vLLM §4.1).** Attention is computed over a sequence's keys and values, which now live in non-contiguous blocks. vLLM rewrites the attention computation block by block: for each of the sequence's blocks, fetch K_j and V_j, compute that block's scores, and combine. Folio does the simplest correct version: gather the blocks back into order (A-W6-D3), then run ordinary attention.\n\n**Today's build.** `PagedKVPool` (allocates the two tensors, reports bytes) and `slots_for(block_table, positions, block_size)`: pure arithmetic, fully testable before any attention code changes.",
-      "eighty_twenty": {
-        "focus": [
-          "One pool [layers, blocks, 16, 2, 64] for K and one for V: 196,608 B per block.",
-          "B allocates blocks and owns block tables; A only reads them.",
-          "slot = table[p // 16] × 16 + p % 16 (table [7, 2, 9], p 37 → 149)."
-        ],
-        "skip": [
-          "Copy-on-write and shared blocks (vLLM §4.4).",
-          "CUDA kernels.",
-          "Swapping blocks to CPU."
-        ]
-      },
-      "resource": {
-        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
-        "author": "Woosuk Kwon et al.",
-        "type": "paper",
-        "url": "https://arxiv.org/abs/2309.06180",
-        "locator": "Section 4 (intro) and Section 4.1 \"PagedAttention\".",
-        "minutes": 12,
-        "focus": [
-          "The KV block definition: a fixed number of tokens' keys and values.",
-          "The block-wise attention formula (scores computed per block, then combined).",
-          "The figure showing a sequence's blocks scattered in memory."
-        ],
-        "skip": [
-          "4.2 onward (later this week).",
-          "The kernel implementation details."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the arXiv HTML version and listed its sections (3 Memory Challenges in LLM Serving, 3.1, 4.1 PagedAttention, 4.2 KV Cache Manager, 4.3 Decoding with PagedAttention and vLLM, 5.1 Kernel-level Optimization, 7.2 Impact of Block Size, …)."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/cache/paged.py",
-            "action": "create"
-          },
-          {
-            "path": "tests/cache/test_paged_layout.py",
-            "action": "create"
-          }
-        ],
-        "signatures": "class PagedKVPool:\n    def __init__(self, num_layers: int, num_blocks: int, block_size: int, num_kv_heads: int, head_dim: int,\n                 dtype=torch.float16, device=\"cpu\") -> None: ...\n    @property\n    def bytes(self) -> int: ...\n    @property\n    def bytes_per_block(self) -> int: ...\n\ndef slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]: ...",
-        "tasks": [
-          {
-            "id": "pool",
-            "text": "Implement `PagedKVPool` (allocate k/v pools, `bytes`, `bytes_per_block`).",
-            "minutes": 8
-          },
-          {
-            "id": "slots",
-            "text": "Implement `slots_for` with a clear error when a position needs a block the table doesn't have.",
-            "minutes": 8
-          },
-          {
-            "id": "budget",
-            "text": "Write a helper `pool_for_budget(cfg, kv_budget_bytes, dtype)` using A-W1-D4's `blocks_for_budget`.",
-            "minutes": 6
-          },
-          {
-            "id": "tests",
-            "text": "Write the tests below (meta device for the real-size pool).",
-            "minutes": 12
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR.",
-            "minutes": 4
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/cache/paged.py",
-            "lang": "python",
-            "code": "\"\"\"Paged KV memory: one pool of fixed-size blocks shared by all sequences.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\n\nclass PagedKVPool:\n    def __init__(self, num_layers, num_blocks, block_size, num_kv_heads, head_dim, dtype=torch.float16, device=\"cpu\"):\n        shape = (num_layers, num_blocks, block_size, num_kv_heads, head_dim)\n        self.k = torch.zeros(shape, dtype=dtype, device=device)\n        self.v = torch.zeros(shape, dtype=dtype, device=device)\n        self.num_blocks, self.block_size = num_blocks, block_size\n\n    @property\n    def bytes_per_block(self) -> int:\n        L, _, bs, h, d = self.k.shape\n        # TODO: 2 (K and V) * L * bs * h * d * element size\n        raise NotImplementedError\n\n    @property\n    def bytes(self) -> int:\n        return self.bytes_per_block * self.num_blocks\n\n\ndef slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]:\n    out = []\n    for p in positions:\n        logical = p // block_size\n        if logical >= len(block_table):\n            raise IndexError(f\"position {p} needs logical block {logical}, table has {len(block_table)}\")\n        # TODO: out.append(block_table[logical] * block_size + p % block_size)\n    return out\n"
-          }
-        ],
-        "acceptance": [
-          "`slots_for([7, 2, 9], [37])` == [149]; a prefill of 37 tokens maps to slots 112–127, 32–47, 144–148.",
-          "A real-size FP16 pool (4,531 blocks) reports 890,830,848 bytes and 196,608 bytes per block.",
-          "Positions beyond the table raise a clear error. CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_slot_example",
-            "cases": "table [7, 2, 9]: position 37 → 149; positions 0–15 → 112–127; 16–31 → 32–47; 32–36 → 144–148."
-          },
-          {
-            "name": "test_pool_bytes",
-            "cases": "24 layers, 4,531 blocks, 16, 2, 64, FP16 on device 'meta': bytes_per_block 196,608; bytes 890,830,848."
-          },
-          {
-            "name": "test_pool_for_budget",
-            "cases": "kv budget 890,982,656 B → 4,531 blocks."
-          },
-          {
-            "name": "test_out_of_table",
-            "cases": "table [7], position 16 → IndexError."
-          }
-        ],
-        "hints": [
-          "`torch.zeros(..., device=\"meta\")` lets you test the 850 MB pool's arithmetic without allocating it."
-        ]
-      },
-      "git": {
-        "branch": "a/w6d1-paged-layout",
-        "commits": [
-          "feat(cache): add paged KV pool and slot mapping",
-          "test(cache): pin paged layout sizes and slot arithmetic"
-        ],
-        "pr_title": "feat(cache): paged KV pool and slot mapping (A-W6-D1)",
-        "reviewer": "B",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "A-W6-D1 · feat(cache): paged KV pool and slot mapping",
-          "body": "Add folio/cache/paged.py.\n\n- [ ] slot 149 example\n- [ ] pool bytes for the 2 GiB budget\n\nMilestone: Week 6 · Labels: track-a"
-        }
-      },
-      "check": [
+      "goal": "Replace one big buffer per request with a single pool of 16-token blocks that every request shares, and compute where each token of a sequence lives in it.",
+      "before": [
+        "Week 5 is merged and tagged v0.5."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "How many bytes does one KV block take for Qwen2.5-0.5B at FP16, and why?",
-          "a": "196,608: 16 tokens × 12,288 bytes per token (2 for K/V × 24 layers × 2 KV heads × 64 × 2 bytes)."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why does Track A compute slots from block tables but never allocate blocks?",
-          "a": "Allocation is a scheduling decision (who gets memory, who waits, who's preempted), which belongs to Track B. Keeping A's code to pure address arithmetic over B's tables means memory policy can change without touching model code."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What breaks if slot = table[p // 16] * 16 + p (forgetting the modulo)?",
-          "a": "Offsets beyond the block spill into other blocks: tokens overwrite other sequences' keys and values, silently corrupting their attention."
-        },
-        {
-          "kind": "apply",
-          "q": "Table [3, 0, 5]. Slots for positions 14, 15, 16, 17?",
-          "a": "62, 63, 0, 1."
+          "title": "Create today's branch",
+          "cmd": "git switch -c a/w6d1-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'a/w6d1-work'"
         }
       ],
-      "feynman": "In `notes/a/W6D1.md`, explain slot mapping with your own example table and three positions.",
-      "interview": [
+      "steps": [
         {
-          "q": "What is PagedAttention?",
-          "a": "A way to store each sequence's KV cache in fixed-size blocks that can live anywhere in a shared GPU pool, tracked by a per-sequence block table, like OS virtual memory pages. Attention reads the sequence's blocks via the table. It eliminates reservation and external fragmentation, so far more sequences fit in the same memory (the vLLM paper found existing systems used only 20–38% of KV memory for real tokens)."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 8,
+          "md": "**The pool.** One pair of tensors for the whole server, sized by the [[memory-budget|memory budget]]:\n\n```\nk_pool, v_pool: [num_layers, num_blocks, block_size, num_kv_heads, head_dim]\n              = [24,         4531,       16,         2,            64]   (FP16, 2 GiB budget)\n```\n\nEach block holds 16 tokens' K (or V) for one layer: 16 × 2 × 64 × 2 B = 4,096 bytes. K and V across all 24 layers make **196,608 bytes per block**, so 4,531 blocks take 890,830,848 bytes, just under the 890,982,656-byte KV budget from the Bible.\n\n**Who owns what.** Track B's block manager (this week) decides which physical blocks each sequence gets and records them in its **[[block-table|block table]]**, e.g. `[7, 2, 9]`. Track A's code only *uses* tables: it never allocates.\n\n**Slot mapping.** Treat each layer's pool as a flat array of `num_blocks × block_size` slots. The slot for a token at position *p* in a sequence with table *T*:\n\n```\nslot = T[p // 16] * 16 + p % 16\n```\n\nWorked example from the Bible: table [7, 2, 9], position 37 → logical block 2, offset 5 → physical block 9 → **slot 149**. For a step's new tokens, `slot_mapping` is the list of their slots, one per token in the packed row, the same order as `input_ids`. nano-vllm computes exactly this in `prepare_prefill`/`prepare_decode` (Week 5's readings).\n\n**PagedAttention's idea (vLLM §4.1).** Attention is computed over a sequence's keys and values, which now live in non-contiguous blocks. vLLM rewrites the attention computation block by block: for each of the sequence's blocks, fetch K_j and V_j, compute that block's scores, and combine. Folio does the simplest correct version: gather the blocks back into order (A-W6-D3), then run ordinary attention.\n\n**Today's build.** `PagedKVPool` (allocates the two tensors, reports bytes) and `slots_for(block_table, positions, block_size)`: pure arithmetic, fully testable before any attention code changes."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 12,
+          "resource": {
+            "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
+            "author": "Woosuk Kwon et al.",
+            "type": "paper",
+            "url": "https://arxiv.org/abs/2309.06180",
+            "minutes": 12,
+            "what": "Section 4 (intro) and Section 4.1 \"PagedAttention\".",
+            "look_for": [
+              "The KV block definition: a fixed number of tokens' keys and values.",
+              "The block-wise attention formula (scores computed per block, then combined).",
+              "The figure showing a sequence's blocks scattered in memory."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 16,
+          "files": [
+            {
+              "path": "folio/cache/paged.py",
+              "action": "create",
+              "purpose": "The pool. This week's later days add writing and reading.",
+              "chunks": [
+                {
+                  "title": "Imports",
+                  "lines": [
+                    1,
+                    8
+                  ],
+                  "code": "\"\"\"Paged KV memory: one pool of fixed-size blocks that every sequence shares (vLLM's design).\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.model.config import ModelConfig\nfrom folio.utils.memory import blocks_for_budget",
+                  "explain": [
+                    "The model config (for the shapes) and Week 1's `blocks_for_budget`."
+                  ]
+                },
+                {
+                  "title": "The pool",
+                  "lines": [
+                    11,
+                    31
+                  ],
+                  "code": "class PagedKVPool:\n    \"\"\"Keys and values for every layer, stored as num_blocks blocks of block_size tokens each.\n\n    A token's place in the pool is its slot: block id * block_size + offset in the block.\n    Which blocks a sequence owns is its block table, kept outside the pool (Track B).\n    \"\"\"\n\n    def __init__(\n        self,\n        num_layers: int,\n        num_blocks: int,\n        block_size: int,\n        num_kv_heads: int,\n        head_dim: int,\n        dtype: torch.dtype = torch.float16,\n        device: str | torch.device = \"cpu\",\n    ) -> None:\n        shape = (num_layers, num_blocks, block_size, num_kv_heads, head_dim)\n        self.k = torch.zeros(shape, dtype=dtype, device=device)\n        self.v = torch.zeros(shape, dtype=dtype, device=device)\n        self.num_blocks, self.block_size = num_blocks, block_size",
+                  "explain": [
+                    "Shape `[layers, num_blocks, block_size, kv_heads, head_dim]`: one block is 16 consecutive token slots in every layer.",
+                    "No block belongs to anyone yet. Which blocks a sequence owns is its **block table**, which B builds this week."
+                  ]
+                },
+                {
+                  "title": "`bytes_per_block` and `bytes`",
+                  "lines": [
+                    33,
+                    41
+                  ],
+                  "code": "    @property\n    def bytes_per_block(self) -> int:\n        \"\"\"One block in every layer, keys and values: 196,608 bytes for Qwen in FP16.\"\"\"\n        layers, _, block_size, heads, head_dim = self.k.shape\n        return 2 * layers * block_size * heads * head_dim * self.k.element_size()\n\n    @property\n    def bytes(self) -> int:\n        return self.bytes_per_block * self.num_blocks",
+                  "explain": [
+                    "Keys and values (×2), every layer, 16 tokens, 2 heads of 64, 2 bytes each: 196,608 bytes for Qwen in FP16.",
+                    "`element_size()` gives the bytes per number of the pool's dtype, so the same code works for FP32 and, in Week 8, INT8."
+                  ]
+                },
+                {
+                  "title": "`slots_for`: where a token lives",
+                  "lines": [
+                    44,
+                    54
+                  ],
+                  "code": "def slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]:\n    \"\"\"Where each position of a sequence lives in the pool, given the sequence's block table.\"\"\"\n    out = []\n    for p in positions:\n        logical = p // block_size  # which of the sequence's blocks: 0 for positions 0-15, ...\n        if logical >= len(block_table):\n            raise IndexError(\n                f\"position {p} needs block {logical}, but the table has {len(block_table)}\"\n            )\n        out.append(block_table[logical] * block_size + p % block_size)\n    return out",
+                  "explain": [
+                    "Position p is in the sequence's logical block `p // 16`, at offset `p % 16`.",
+                    "The block table turns the logical block into a physical one, so the slot is `table[p // 16] * 16 + p % 16`.",
+                    "Example: table [7, 2, 9], position 37 → logical block 2 → physical block 9 → slot 9 × 16 + 5 = 149."
+                  ]
+                },
+                {
+                  "title": "`pool_for_budget`",
+                  "lines": [
+                    57,
+                    76
+                  ],
+                  "code": "def pool_for_budget(\n    cfg: ModelConfig,\n    kv_budget_bytes: int,\n    block_size: int = 16,\n    dtype: torch.dtype = torch.float16,\n    device: str | torch.device = \"cpu\",\n) -> PagedKVPool:\n    \"\"\"The biggest pool that fits in kv_budget_bytes.\"\"\"\n    elem = torch.empty(0, dtype=dtype).element_size()\n    per_token = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * cfg.head_dim * elem\n    num_blocks = blocks_for_budget(kv_budget_bytes, per_token, block_size)\n    return PagedKVPool(\n        cfg.num_hidden_layers,\n        num_blocks,\n        block_size,\n        cfg.num_key_value_heads,\n        cfg.head_dim,\n        dtype,\n        device,\n    )",
+                  "explain": [
+                    "Bytes per token for the pool's dtype, then Week 1's `blocks_for_budget` decides how many whole blocks fit.",
+                    "Week 7 uses this to turn a `--memory` limit into a pool."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Paged KV memory: one pool of fixed-size blocks that every sequence shares (vLLM's design).\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.model.config import ModelConfig\nfrom folio.utils.memory import blocks_for_budget\n\n\nclass PagedKVPool:\n    \"\"\"Keys and values for every layer, stored as num_blocks blocks of block_size tokens each.\n\n    A token's place in the pool is its slot: block id * block_size + offset in the block.\n    Which blocks a sequence owns is its block table, kept outside the pool (Track B).\n    \"\"\"\n\n    def __init__(\n        self,\n        num_layers: int,\n        num_blocks: int,\n        block_size: int,\n        num_kv_heads: int,\n        head_dim: int,\n        dtype: torch.dtype = torch.float16,\n        device: str | torch.device = \"cpu\",\n    ) -> None:\n        shape = (num_layers, num_blocks, block_size, num_kv_heads, head_dim)\n        self.k = torch.zeros(shape, dtype=dtype, device=device)\n        self.v = torch.zeros(shape, dtype=dtype, device=device)\n        self.num_blocks, self.block_size = num_blocks, block_size\n\n    @property\n    def bytes_per_block(self) -> int:\n        \"\"\"One block in every layer, keys and values: 196,608 bytes for Qwen in FP16.\"\"\"\n        layers, _, block_size, heads, head_dim = self.k.shape\n        return 2 * layers * block_size * heads * head_dim * self.k.element_size()\n\n    @property\n    def bytes(self) -> int:\n        return self.bytes_per_block * self.num_blocks\n\n\ndef slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]:\n    \"\"\"Where each position of a sequence lives in the pool, given the sequence's block table.\"\"\"\n    out = []\n    for p in positions:\n        logical = p // block_size  # which of the sequence's blocks: 0 for positions 0-15, ...\n        if logical >= len(block_table):\n            raise IndexError(\n                f\"position {p} needs block {logical}, but the table has {len(block_table)}\"\n            )\n        out.append(block_table[logical] * block_size + p % block_size)\n    return out\n\n\ndef pool_for_budget(\n    cfg: ModelConfig,\n    kv_budget_bytes: int,\n    block_size: int = 16,\n    dtype: torch.dtype = torch.float16,\n    device: str | torch.device = \"cpu\",\n) -> PagedKVPool:\n    \"\"\"The biggest pool that fits in kv_budget_bytes.\"\"\"\n    elem = torch.empty(0, dtype=dtype).element_size()\n    per_token = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * cfg.head_dim * elem\n    num_blocks = blocks_for_budget(kv_budget_bytes, per_token, block_size)\n    return PagedKVPool(\n        cfg.num_hidden_layers,\n        num_blocks,\n        block_size,\n        cfg.num_key_value_heads,\n        cfg.head_dim,\n        dtype,\n        device,\n    )\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 12,
+          "files": [
+            {
+              "path": "tests/cache/test_paged_layout.py",
+              "action": "create",
+              "purpose": "The worked example and the memory numbers.",
+              "chunks": [
+                {
+                  "title": "Qwen's numbers",
+                  "lines": [
+                    1,
+                    17
+                  ],
+                  "code": "import pytest\nimport torch\n\nfrom folio.cache.paged import PagedKVPool, pool_for_budget, slots_for\nfrom folio.model.config import ModelConfig\n\nQWEN = ModelConfig(\n    vocab_size=151_936,\n    hidden_size=896,\n    intermediate_size=4864,\n    num_hidden_layers=24,\n    num_attention_heads=14,\n    num_key_value_heads=2,\n    rope_theta=1_000_000.0,\n    rms_norm_eps=1e-6,\n    tie_word_embeddings=True,\n)  # Qwen2.5-0.5B's numbers, written out so CI needs no downloaded files",
+                  "explain": [
+                    "Written out in full so CI doesn't need the downloaded `config.json`."
+                  ]
+                },
+                {
+                  "title": "The 37 → 149 example",
+                  "lines": [
+                    20,
+                    25
+                  ],
+                  "code": "def test_slot_example():\n    table = [7, 2, 9]  # logical block 0 is physical block 7, block 1 is 2, block 2 is 9\n    assert slots_for(table, [37]) == [149]  # block 2 (physical 9), offset 5: 9 * 16 + 5\n    assert slots_for(table, list(range(16))) == list(range(112, 128))\n    assert slots_for(table, list(range(16, 32))) == list(range(32, 48))\n    assert slots_for(table, list(range(32, 37))) == list(range(144, 149))",
+                  "explain": [
+                    "Plus every slot of a 37-token prompt: 112–127, then 32–47, then 144–148."
+                  ]
+                },
+                {
+                  "title": "The pool's size",
+                  "lines": [
+                    28,
+                    31
+                  ],
+                  "code": "def test_pool_bytes():\n    pool = PagedKVPool(24, 4531, 16, 2, 64, torch.float16, device=\"meta\")  # no memory used\n    assert pool.bytes_per_block == 196_608\n    assert pool.bytes == 890_830_848",
+                  "explain": [
+                    "On the `meta` device the tensors have shapes but no memory, so a real-size pool of 4,531 blocks (890,830,848 bytes) costs nothing to test."
+                  ]
+                },
+                {
+                  "title": "From a budget",
+                  "lines": [
+                    34,
+                    36
+                  ],
+                  "code": "def test_pool_for_budget():\n    pool = pool_for_budget(QWEN, 890_982_656, device=\"meta\")\n    assert pool.num_blocks == 4531",
+                  "explain": [
+                    "890,982,656 bytes holds 4,531 whole blocks."
+                  ]
+                },
+                {
+                  "title": "A clear error",
+                  "lines": [
+                    39,
+                    41
+                  ],
+                  "code": "def test_out_of_table():\n    with pytest.raises(IndexError, match=\"position 16 needs block 1\"):\n        slots_for([7], [16])",
+                  "explain": [
+                    "A position past the table names the block it needed."
+                  ]
+                }
+              ],
+              "full": "import pytest\nimport torch\n\nfrom folio.cache.paged import PagedKVPool, pool_for_budget, slots_for\nfrom folio.model.config import ModelConfig\n\nQWEN = ModelConfig(\n    vocab_size=151_936,\n    hidden_size=896,\n    intermediate_size=4864,\n    num_hidden_layers=24,\n    num_attention_heads=14,\n    num_key_value_heads=2,\n    rope_theta=1_000_000.0,\n    rms_norm_eps=1e-6,\n    tie_word_embeddings=True,\n)  # Qwen2.5-0.5B's numbers, written out so CI needs no downloaded files\n\n\ndef test_slot_example():\n    table = [7, 2, 9]  # logical block 0 is physical block 7, block 1 is 2, block 2 is 9\n    assert slots_for(table, [37]) == [149]  # block 2 (physical 9), offset 5: 9 * 16 + 5\n    assert slots_for(table, list(range(16))) == list(range(112, 128))\n    assert slots_for(table, list(range(16, 32))) == list(range(32, 48))\n    assert slots_for(table, list(range(32, 37))) == list(range(144, 149))\n\n\ndef test_pool_bytes():\n    pool = PagedKVPool(24, 4531, 16, 2, 64, torch.float16, device=\"meta\")  # no memory used\n    assert pool.bytes_per_block == 196_608\n    assert pool.bytes == 890_830_848\n\n\ndef test_pool_for_budget():\n    pool = pool_for_budget(QWEN, 890_982_656, device=\"meta\")\n    assert pool.num_blocks == 4531\n\n\ndef test_out_of_table():\n    with pytest.raises(IndexError, match=\"position 16 needs block 1\"):\n        slots_for([7], [16])\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/cache/test_paged_layout.py -q",
+              "explain": "Runs only today's tests.",
+              "expect": "4 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/a/W6D1.md`: draw the pool, a block table [7, 2, 9] and where positions 0, 16 and 37 land."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Untracked files:\n  folio/cache/paged.py\n  notes/a/W6D1.md\n  tests/cache/test_paged_layout.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/cache/paged.py notes/a/W6D1.md tests/cache/test_paged_layout.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(cache): a paged KV pool and slot mapping\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin a/w6d1-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(cache): a paged KV pool and slot mapping (A-W6-D1)\" --body \"Adds PagedKVPool (blocks × 16 slots, bytes_per_block), slots_for and pool_for_budget.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer B) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "How many bytes does one KV block take for Qwen2.5-0.5B at FP16, and why?",
+              "a": "196,608: 16 tokens × 12,288 bytes per token (2 for K/V × 24 layers × 2 KV heads × 64 × 2 bytes)."
+            },
+            {
+              "q": "Why does Track A compute slots from block tables but never allocate blocks?",
+              "a": "Allocation is a scheduling decision (who gets memory, who waits, who's preempted), which belongs to Track B. Keeping A's code to pure address arithmetic over B's tables means memory policy can change without touching model code."
+            },
+            {
+              "q": "What breaks if slot = table[p // 16] * 16 + p (forgetting the modulo)?",
+              "a": "Offsets beyond the block spill into other blocks: tokens overwrite other sequences' keys and values, silently corrupting their attention."
+            },
+            {
+              "q": "Table [3, 0, 5]. Slots for positions 14, 15, 16, 17?",
+              "a": "62, 63, 0, 1."
+            },
+            {
+              "label": "Interview",
+              "q": "What is PagedAttention?",
+              "a": "A way to store each sequence's KV cache in fixed-size blocks that can live anywhere in a shared GPU pool, tracked by a per-sequence block table, like OS virtual memory pages. Attention reads the sequence's blocks via the table. It eliminates reservation and external fragmentation, so far more sequences fit in the same memory (the vLLM paper found existing systems used only 20–38% of KV memory for real tokens)."
+            }
+          ]
         }
       ],
       "deps": {
@@ -8640,6 +8759,7 @@
       }
     },
     {
+      "format": 2,
       "id": "A-W6-D2",
       "track": "A",
       "week": 6,
@@ -8650,161 +8770,243 @@
       "status": "ready",
       "time": {
         "learn_min": 15,
-        "build_min": 40
+        "build_min": 38
       },
-      "why": "Every forward step writes the new tokens' keys and values into the pool. With slot mapping that's one indexed assignment per layer, a scatter. Today you implement and test it, including the properties that keep other sequences' data safe.",
-      "explainer": "**Flatten, then index.** Each layer's pool `[num_blocks, 16, 2, 64]` can be viewed as `[num_blocks × 16, 2, 64]`: one row per slot. Writing a step's new keys is then:\n\n```python\nflat_k = pool.k[layer].view(-1, num_kv_heads, head_dim)   # [num_slots, 2, 64], a view, no copy\nflat_k[slot_mapping] = k_new                              # k_new: [T, 2, 64]; slot_mapping: [T] int64\n```\n\nThat's **integer array indexing** on the left side of an assignment (NumPy's and PyTorch's \"advanced indexing\"): row `slot_mapping[i]` receives `k_new[i]`. One call writes all T tokens of all sequences in the packed batch, whatever blocks they're in.\n\n**`view` needs contiguous memory.** `pool.k[layer]` is a slice of a contiguous tensor along its first dimension, so it's contiguous and `view` works. (A `.reshape` would silently copy if it weren't, and your write would land in the copy, lost. Use `view` so a mistake fails loudly.)\n\n**Repeated indices.** If `slot_mapping` contained the same slot twice, both writes target one row and the result is undefined: which one wins isn't guaranteed. NumPy's docs warn about exactly this in \"Assigning values to indexed arrays\". In Folio a duplicate slot is always a bug (two tokens claiming the same place), so check for it in debug mode: `assert slot_mapping.unique().numel() == slot_mapping.numel()`.\n\n**What must stay untouched.** Every slot not in `slot_mapping` must keep its old value: other sequences' history lives there. The test writes into a pool pre-filled with a sentinel value and checks that every other slot still holds it.\n\n**nano-vllm** does the same write with a small Triton kernel (`store_kvcache`), because on a GPU fusing it saves a launch. The semantics are identical to your one-line indexed assignment, and that's the reference you'll test against forever.",
-      "eighty_twenty": {
-        "focus": [
-          "View each layer's pool as [slots, 2, 64]; write with flat[slot_mapping] = k_new.",
-          "Use view (fails loudly) not reshape (may silently copy).",
-          "Duplicate slots are undefined behaviour and always a bug: assert uniqueness; untouched slots must keep their values."
-        ],
-        "skip": [
-          "Boolean indexing.",
-          "Triton kernels.",
-          "Reading (tomorrow)."
-        ]
-      },
-      "resource": {
-        "title": "Indexing on ndarrays",
-        "author": "NumPy documentation",
-        "type": "docs",
-        "url": "https://numpy.org/doc/stable/user/basics.indexing.html#integer-array-indexing",
-        "locator": "Under \"Advanced indexing\": \"Integer array indexing\"; then \"Assigning values to indexed arrays\".",
-        "minutes": 10,
-        "focus": [
-          "How an integer index array selects rows.",
-          "Advanced indexing on the left side of an assignment.",
-          "The warning about repeated indices in assignments."
-        ],
-        "skip": [
-          "Boolean array indexing.",
-          "Field access and flat iterators."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the page and listed its headings (Basic indexing, Advanced indexing, Integer array indexing, Boolean array indexing, …, Assigning values to indexed arrays)."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/cache/paged.py",
-            "action": "edit",
-            "note": "write()"
-          },
-          {
-            "path": "tests/cache/test_paged_write.py",
-            "action": "create"
-          }
-        ],
-        "signatures": "def write(self, layer: int, k: torch.Tensor, v: torch.Tensor, slot_mapping: torch.Tensor, check: bool = False) -> None:\n    \"\"\"k, v: [T, Hkv, d]; slot_mapping: int64 [T]. Scatter into the pool.\"\"\"",
-        "tasks": [
-          {
-            "id": "write",
-            "text": "Implement `PagedKVPool.write` with `view` and indexed assignment.",
-            "minutes": 8
-          },
-          {
-            "id": "check",
-            "text": "Add the optional duplicate-slot and range checks.",
-            "minutes": 5
-          },
-          {
-            "id": "tests",
-            "text": "Write the tests below with a sentinel-filled pool.",
-            "minutes": 15
-          },
-          {
-            "id": "bench",
-            "text": "Time a write of 512 tokens on your laptop and note it (it should be tiny compared with a forward pass).",
-            "minutes": 6
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR.",
-            "minutes": 6
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/cache/paged.py (write)",
-            "lang": "python",
-            "code": "    def write(self, layer, k, v, slot_mapping, check=False) -> None:\n        _, nb, bs, h, d = self.k.shape\n        if check:\n            assert slot_mapping.dtype == torch.int64\n            assert slot_mapping.unique().numel() == slot_mapping.numel(), \"duplicate slots\"\n            assert int(slot_mapping.min()) >= 0 and int(slot_mapping.max()) < nb * bs, \"slot out of range\"\n        # TODO: self.k[layer].view(-1, h, d)[slot_mapping] = k.to(self.k.dtype)\n        # TODO: same for v\n"
-          }
-        ],
-        "acceptance": [
-          "Writes land exactly at the given slots for every layer.",
-          "All other slots keep their sentinel value.",
-          "Duplicate or out-of-range slots are rejected with check=True. CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_write_lands_in_slots",
-            "cases": "Tiny pool (2 layers, 8 blocks): write 3 tokens to slots [149 % 128, 5, 70]; reading those rows returns the written values."
-          },
-          {
-            "name": "test_other_slots_untouched",
-            "cases": "Pool filled with 7.0; after writing 3 slots, every other slot is still 7.0 (both K and V, every layer)."
-          },
-          {
-            "name": "test_duplicate_slots_rejected",
-            "cases": "slot_mapping [4, 4] with check=True → AssertionError."
-          },
-          {
-            "name": "test_view_not_copy",
-            "cases": "`pool.k[0].view(-1, h, d).data_ptr() == pool.k[0].data_ptr()`."
-          }
-        ],
-        "hints": [
-          "Cast `k` to the pool's dtype before writing: the model may compute in float32 while the pool stores float16."
-        ]
-      },
-      "git": {
-        "branch": "a/w6d2-paged-write",
-        "commits": [
-          "feat(cache): scatter new K/V into paged slots",
-          "test(cache): writes land in slots and leave others untouched"
-        ],
-        "pr_title": "feat(cache): paged write path (A-W6-D2)",
-        "reviewer": "B",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "A-W6-D2 · feat(cache): paged write path",
-          "body": "PagedKVPool.write.\n\n- [ ] lands in slots\n- [ ] others untouched\n- [ ] duplicate check\n\nMilestone: Week 6 · Labels: track-a"
-        }
-      },
-      "check": [
+      "goal": "Write a step's new keys and values into the pool, each token straight to its slot, with optional checks for bad slot lists.",
+      "before": [
+        "The pool layout is merged."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "Write the one-line scatter for layer l's keys.",
-          "a": "pool.k[l].view(-1, num_kv_heads, head_dim)[slot_mapping] = k_new"
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why use view rather than reshape before the indexed assignment?",
-          "a": "view never copies: it errors if the memory isn't contiguous. reshape may silently return a copy, and the write would go into that temporary copy, leaving the pool unchanged with no error."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What would a duplicate slot in a real batch mean?",
-          "a": "Two tokens (possibly from different sequences) were given the same physical place: a block-table or allocator bug. One token's K/V would be lost, corrupting attention for whichever sequence owns it."
-        },
-        {
-          "kind": "apply",
-          "q": "A decode step for 6 sequences: how many slots are written per layer?",
-          "a": "6, one per sequence's new token."
+          "title": "Create today's branch",
+          "cmd": "git switch -c a/w6d2-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'a/w6d2-work'"
         }
       ],
-      "feynman": "In `notes/a/W6D2.md`, explain the scatter write and the sentinel test that proves it doesn't touch other sequences.",
-      "interview": [
+      "steps": [
         {
-          "q": "How are new tokens' keys and values written into a paged KV cache?",
-          "a": "Each new token gets a slot index (physical block × block size + offset) from its sequence's block table. The pool is viewed as a flat array of slots per layer, and all new K/V rows are scattered with one indexed assignment (or a fused kernel on GPU). Slots must be unique, and every other slot must be left untouched."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 7,
+          "md": "**Flatten, then index.** Each layer's pool `[num_blocks, 16, 2, 64]` can be viewed as `[num_blocks × 16, 2, 64]`: one row per slot. Writing a step's new keys is then:\n\n```python\nflat_k = pool.k[layer].view(-1, num_kv_heads, head_dim)   # [num_slots, 2, 64], a view, no copy\nflat_k[slot_mapping] = k_new                              # k_new: [T, 2, 64]; slot_mapping: [T] int64\n```\n\nThat's **integer array indexing** on the left side of an assignment (NumPy's and PyTorch's \"advanced indexing\"): row `slot_mapping[i]` receives `k_new[i]`. One call writes all T tokens of all sequences in the packed batch, whatever blocks they're in.\n\n**`view` needs contiguous memory.** `pool.k[layer]` is a slice of a contiguous tensor along its first dimension, so it's contiguous and `view` works. (A `.reshape` would silently copy if it weren't, and your write would land in the copy, lost. Use `view` so a mistake fails loudly.)\n\n**Repeated indices.** If `slot_mapping` contained the same slot twice, both writes target one row and the result is undefined: which one wins isn't guaranteed. NumPy's docs warn about exactly this in \"Assigning values to indexed arrays\". In Folio a duplicate slot is always a bug (two tokens claiming the same place), so check for it in debug mode: `assert slot_mapping.unique().numel() == slot_mapping.numel()`.\n\n**What must stay untouched.** Every slot not in `slot_mapping` must keep its old value: other sequences' history lives there. The test writes into a pool pre-filled with a sentinel value and checks that every other slot still holds it.\n\n**nano-vllm** does the same write with a small Triton kernel (`store_kvcache`), because on a GPU fusing it saves a launch. The semantics are identical to your one-line indexed assignment, and that's the reference you'll test against forever."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "Indexing on ndarrays",
+            "author": "NumPy documentation",
+            "type": "docs",
+            "url": "https://numpy.org/doc/stable/user/basics.indexing.html#integer-array-indexing",
+            "minutes": 10,
+            "what": "Under \"Advanced indexing\": \"Integer array indexing\"; then \"Assigning values to indexed arrays\".",
+            "look_for": [
+              "How an integer index array selects rows.",
+              "Advanced indexing on the left side of an assignment.",
+              "The warning about repeated indices in assignments."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 14,
+          "files": [
+            {
+              "path": "folio/cache/paged.py",
+              "action": "edit",
+              "purpose": "The pool learns to write.",
+              "chunks": [
+                {
+                  "title": "`write`",
+                  "lines": [
+                    44,
+                    63
+                  ],
+                  "code": "    def write(\n        self,\n        layer: int,\n        k: torch.Tensor,\n        v: torch.Tensor,\n        slot_mapping: torch.Tensor,\n        check: bool = False,\n    ) -> None:\n        \"\"\"Scatter keys and values ([T, Hkv, d]) of one layer into their slots (int64 [T]).\"\"\"\n        _, num_blocks, block_size, heads, head_dim = self.k.shape\n        if check:  # off by default: these checks cost time on every layer of every step\n            if slot_mapping.dtype != torch.int64:\n                raise TypeError(\"slot_mapping must be int64\")\n            if slot_mapping.unique().numel() != slot_mapping.numel():\n                raise ValueError(\"two tokens were given the same slot\")\n            if int(slot_mapping.min()) < 0 or int(slot_mapping.max()) >= num_blocks * block_size:\n                raise ValueError(\"slot out of range\")\n        # View this layer's blocks as one long row of slots, then assign by index (no copy).\n        self.k[layer].view(-1, heads, head_dim)[slot_mapping] = k.to(self.k.dtype)\n        self.v[layer].view(-1, heads, head_dim)[slot_mapping] = v.to(self.v.dtype)",
+                  "explain": [
+                    "`self.k[layer].view(-1, heads, head_dim)` sees that layer's blocks as one long row of `num_blocks × 16` slots. A view shares memory, so writing to it writes the pool.",
+                    "`[slot_mapping] = k` is indexed assignment: token i goes to slot `slot_mapping[i]`, however scattered the slots are, in one operation.",
+                    "`.to(self.k.dtype)` converts, because the model may compute in float32 while the pool stores float16.",
+                    "`check=True` catches two tokens sharing a slot or a slot outside the pool. It's off by default because it would run on every layer of every step."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Paged KV memory: one pool of fixed-size blocks that every sequence shares (vLLM's design).\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.engine.blocks import slot\nfrom folio.model.config import ModelConfig\nfrom folio.utils.memory import blocks_for_budget\n\n\nclass PagedKVPool:\n    \"\"\"Keys and values for every layer, stored as num_blocks blocks of block_size tokens each.\n\n    A token's place in the pool is its slot: block id * block_size + offset in the block.\n    Which blocks a sequence owns is its block table, kept outside the pool (Track B).\n    \"\"\"\n\n    def __init__(\n        self,\n        num_layers: int,\n        num_blocks: int,\n        block_size: int,\n        num_kv_heads: int,\n        head_dim: int,\n        dtype: torch.dtype = torch.float16,\n        device: str | torch.device = \"cpu\",\n    ) -> None:\n        shape = (num_layers, num_blocks, block_size, num_kv_heads, head_dim)\n        self.k = torch.zeros(shape, dtype=dtype, device=device)\n        self.v = torch.zeros(shape, dtype=dtype, device=device)\n        self.num_blocks, self.block_size = num_blocks, block_size\n\n    @property\n    def bytes_per_block(self) -> int:\n        \"\"\"One block in every layer, keys and values: 196,608 bytes for Qwen in FP16.\"\"\"\n        layers, _, block_size, heads, head_dim = self.k.shape\n        return 2 * layers * block_size * heads * head_dim * self.k.element_size()\n\n    @property\n    def bytes(self) -> int:\n        return self.bytes_per_block * self.num_blocks\n\n    def write(\n        self,\n        layer: int,\n        k: torch.Tensor,\n        v: torch.Tensor,\n        slot_mapping: torch.Tensor,\n        check: bool = False,\n    ) -> None:\n        \"\"\"Scatter keys and values ([T, Hkv, d]) of one layer into their slots (int64 [T]).\"\"\"\n        _, num_blocks, block_size, heads, head_dim = self.k.shape\n        if check:  # off by default: these checks cost time on every layer of every step\n            if slot_mapping.dtype != torch.int64:\n                raise TypeError(\"slot_mapping must be int64\")\n            if slot_mapping.unique().numel() != slot_mapping.numel():\n                raise ValueError(\"two tokens were given the same slot\")\n            if int(slot_mapping.min()) < 0 or int(slot_mapping.max()) >= num_blocks * block_size:\n                raise ValueError(\"slot out of range\")\n        # View this layer's blocks as one long row of slots, then assign by index (no copy).\n        self.k[layer].view(-1, heads, head_dim)[slot_mapping] = k.to(self.k.dtype)\n        self.v[layer].view(-1, heads, head_dim)[slot_mapping] = v.to(self.v.dtype)\n\n\ndef slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]:\n    \"\"\"Where each position of a sequence lives in the pool, given the sequence's block table.\"\"\"\n    return [slot(block_table, p, block_size) for p in positions]\n\n\ndef pool_for_budget(\n    cfg: ModelConfig,\n    kv_budget_bytes: int,\n    block_size: int = 16,\n    dtype: torch.dtype = torch.float16,\n    device: str | torch.device = \"cpu\",\n) -> PagedKVPool:\n    \"\"\"The biggest pool that fits in kv_budget_bytes.\"\"\"\n    elem = torch.empty(0, dtype=dtype).element_size()\n    per_token = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * cfg.head_dim * elem\n    num_blocks = blocks_for_budget(kv_budget_bytes, per_token, block_size)\n    return PagedKVPool(\n        cfg.num_hidden_layers,\n        num_blocks,\n        block_size,\n        cfg.num_key_value_heads,\n        cfg.head_dim,\n        dtype,\n        device,\n    )\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 18,
+          "files": [
+            {
+              "path": "tests/cache/test_paged_write.py",
+              "action": "create",
+              "purpose": "Writes land where they should and nowhere else.",
+              "chunks": [
+                {
+                  "title": "A small pool",
+                  "lines": [
+                    1,
+                    17
+                  ],
+                  "code": "import pytest\nimport torch\n\nfrom folio.cache.paged import PagedKVPool\n\nLAYERS, BLOCKS, BS, H, D = 2, 8, 16, 2, 4  # 8 blocks of 16 = 128 slots per layer\n\n\ndef pool(fill: float = 7.0) -> PagedKVPool:\n    p = PagedKVPool(LAYERS, BLOCKS, BS, H, D, torch.float32)\n    p.k.fill_(fill)\n    p.v.fill_(fill)\n    return p\n\n\ndef slots_view(t: torch.Tensor, layer: int) -> torch.Tensor:\n    return t[layer].reshape(-1, H, D)",
+                  "explain": [
+                    "2 layers, 8 blocks of 16: 128 slots per layer, filled with 7.0 so any stray write shows."
+                  ]
+                },
+                {
+                  "title": "Landing",
+                  "lines": [
+                    20,
+                    26
+                  ],
+                  "code": "def test_write_lands_in_slots():\n    p, slots = pool(), torch.tensor([149 % 128, 5, 70])\n    k, v = torch.randn(3, H, D), torch.randn(3, H, D)\n    for layer in range(LAYERS):\n        p.write(layer, k, v, slots)\n        torch.testing.assert_close(slots_view(p.k, layer)[slots], k)\n        torch.testing.assert_close(slots_view(p.v, layer)[slots], v)",
+                  "explain": [
+                    "Three tokens to slots 21, 5 and 70 read back exactly, in both layers."
+                  ]
+                },
+                {
+                  "title": "Nothing else changes",
+                  "lines": [
+                    29,
+                    35
+                  ],
+                  "code": "def test_other_slots_untouched():\n    p, slots = pool(), torch.tensor([21, 5, 70])\n    p.write(0, torch.randn(3, H, D), torch.randn(3, H, D), slots)\n    others = torch.ones(BLOCKS * BS, dtype=torch.bool)\n    others[slots] = False\n    assert (slots_view(p.k, 0)[others] == 7.0).all() and (slots_view(p.v, 0)[others] == 7.0).all()\n    assert (p.k[1] == 7.0).all() and (p.v[1] == 7.0).all()  # the other layer too",
+                  "explain": [
+                    "Every other slot of that layer, and the whole other layer, is still 7.0."
+                  ]
+                },
+                {
+                  "title": "The checks",
+                  "lines": [
+                    38,
+                    43
+                  ],
+                  "code": "def test_bad_slots_rejected():\n    p, kv = pool(), torch.randn(2, H, D)\n    with pytest.raises(ValueError, match=\"same slot\"):\n        p.write(0, kv, kv, torch.tensor([4, 4]), check=True)\n    with pytest.raises(ValueError, match=\"out of range\"):\n        p.write(0, kv, kv, torch.tensor([4, 128]), check=True)",
+                  "explain": [
+                    "A repeated slot and slot 128 (one past the end) are refused."
+                  ]
+                },
+                {
+                  "title": "A view",
+                  "lines": [
+                    46,
+                    48
+                  ],
+                  "code": "def test_view_not_copy():\n    p = pool()\n    assert p.k[0].view(-1, H, D).data_ptr() == p.k[0].data_ptr()",
+                  "explain": [
+                    "The view's memory address is the pool's: no copy was made."
+                  ]
+                },
+                {
+                  "title": "Conversion",
+                  "lines": [
+                    51,
+                    54
+                  ],
+                  "code": "def test_dtype_cast():\n    p = PagedKVPool(1, 2, BS, H, D, torch.float16)\n    p.write(0, torch.ones(1, H, D), torch.ones(1, H, D), torch.tensor([3]))  # float32 in\n    assert p.k.dtype == torch.float16 and p.k[0].reshape(-1, H, D)[3].sum() == H * D",
+                  "explain": [
+                    "float32 values written into a float16 pool arrive intact."
+                  ]
+                }
+              ],
+              "full": "import pytest\nimport torch\n\nfrom folio.cache.paged import PagedKVPool\n\nLAYERS, BLOCKS, BS, H, D = 2, 8, 16, 2, 4  # 8 blocks of 16 = 128 slots per layer\n\n\ndef pool(fill: float = 7.0) -> PagedKVPool:\n    p = PagedKVPool(LAYERS, BLOCKS, BS, H, D, torch.float32)\n    p.k.fill_(fill)\n    p.v.fill_(fill)\n    return p\n\n\ndef slots_view(t: torch.Tensor, layer: int) -> torch.Tensor:\n    return t[layer].reshape(-1, H, D)\n\n\ndef test_write_lands_in_slots():\n    p, slots = pool(), torch.tensor([149 % 128, 5, 70])\n    k, v = torch.randn(3, H, D), torch.randn(3, H, D)\n    for layer in range(LAYERS):\n        p.write(layer, k, v, slots)\n        torch.testing.assert_close(slots_view(p.k, layer)[slots], k)\n        torch.testing.assert_close(slots_view(p.v, layer)[slots], v)\n\n\ndef test_other_slots_untouched():\n    p, slots = pool(), torch.tensor([21, 5, 70])\n    p.write(0, torch.randn(3, H, D), torch.randn(3, H, D), slots)\n    others = torch.ones(BLOCKS * BS, dtype=torch.bool)\n    others[slots] = False\n    assert (slots_view(p.k, 0)[others] == 7.0).all() and (slots_view(p.v, 0)[others] == 7.0).all()\n    assert (p.k[1] == 7.0).all() and (p.v[1] == 7.0).all()  # the other layer too\n\n\ndef test_bad_slots_rejected():\n    p, kv = pool(), torch.randn(2, H, D)\n    with pytest.raises(ValueError, match=\"same slot\"):\n        p.write(0, kv, kv, torch.tensor([4, 4]), check=True)\n    with pytest.raises(ValueError, match=\"out of range\"):\n        p.write(0, kv, kv, torch.tensor([4, 128]), check=True)\n\n\ndef test_view_not_copy():\n    p = pool()\n    assert p.k[0].view(-1, H, D).data_ptr() == p.k[0].data_ptr()\n\n\ndef test_dtype_cast():\n    p = PagedKVPool(1, 2, BS, H, D, torch.float16)\n    p.write(0, torch.ones(1, H, D), torch.ones(1, H, D), torch.tensor([3]))  # float32 in\n    assert p.k.dtype == torch.float16 and p.k[0].reshape(-1, H, D)[3].sum() == H * D\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/cache/test_paged_write.py -q",
+              "explain": "Runs only today's tests.",
+              "expect": "5 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/a/W6D2.md`: why one indexed assignment is better than a Python loop over tokens."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   folio/cache/paged.py\nUntracked files:\n  notes/a/W6D2.md\n  tests/cache/test_paged_write.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/cache/paged.py notes/a/W6D2.md tests/cache/test_paged_write.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(cache): scatter keys and values into their slots\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin a/w6d2-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(cache): scatter keys and values into their slots (A-W6-D2)\" --body \"Adds PagedKVPool.write: one indexed scatter per layer through a view, dtype cast, optional slot checks.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer B) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "Write the one-line scatter for layer l's keys.",
+              "a": "pool.k[l].view(-1, num_kv_heads, head_dim)[slot_mapping] = k_new"
+            },
+            {
+              "q": "Why use view rather than reshape before the indexed assignment?",
+              "a": "view never copies: it errors if the memory isn't contiguous. reshape may silently return a copy, and the write would go into that temporary copy, leaving the pool unchanged with no error."
+            },
+            {
+              "q": "What would a duplicate slot in a real batch mean?",
+              "a": "Two tokens (possibly from different sequences) were given the same physical place: a block-table or allocator bug. One token's K/V would be lost, corrupting attention for whichever sequence owns it."
+            },
+            {
+              "q": "A decode step for 6 sequences: how many slots are written per layer?",
+              "a": "6, one per sequence's new token."
+            },
+            {
+              "label": "Interview",
+              "q": "How are new tokens' keys and values written into a paged KV cache?",
+              "a": "Each new token gets a slot index (physical block × block size + offset) from its sequence's block table. The pool is viewed as a flat array of slots per layer, and all new K/V rows are scattered with one indexed assignment (or a fused kernel on GPU). Slots must be unique, and every other slot must be left untouched."
+            }
+          ]
         }
       ],
       "deps": {
@@ -8823,6 +9025,7 @@
       }
     },
     {
+      "format": 2,
       "id": "A-W6-D3",
       "track": "A",
       "week": 6,
@@ -8833,160 +9036,220 @@
       "status": "ready",
       "time": {
         "learn_min": 15,
-        "build_min": 40
+        "build_min": 38
       },
-      "why": "Attention needs each sequence's keys and values in token order, but they're scattered across blocks. The block table says where each piece is; a gather pulls them back together. Today you implement it for one sequence and for a padded batch of block tables.",
-      "explainer": "**One sequence.** Its block table lists physical blocks in logical order. Indexing the pool with the table pulls those blocks in that order:\n\n```python\nblocks = pool.k[layer][block_table]           # [n_blocks, 16, 2, 64]   (advanced indexing: a copy)\nk_seq  = blocks.reshape(-1, 2, 64)[:seq_len]  # [n_blocks*16, 2, 64] → keep only real tokens\n```\n\nFor table [7, 2, 9] and 37 tokens: gather blocks 7, 2, 9 → 48 rows → keep the first 37. The last block's slots 5–15 hold whatever was there before (zeros, or another sequence's stale data after reuse), so the `[:seq_len]` cut is **essential**, not cosmetic.\n\n**vLLM §4.3** walks through decoding a request step by step: a new physical block is allocated only when the last one fills up, and the block table grows. That's exactly the shape your gather must handle: tables of different lengths, last blocks partly full.\n\n**A batch of sequences.** Different sequences have different numbers of blocks, so a batch's block tables form a ragged list. Make it a tensor by padding with −1: `block_tables [N, max_blocks]`. Gathering with −1 would read the last block (Python's negative indexing), so clamp −1 to 0 before indexing, then rely on `seq_lens` to ignore the padded part. Per sequence *i*: `k_i = gathered[i].reshape(-1, 2, 64)[:seq_lens[i]]`.\n\n**Cost.** The gather copies the sequence's whole history every step, for every layer: for a 2,000-token sequence at FP16, 2,000 × 12,288 B ≈ 23 MiB of copying per decode step across all layers. Real paged-attention kernels avoid the copy by reading blocks directly inside the attention computation. Folio's gather is the clear, testable reference; A-W7's profiling measures what it costs.\n\n**Test oracle.** Write a sequence's K/V into a paged pool through a *shuffled* block table and into a contiguous cache; the gathered result must equal the contiguous cache exactly.",
-      "eighty_twenty": {
-        "focus": [
-          "pool.k[layer][block_table] → reshape → [:seq_len]: the cut is essential.",
-          "Batches: pad tables with −1, clamp to 0 for indexing, trim each sequence by seq_len.",
-          "Oracle: paged gather via a shuffled table == contiguous cache, exactly."
-        ],
-        "skip": [
-          "Fused paged-attention kernels.",
-          "Block sharing / copy-on-write.",
-          "Quantized blocks (Week 8)."
-        ]
-      },
-      "resource": {
-        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
-        "author": "Woosuk Kwon et al.",
-        "type": "paper",
-        "url": "https://arxiv.org/abs/2309.06180",
-        "locator": "Section 4.3 \"Decoding with PagedAttention and vLLM\".",
-        "minutes": 10,
-        "focus": [
-          "The worked example: blocks allocated on demand as a request generates tokens.",
-          "How two requests' blocks interleave in physical memory.",
-          "What \"filled slots\" in the last block means for memory waste."
-        ],
-        "skip": [
-          "4.4 (parallel sampling, beam search, shared prefixes)."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the arXiv HTML version and listed its sections (3 Memory Challenges in LLM Serving, 3.1, 4.1 PagedAttention, 4.2 KV Cache Manager, 4.3 Decoding with PagedAttention and vLLM, 5.1 Kernel-level Optimization, 7.2 Impact of Block Size, …)."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/cache/paged.py",
-            "action": "edit",
-            "note": "gather(), gather_batch()"
-          },
-          {
-            "path": "tests/cache/test_paged_read.py",
-            "action": "create"
-          }
-        ],
-        "signatures": "def gather(self, layer: int, block_table: torch.Tensor, seq_len: int) -> tuple[torch.Tensor, torch.Tensor]:\n    \"\"\"block_table: int64 [n_blocks] → K, V: [seq_len, Hkv, d] in token order.\"\"\"\n\ndef gather_batch(self, layer: int, block_tables: torch.Tensor, seq_lens: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor]]:\n    \"\"\"block_tables: int64 [N, max_blocks] padded with -1.\"\"\"\n\ndef pad_block_tables(tables: list[list[int]]) -> torch.Tensor: ...",
-        "tasks": [
-          {
-            "id": "gather",
-            "text": "Implement `gather` for one sequence.",
-            "minutes": 7
-          },
-          {
-            "id": "batch",
-            "text": "Implement `pad_block_tables` and `gather_batch` (clamp −1, trim by seq_len).",
-            "minutes": 10
-          },
-          {
-            "id": "oracle",
-            "text": "Oracle test: write 37 tokens via a shuffled table and into a ContiguousKVCache; gathers must be equal.",
-            "minutes": 12
-          },
-          {
-            "id": "stale",
-            "text": "Stale-data test: fill the pool with garbage first; gathered results must contain none of it.",
-            "minutes": 6
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR.",
-            "minutes": 5
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/cache/paged.py (read)",
-            "lang": "python",
-            "code": "    def gather(self, layer, block_table, seq_len):\n        _, _, bs, h, d = self.k.shape\n        k = self.k[layer][block_table].reshape(-1, h, d)[:seq_len]\n        # TODO: same for v; return (k, v)\n        raise NotImplementedError\n\n    def gather_batch(self, layer, block_tables, seq_lens):\n        safe = block_tables.clamp(min=0)                     # -1 padding -> 0 (ignored after trimming)\n        _, _, bs, h, d = self.k.shape\n        kb = self.k[layer][safe]                             # [N, max_blocks, bs, h, d]\n        # TODO: same for v; per sequence i: reshape(-1, h, d)[:seq_lens[i]]\n        raise NotImplementedError\n\n\ndef pad_block_tables(tables: list[list[int]]) -> torch.Tensor:\n    width = max((len(t) for t in tables), default=0)\n    # TODO: torch.tensor([t + [-1] * (width - len(t)) for t in tables], dtype=torch.int64)\n    raise NotImplementedError\n"
-          }
-        ],
-        "acceptance": [
-          "Gathering via table [7, 2, 9] with seq_len 37 equals the contiguous cache's first 37 rows exactly.",
-          "Garbage in unused slots never appears in gathered results.",
-          "Batched gather with padded tables equals per-sequence gathers. CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_gather_equals_contiguous",
-            "cases": "37 tokens, shuffled table [7, 2, 9]: torch.equal with ContiguousKVCache.read(layer, 37) for K and V, every layer."
-          },
-          {
-            "name": "test_no_stale_data",
-            "cases": "Pool pre-filled with 1e9; sequence of 20 tokens → gathered values never equal 1e9."
-          },
-          {
-            "name": "test_gather_batch",
-            "cases": "Tables [[7, 2, 9], [4], [1, 3]] with seq_lens [37, 5, 20]: each equals its single gather."
-          },
-          {
-            "name": "test_pad_block_tables",
-            "cases": "[[7, 2, 9], [4]] → [[7, 2, 9], [4, -1, -1]]."
-          }
-        ],
-        "hints": [
-          "The padded −1 entries become block 0 after clamping. Its contents are garbage for that sequence, and the `[:seq_len]` trim is what makes that harmless."
-        ]
-      },
-      "git": {
-        "branch": "a/w6d3-paged-read",
-        "commits": [
-          "feat(cache): gather sequences' K/V from paged blocks",
-          "test(cache): paged gather equals contiguous cache"
-        ],
-        "pr_title": "feat(cache): paged read path (A-W6-D3)",
-        "reviewer": "B",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "A-W6-D3 · feat(cache): paged read path",
-          "body": "gather and gather_batch.\n\n- [ ] equals contiguous\n- [ ] no stale data\n- [ ] padded batches\n\nMilestone: Week 6 · Labels: track-a"
-        }
-      },
-      "check": [
+      "goal": "Read one sequence's keys and values back out of the pool in token order, and prove it gives exactly what a contiguous cache gives.",
+      "before": [
+        "The write path is merged."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "Gather for table [7, 2, 9] and seq_len 37: how many rows before and after trimming?",
-          "a": "48 before (3 blocks × 16), 37 after."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why is trimming to seq_len a correctness requirement, not an optimization?",
-          "a": "Unused slots in the last block (and padded table entries) contain stale data from earlier sequences or other requests. Without trimming, attention would treat them as real keys and values: wrong outputs and a cross-user data leak."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What breaks if −1 padding isn't clamped before indexing?",
-          "a": "In PyTorch, −1 indexes the *last* block of the pool. The result has the right shape and is trimmed away in correct code, but an off-by-one in seq_len would silently read another sequence's block."
-        },
-        {
-          "kind": "apply",
-          "q": "A 2,000-token sequence: how much does the gather copy per decode step across all layers (FP16)?",
-          "a": "2,000 × 12,288 B ≈ 24.6 MB (≈ 23.4 MiB)."
+          "title": "Create today's branch",
+          "cmd": "git switch -c a/w6d3-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'a/w6d3-work'"
         }
       ],
-      "feynman": "In `notes/a/W6D3.md`, explain the gather and why stale data in the last block can't leak.",
-      "interview": [
+      "steps": [
         {
-          "q": "How do you read a sequence's KV cache when it's stored in non-contiguous blocks?",
-          "a": "Index the block pool with the sequence's block table (logical order → physical blocks), flatten blocks to token rows, and truncate to the sequence length, since the last block may be partly full and slots can hold stale data. Batched versions pad block tables and trim per sequence; optimized kernels read blocks in place instead of copying."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 7,
+          "md": "**One sequence.** Its block table lists physical blocks in logical order. Indexing the pool with the table pulls those blocks in that order:\n\n```python\nblocks = pool.k[layer][block_table]           # [n_blocks, 16, 2, 64]   (advanced indexing: a copy)\nk_seq  = blocks.reshape(-1, 2, 64)[:seq_len]  # [n_blocks*16, 2, 64] → keep only real tokens\n```\n\nFor table [7, 2, 9] and 37 tokens: gather blocks 7, 2, 9 → 48 rows → keep the first 37. The last block's slots 5–15 hold whatever was there before (zeros, or another sequence's stale data after reuse), so the `[:seq_len]` cut is **essential**, not cosmetic.\n\n**vLLM §4.3** walks through decoding a request step by step: a new physical block is allocated only when the last one fills up, and the block table grows. That's exactly the shape your gather must handle: tables of different lengths, last blocks partly full.\n\n**A batch of sequences.** Different sequences have different numbers of blocks, so a batch's block tables form a ragged list. Make it a tensor by padding with −1: `block_tables [N, max_blocks]`. Gathering with −1 would read the last block (Python's negative indexing), so clamp −1 to 0 before indexing, then rely on `seq_lens` to ignore the padded part. Per sequence *i*: `k_i = gathered[i].reshape(-1, 2, 64)[:seq_lens[i]]`.\n\n**Cost.** The gather copies the sequence's whole history every step, for every layer: for a 2,000-token sequence at FP16, 2,000 × 12,288 B ≈ 23 MiB of copying per decode step across all layers. Real paged-attention kernels avoid the copy by reading blocks directly inside the attention computation. Folio's gather is the clear, testable reference; A-W7's profiling measures what it costs.\n\n**Test oracle.** Write a sequence's K/V into a paged pool through a *shuffled* block table and into a contiguous cache; the gathered result must equal the contiguous cache exactly."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
+            "author": "Woosuk Kwon et al.",
+            "type": "paper",
+            "url": "https://arxiv.org/abs/2309.06180",
+            "minutes": 10,
+            "what": "Section 4.3 \"Decoding with PagedAttention and vLLM\".",
+            "look_for": [
+              "The worked example: blocks allocated on demand as a request generates tokens.",
+              "How two requests' blocks interleave in physical memory.",
+              "What \"filled slots\" in the last block means for memory waste."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 12,
+          "files": [
+            {
+              "path": "folio/cache/paged.py",
+              "action": "edit",
+              "purpose": "The pool learns to read.",
+              "chunks": [
+                {
+                  "title": "`gather`",
+                  "lines": [
+                    65,
+                    76
+                  ],
+                  "code": "    def gather(\n        self, layer: int, block_table: torch.Tensor, seq_len: int\n    ) -> tuple[torch.Tensor, torch.Tensor]:\n        \"\"\"One sequence's keys and values ([seq_len, Hkv, d]) in token order.\n\n        block_table: int64 [n_blocks]. Indexing with it copies those blocks out in table order;\n        the last block is only partly used, so the result is trimmed to seq_len tokens.\n        \"\"\"\n        _, _, _, heads, head_dim = self.k.shape\n        k = self.k[layer][block_table].reshape(-1, heads, head_dim)[:seq_len]\n        v = self.v[layer][block_table].reshape(-1, heads, head_dim)[:seq_len]\n        return k, v",
+                  "explain": [
+                    "`self.k[layer][block_table]` picks the sequence's blocks in table order: `[n_blocks, 16, heads, head_dim]`.",
+                    "`reshape(-1, heads, head_dim)` lays them end to end as one row of tokens.",
+                    "The last block is usually only partly filled, so `[:seq_len]` cuts off the unused slots, which may hold another sequence's old data."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Paged KV memory: one pool of fixed-size blocks that every sequence shares (vLLM's design).\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.engine.blocks import slot\nfrom folio.model.config import ModelConfig\nfrom folio.utils.memory import blocks_for_budget\n\n\nclass PagedKVPool:\n    \"\"\"Keys and values for every layer, stored as num_blocks blocks of block_size tokens each.\n\n    A token's place in the pool is its slot: block id * block_size + offset in the block.\n    Which blocks a sequence owns is its block table, kept outside the pool (Track B).\n    \"\"\"\n\n    def __init__(\n        self,\n        num_layers: int,\n        num_blocks: int,\n        block_size: int,\n        num_kv_heads: int,\n        head_dim: int,\n        dtype: torch.dtype = torch.float16,\n        device: str | torch.device = \"cpu\",\n    ) -> None:\n        shape = (num_layers, num_blocks, block_size, num_kv_heads, head_dim)\n        self.k = torch.zeros(shape, dtype=dtype, device=device)\n        self.v = torch.zeros(shape, dtype=dtype, device=device)\n        self.num_blocks, self.block_size = num_blocks, block_size\n\n    @property\n    def bytes_per_block(self) -> int:\n        \"\"\"One block in every layer, keys and values: 196,608 bytes for Qwen in FP16.\"\"\"\n        layers, _, block_size, heads, head_dim = self.k.shape\n        return 2 * layers * block_size * heads * head_dim * self.k.element_size()\n\n    @property\n    def bytes(self) -> int:\n        return self.bytes_per_block * self.num_blocks\n\n    def write(\n        self,\n        layer: int,\n        k: torch.Tensor,\n        v: torch.Tensor,\n        slot_mapping: torch.Tensor,\n        check: bool = False,\n    ) -> None:\n        \"\"\"Scatter keys and values ([T, Hkv, d]) of one layer into their slots (int64 [T]).\"\"\"\n        _, num_blocks, block_size, heads, head_dim = self.k.shape\n        if check:  # off by default: these checks cost time on every layer of every step\n            if slot_mapping.dtype != torch.int64:\n                raise TypeError(\"slot_mapping must be int64\")\n            if slot_mapping.unique().numel() != slot_mapping.numel():\n                raise ValueError(\"two tokens were given the same slot\")\n            if int(slot_mapping.min()) < 0 or int(slot_mapping.max()) >= num_blocks * block_size:\n                raise ValueError(\"slot out of range\")\n        # View this layer's blocks as one long row of slots, then assign by index (no copy).\n        self.k[layer].view(-1, heads, head_dim)[slot_mapping] = k.to(self.k.dtype)\n        self.v[layer].view(-1, heads, head_dim)[slot_mapping] = v.to(self.v.dtype)\n\n    def gather(\n        self, layer: int, block_table: torch.Tensor, seq_len: int\n    ) -> tuple[torch.Tensor, torch.Tensor]:\n        \"\"\"One sequence's keys and values ([seq_len, Hkv, d]) in token order.\n\n        block_table: int64 [n_blocks]. Indexing with it copies those blocks out in table order;\n        the last block is only partly used, so the result is trimmed to seq_len tokens.\n        \"\"\"\n        _, _, _, heads, head_dim = self.k.shape\n        k = self.k[layer][block_table].reshape(-1, heads, head_dim)[:seq_len]\n        v = self.v[layer][block_table].reshape(-1, heads, head_dim)[:seq_len]\n        return k, v\n\n\ndef slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]:\n    \"\"\"Where each position of a sequence lives in the pool, given the sequence's block table.\"\"\"\n    return [slot(block_table, p, block_size) for p in positions]\n\n\ndef pool_for_budget(\n    cfg: ModelConfig,\n    kv_budget_bytes: int,\n    block_size: int = 16,\n    dtype: torch.dtype = torch.float16,\n    device: str | torch.device = \"cpu\",\n) -> PagedKVPool:\n    \"\"\"The biggest pool that fits in kv_budget_bytes.\"\"\"\n    elem = torch.empty(0, dtype=dtype).element_size()\n    per_token = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * cfg.head_dim * elem\n    num_blocks = blocks_for_budget(kv_budget_bytes, per_token, block_size)\n    return PagedKVPool(\n        cfg.num_hidden_layers,\n        num_blocks,\n        block_size,\n        cfg.num_key_value_heads,\n        cfg.head_dim,\n        dtype,\n        device,\n    )\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 20,
+          "files": [
+            {
+              "path": "tests/cache/test_paged_read.py",
+              "action": "create",
+              "purpose": "Paged reads equal contiguous reads, and never show stale data.",
+              "chunks": [
+                {
+                  "title": "Writing to both",
+                  "lines": [
+                    1,
+                    17
+                  ],
+                  "code": "import torch\n\nfrom folio.cache.contiguous import ContiguousKVCache\nfrom folio.cache.paged import PagedKVPool, slots_for\n\nLAYERS, BLOCKS, BS, H, D = 2, 12, 16, 2, 4\n\n\ndef write_both(n: int, table: list[int], pool: PagedKVPool) -> ContiguousKVCache:\n    \"\"\"Write the same n tokens into the pool (through the table) and into a contiguous cache.\"\"\"\n    cache = ContiguousKVCache(LAYERS, 64, H, D, torch.float32)\n    slots = torch.tensor(slots_for(table, list(range(n))))\n    for layer in range(LAYERS):\n        k, v = torch.randn(n, H, D), torch.randn(n, H, D)\n        pool.write(layer, k, v, slots)\n        cache.write(layer, k, v, 0)\n    return cache",
+                  "explain": [
+                    "The same random keys and values go into the pool (through a table) and into a Week 4 contiguous cache."
+                  ]
+                },
+                {
+                  "title": "Same values",
+                  "lines": [
+                    20,
+                    26
+                  ],
+                  "code": "def test_gather_equals_contiguous():\n    pool, table = PagedKVPool(LAYERS, BLOCKS, BS, H, D, torch.float32), [7, 2, 9]\n    cache = write_both(37, table, pool)\n    for layer in range(LAYERS):\n        k, v = pool.gather(layer, torch.tensor(table), 37)\n        ck, cv = cache.read(layer, 37)\n        assert torch.equal(k, ck) and torch.equal(v, cv)",
+                  "explain": [
+                    "37 tokens through the scattered table [7, 2, 9]: `torch.equal`, not just close, in every layer."
+                  ]
+                },
+                {
+                  "title": "No stale data",
+                  "lines": [
+                    29,
+                    35
+                  ],
+                  "code": "def test_no_stale_data():\n    pool = PagedKVPool(LAYERS, BLOCKS, BS, H, D, torch.float32)\n    pool.k.fill_(1e9)  # garbage, as if an earlier sequence had used these blocks\n    pool.v.fill_(1e9)\n    write_both(20, [4, 1], pool)\n    k, v = pool.gather(0, torch.tensor([4, 1]), 20)\n    assert k.shape == (20, H, D) and not (k == 1e9).any() and not (v == 1e9).any()",
+                  "explain": [
+                    "The pool starts full of 10⁹ (garbage). A 20-token sequence reads back none of it."
+                  ]
+                },
+                {
+                  "title": "Sharing",
+                  "lines": [
+                    38,
+                    43
+                  ],
+                  "code": "def test_two_sequences_share_the_pool():\n    pool = PagedKVPool(LAYERS, BLOCKS, BS, H, D, torch.float32)\n    a, b = write_both(30, [0, 5], pool), write_both(18, [3, 8], pool)\n    for table, n, cache in (([0, 5], 30, a), ([3, 8], 18, b)):\n        k, _ = pool.gather(1, torch.tensor(table), n)\n        assert torch.equal(k, cache.read(1, n)[0])",
+                  "explain": [
+                    "Two sequences with different blocks each read back only their own data."
+                  ]
+                }
+              ],
+              "full": "import torch\n\nfrom folio.cache.contiguous import ContiguousKVCache\nfrom folio.cache.paged import PagedKVPool, slots_for\n\nLAYERS, BLOCKS, BS, H, D = 2, 12, 16, 2, 4\n\n\ndef write_both(n: int, table: list[int], pool: PagedKVPool) -> ContiguousKVCache:\n    \"\"\"Write the same n tokens into the pool (through the table) and into a contiguous cache.\"\"\"\n    cache = ContiguousKVCache(LAYERS, 64, H, D, torch.float32)\n    slots = torch.tensor(slots_for(table, list(range(n))))\n    for layer in range(LAYERS):\n        k, v = torch.randn(n, H, D), torch.randn(n, H, D)\n        pool.write(layer, k, v, slots)\n        cache.write(layer, k, v, 0)\n    return cache\n\n\ndef test_gather_equals_contiguous():\n    pool, table = PagedKVPool(LAYERS, BLOCKS, BS, H, D, torch.float32), [7, 2, 9]\n    cache = write_both(37, table, pool)\n    for layer in range(LAYERS):\n        k, v = pool.gather(layer, torch.tensor(table), 37)\n        ck, cv = cache.read(layer, 37)\n        assert torch.equal(k, ck) and torch.equal(v, cv)\n\n\ndef test_no_stale_data():\n    pool = PagedKVPool(LAYERS, BLOCKS, BS, H, D, torch.float32)\n    pool.k.fill_(1e9)  # garbage, as if an earlier sequence had used these blocks\n    pool.v.fill_(1e9)\n    write_both(20, [4, 1], pool)\n    k, v = pool.gather(0, torch.tensor([4, 1]), 20)\n    assert k.shape == (20, H, D) and not (k == 1e9).any() and not (v == 1e9).any()\n\n\ndef test_two_sequences_share_the_pool():\n    pool = PagedKVPool(LAYERS, BLOCKS, BS, H, D, torch.float32)\n    a, b = write_both(30, [0, 5], pool), write_both(18, [3, 8], pool)\n    for table, n, cache in (([0, 5], 30, a), ([3, 8], 18, b)):\n        k, _ = pool.gather(1, torch.tensor(table), n)\n        assert torch.equal(k, cache.read(1, n)[0])\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/cache/test_paged_read.py -q",
+              "explain": "Runs only today's tests.",
+              "expect": "3 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/a/W6D3.md`: what the [:seq_len] trim protects against, with an example."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   folio/cache/paged.py\nUntracked files:\n  notes/a/W6D3.md\n  tests/cache/test_paged_read.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/cache/paged.py notes/a/W6D3.md tests/cache/test_paged_read.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(cache): gather a sequence's keys and values from its blocks\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin a/w6d3-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(cache): gather a sequence's keys and values from its blocks (A-W6-D3)\" --body \"Adds PagedKVPool.gather (blocks in table order, trimmed); equal to ContiguousKVCache, no stale data.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer B) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "Gather for table [7, 2, 9] and seq_len 37: how many rows before and after trimming?",
+              "a": "48 before (3 blocks × 16), 37 after."
+            },
+            {
+              "q": "Why is trimming to seq_len a correctness requirement, not an optimization?",
+              "a": "Unused slots in the last block (and padded table entries) contain stale data from earlier sequences or other requests. Without trimming, attention would treat them as real keys and values: wrong outputs and a cross-user data leak."
+            },
+            {
+              "q": "What breaks if −1 padding isn't clamped before indexing?",
+              "a": "In PyTorch, −1 indexes the *last* block of the pool. The result has the right shape and is trimmed away in correct code, but an off-by-one in seq_len would silently read another sequence's block."
+            },
+            {
+              "q": "A 2,000-token sequence: how much does the gather copy per decode step across all layers (FP16)?",
+              "a": "2,000 × 12,288 B ≈ 24.6 MB (≈ 23.4 MiB)."
+            },
+            {
+              "label": "Interview",
+              "q": "How do you read a sequence's KV cache when it's stored in non-contiguous blocks?",
+              "a": "Index the block pool with the sequence's block table (logical order → physical blocks), flatten blocks to token rows, and truncate to the sequence length, since the last block may be partly full and slots can hold stale data. Batched versions pad block tables and trim per sequence; optimized kernels read blocks in place instead of copying."
+            }
+          ]
         }
       ],
       "deps": {
@@ -9005,6 +9268,7 @@
       }
     },
     {
+      "format": 2,
       "id": "A-W6-D4",
       "track": "A",
       "week": 6,
@@ -9017,166 +9281,407 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Today the model runs on paged memory: every layer writes new tokens through slot mapping and reads history through block tables. This week's milestone for Track A is one equation: the paged runner produces exactly the same tokens as the contiguous one.",
-      "explainer": "**A paged cache store.** Same interface as last week's `SeqCacheStore`, different storage:\n\n```\nstore.write(layer, k, v, meta)      # pool.write(layer, k, v, meta.slot_mapping)\nstore.read(layer, i, meta)          # pool.gather(layer, meta.block_tables[i], meta.seq_lens[i])\n```\n\n`AttnMetadata` gains the two paged fields already declared in `interfaces.py`: `slot_mapping` (one slot per new token) and `block_tables` (padded). The runner builds them from each sequence's `block_table` (owned by Track B) and positions.\n\n**Order of operations in a decode step, per layer:** project q/k/v → RoPE → **write** the new K/V into their slots → **gather** each sequence's full history (now including the new token) → attention → o_proj. Writing before reading matters: the new token must attend to itself.\n\n**Where the block tables come from this week.** Track B's block manager is being built in parallel (B-W6-D2 to D5), and integration is A-W7-D1. Until then, tests use a tiny local allocator: hand out shuffled free block ids so tables are deliberately non-contiguous. Shuffled tables are a stronger test than sequential ones.\n\n**What FlashAttention's API tells you** (today's reading). Its `flash_attn_with_kvcache` accepts `k_cache` shaped `(num_blocks, page_block_size, nheads_k, headdim)` plus a `block_table` of shape `(batch_size, max_num_blocks_per_seq)`: the same layout as Folio's pool and padded tables. Folio's gather-then-attend is the readable equivalent of that kernel; matching its layout means a fused kernel could replace your gather later without touching anything else.\n\n**The equivalence test.** Same requests, same greedy sampling, two runners: `BatchedRunner` with contiguous caches and `PagedRunner` with the paged store. Tokens must be identical; logits within 1e-5 on the tiny model in float32. Then run the runner conformance suite with the paged runner added.",
-      "eighty_twenty": {
-        "focus": [
-          "PagedCacheStore: write via slot_mapping, read via block_tables + seq_lens.",
-          "Per layer: write the new K/V before gathering, so a token attends to itself.",
-          "Acceptance: PagedRunner tokens == BatchedRunner tokens, plus the conformance suite."
-        ],
-        "skip": [
-          "Block allocation policy (Track B).",
-          "Fused kernels.",
-          "Memory budget (Week 7)."
-        ]
-      },
-      "resource": {
-        "title": "FlashAttention README: flash_attn_with_kvcache",
-        "author": "Tri Dao et al. (GitHub: Dao-AILab/flash-attention)",
-        "type": "docs",
-        "url": "https://github.com/Dao-AILab/flash-attention/blob/6de69f35f73de320fb4340a408755a6a14fb1f06/README.md#how-to-use-flashattention",
-        "locator": "At commit 6de69f3: under \"How to use FlashAttention\", the `flash_attn_with_kvcache` signature and docstring (README lines 299–390), especially the `k_cache`, `v_cache`, `cache_seqlens` and `block_table` arguments.",
-        "minutes": 10,
-        "focus": [
-          "The paged cache layout (num_blocks, page_block_size, nheads_k, headdim).",
-          "block_table: (batch_size, max_num_blocks_per_seq), int32.",
-          "cache_seqlens: why the kernel needs each sequence's true length."
-        ],
-        "skip": [
-          "Rotary and in-place cache-update arguments.",
-          "Other functions in the section."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched README.md at 6de69f3; 'How to use FlashAttention' at line 234; `def flash_attn_with_kvcache(` at line 299; block_table documented around line 373."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/cache/paged_store.py",
-            "action": "create"
-          },
-          {
-            "path": "folio/model/runner.py",
-            "action": "edit",
-            "note": "PagedRunner"
-          },
-          {
-            "path": "tests/model/test_paged_equals_contiguous.py",
-            "action": "create"
-          },
-          {
-            "path": "tests/conformance/test_runner_contract.py",
-            "action": "edit",
-            "note": "add paged factory"
-          }
-        ],
-        "signatures": "class PagedCacheStore:\n    def __init__(self, pool: PagedKVPool) -> None: ...\n    def write(self, layer, k, v, meta: AttnMetadata, request_ids=None) -> None: ...\n    def read(self, layer, i: int, meta: AttnMetadata) -> tuple[torch.Tensor, torch.Tensor]: ...\n\nclass PagedRunner(BatchedRunner):\n    \"\"\"BatchedRunner whose store is a PagedCacheStore; builds slot_mapping/block_tables from seq.block_table.\"\"\"",
-        "tasks": [
-          {
-            "id": "store",
-            "text": "Implement `PagedCacheStore` over `PagedKVPool`.",
-            "minutes": 8
-          },
-          {
-            "id": "meta",
-            "text": "In the runner, fill `meta.slot_mapping` and `meta.block_tables` from each sequence's `block_table` and positions.",
-            "minutes": 9
-          },
-          {
-            "id": "local-alloc",
-            "text": "For tests, give sequences shuffled block tables from a tiny local allocator (until B's manager is integrated in Week 7).",
-            "minutes": 5
-          },
-          {
-            "id": "equal",
-            "text": "Write the paged == contiguous test (tokens identical, logits 1e-5) and add the paged factory to the conformance suite.",
-            "minutes": 14
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR.",
-            "minutes": 4
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/cache/paged_store.py",
-            "lang": "python",
-            "code": "\"\"\"Paged KV storage behind the same interface the model already uses.\"\"\"\n\nfrom __future__ import annotations\n\nfrom folio.cache.paged import PagedKVPool\n\n\nclass PagedCacheStore:\n    def __init__(self, pool: PagedKVPool) -> None:\n        self.pool = pool\n\n    def write(self, layer, k, v, meta, request_ids=None) -> None:\n        # TODO: self.pool.write(layer, k, v, meta.slot_mapping)\n        raise NotImplementedError\n\n    def read(self, layer, i, meta):\n        # TODO: return self.pool.gather(layer, meta.block_tables[i][meta.block_tables[i] >= 0], int(meta.seq_lens[i]))\n        raise NotImplementedError\n"
-          }
-        ],
-        "acceptance": [
-          "PagedRunner produces the same greedy tokens as BatchedRunner (contiguous) for 4 staggered requests; logits within 1e-5.",
-          "The conformance suite passes with the paged runner.",
-          "**Week 6 milestone (A): paged = contiguous outputs.** CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_paged_equals_contiguous",
-            "cases": "Tiny model, 4 requests (different lengths, one joining at step 3), shuffled block tables: identical tokens; per-step logits atol 1e-5."
-          },
-          {
-            "name": "test_conformance[paged-*]",
-            "cases": "All contract tests with the paged factory."
-          },
-          {
-            "name": "test_real_paged (model)",
-            "cases": "Real weights, 2 chat prompts, 32 tokens: identical to the contiguous runner."
-          }
-        ],
-        "hints": [
-          "Build slot_mapping in the same order as input_ids: for a prefill, each sequence's positions 0…len−1; for a decode, each sequence's position num_tokens − 1.",
-          "If paged works for prefill but not decode, check that the block table already includes a block for the new token's position (the test allocator must grow tables every 16 tokens)."
-        ]
-      },
-      "git": {
-        "branch": "a/w6d4-paged-runner",
-        "commits": [
-          "feat(cache): add PagedCacheStore",
-          "feat(model): add PagedRunner using slot mapping and block tables",
-          "test(model): paged runner equals contiguous runner"
-        ],
-        "pr_title": "feat(model): paged attention end to end (A-W6-D4)",
-        "reviewer": "B",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "A-W6-D4 · feat(model): paged attention end to end",
-          "body": "PagedCacheStore + PagedRunner.\n\n- [ ] paged == contiguous\n- [ ] conformance suite\n\nMilestone: Week 6 · Labels: track-a"
-        }
-      },
-      "check": [
+      "goal": "Put the pool behind the store interface the model already uses, build a PagedRunner, and prove it produces exactly the batched runner's tokens and logits.",
+      "before": [
+        "The read path is merged.",
+        "B's `BlockAllocator` and `BlockTable` (B-W6-D2, D3) are merged: the runner uses them."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "Which two AttnMetadata fields does the paged path use?",
-          "a": "slot_mapping (where each new token's K/V is written) and block_tables (which blocks to gather for each sequence), together with seq_lens."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why must the write happen before the gather in each layer?",
-          "a": "The new token attends to all earlier tokens and to itself. If you gather before writing, its own key and value aren't in the gathered history, so its attention output is wrong."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What breaks if the runner's slot_mapping order doesn't match input_ids order?",
-          "a": "Each token's K/V is written into another token's slot: sequences get each other's keys, outputs diverge, and the paged == contiguous test fails."
-        },
-        {
-          "kind": "apply",
-          "q": "Why test with shuffled block tables rather than [0, 1, 2, …]?",
-          "a": "Sequential tables make paged memory look contiguous, so bugs that ignore the table (e.g. using logical block numbers as physical ones) still pass. Shuffled tables expose them."
+          "title": "Create today's branch",
+          "cmd": "git switch -c a/w6d4-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'a/w6d4-work'"
         }
       ],
-      "feynman": "In `notes/a/W6D4.md`, explain how a decode step flows through the paged pool in one layer.",
-      "interview": [
+      "steps": [
         {
-          "q": "How did you verify your paged KV-cache implementation?",
-          "a": "By equivalence with the contiguous implementation: the same requests through both runners must produce identical greedy tokens and near-identical logits, with deliberately shuffled block tables, staggered joins and lengths straddling block boundaries; plus a shared runner contract suite and unit tests that writes never touch other slots and gathers never return stale data."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 7,
+          "md": "**A paged cache store.** Same interface as last week's `SeqCacheStore`, different storage:\n\n```\nstore.write(layer, k, v, meta)      # pool.write(layer, k, v, meta.slot_mapping)\nstore.read(layer, i, meta)          # pool.gather(layer, meta.block_tables[i], meta.seq_lens[i])\n```\n\n`AttnMetadata` gains the two paged fields already declared in `interfaces.py`: `slot_mapping` (one slot per new token) and `block_tables` (padded). The runner builds them from each sequence's `block_table` (owned by Track B) and positions.\n\n**Order of operations in a decode step, per layer:** project q/k/v → RoPE → **write** the new K/V into their slots → **gather** each sequence's full history (now including the new token) → attention → o_proj. Writing before reading matters: the new token must attend to itself.\n\n**Where the block tables come from this week.** Track B's block manager is being built in parallel (B-W6-D2 to D5), and integration is A-W7-D1. Until then, tests use a tiny local allocator: hand out shuffled free block ids so tables are deliberately non-contiguous. Shuffled tables are a stronger test than sequential ones.\n\n**What FlashAttention's API tells you** (today's reading). Its `flash_attn_with_kvcache` accepts `k_cache` shaped `(num_blocks, page_block_size, nheads_k, headdim)` plus a `block_table` of shape `(batch_size, max_num_blocks_per_seq)`: the same layout as Folio's pool and padded tables. Folio's gather-then-attend is the readable equivalent of that kernel; matching its layout means a fused kernel could replace your gather later without touching anything else.\n\n**The equivalence test.** Same requests, same greedy sampling, two runners: `BatchedRunner` with contiguous caches and `PagedRunner` with the paged store. Tokens must be identical; logits within 1e-5 on the tiny model in float32. Then run the runner conformance suite with the paged runner added."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "FlashAttention README: flash_attn_with_kvcache",
+            "author": "Tri Dao et al. (GitHub: Dao-AILab/flash-attention)",
+            "type": "docs",
+            "url": "https://github.com/Dao-AILab/flash-attention/blob/6de69f35f73de320fb4340a408755a6a14fb1f06/README.md#how-to-use-flashattention",
+            "minutes": 10,
+            "what": "At commit 6de69f3: under \"How to use FlashAttention\", the `flash_attn_with_kvcache` signature and docstring (README lines 299–390), especially the `k_cache`, `v_cache`, `cache_seqlens` and `block_table` arguments.",
+            "look_for": [
+              "The paged cache layout (num_blocks, page_block_size, nheads_k, headdim).",
+              "block_table: (batch_size, max_num_blocks_per_seq), int32.",
+              "cache_seqlens: why the kernel needs each sequence's true length."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 20,
+          "files": [
+            {
+              "path": "folio/cache/paged_store.py",
+              "action": "create",
+              "purpose": "An adapter: the pool, with the same `write` and `read` as Week 5's `SeqCacheStore`, so the model code doesn't change at all.",
+              "chunks": [
+                {
+                  "title": "Imports",
+                  "lines": [
+                    1,
+                    8
+                  ],
+                  "code": "\"\"\"The paged pool behind SeqCacheStore's write/read interface, so the model is unchanged.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.cache.paged import PagedKVPool, slots_for\nfrom folio.interfaces import AttnMetadata",
+                  "explain": [
+                    "The pool, `slots_for` and the batch layout."
+                  ]
+                },
+                {
+                  "title": "`PagedCacheStore`",
+                  "lines": [
+                    11,
+                    28
+                  ],
+                  "code": "class PagedCacheStore:\n    def __init__(self, pool: PagedKVPool) -> None:\n        self.pool = pool\n        self.block_tables: dict[str, torch.Tensor] = {}  # set by the runner before each step\n\n    def write(\n        self,\n        layer: int,\n        k: torch.Tensor,\n        v: torch.Tensor,\n        meta: AttnMetadata,\n        request_ids: list[str],\n    ) -> None:\n        \"\"\"Every new token of the packed row goes straight to its slot: one scatter per layer.\"\"\"\n        self.pool.write(layer, k, v, meta.slot_mapping)\n\n    def read(self, layer: int, request_id: str, end: int) -> tuple[torch.Tensor, torch.Tensor]:\n        return self.pool.gather(layer, self.block_tables[request_id], end)",
+                  "explain": [
+                    "`write` sends the whole packed row to its slots in one scatter per layer, whichever sequences the tokens belong to.",
+                    "`read` gathers one request's blocks; the runner fills `block_tables` before each step."
+                  ]
+                },
+                {
+                  "title": "`slot_mapping`",
+                  "lines": [
+                    31,
+                    39
+                  ],
+                  "code": "def slot_mapping(\n    tables: list[list[int]], positions: list[int], query_lens: list[int], block_size: int\n) -> list[int]:\n    \"\"\"Slots for a packed row: sequence i's positions are looked up in sequence i's table.\"\"\"\n    out, start = [], 0\n    for table, n in zip(tables, query_lens, strict=True):\n        out += slots_for(table, positions[start : start + n], block_size)\n        start += n\n    return out",
+                  "explain": [
+                    "Walks the packed row sequence by sequence, looking up each one's positions in its own table."
+                  ]
+                }
+              ],
+              "full": "\"\"\"The paged pool behind SeqCacheStore's write/read interface, so the model is unchanged.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.cache.paged import PagedKVPool, slots_for\nfrom folio.interfaces import AttnMetadata\n\n\nclass PagedCacheStore:\n    def __init__(self, pool: PagedKVPool) -> None:\n        self.pool = pool\n        self.block_tables: dict[str, torch.Tensor] = {}  # set by the runner before each step\n\n    def write(\n        self,\n        layer: int,\n        k: torch.Tensor,\n        v: torch.Tensor,\n        meta: AttnMetadata,\n        request_ids: list[str],\n    ) -> None:\n        \"\"\"Every new token of the packed row goes straight to its slot: one scatter per layer.\"\"\"\n        self.pool.write(layer, k, v, meta.slot_mapping)\n\n    def read(self, layer: int, request_id: str, end: int) -> tuple[torch.Tensor, torch.Tensor]:\n        return self.pool.gather(layer, self.block_tables[request_id], end)\n\n\ndef slot_mapping(\n    tables: list[list[int]], positions: list[int], query_lens: list[int], block_size: int\n) -> list[int]:\n    \"\"\"Slots for a packed row: sequence i's positions are looked up in sequence i's table.\"\"\"\n    out, start = [], 0\n    for table, n in zip(tables, query_lens, strict=True):\n        out += slots_for(table, positions[start : start + n], block_size)\n        start += n\n    return out\n"
+            },
+            {
+              "path": "folio/interfaces.py",
+              "action": "edit",
+              "purpose": "The batch layout gains one optional field.",
+              "chunks": [
+                {
+                  "title": "`slot_mapping`",
+                  "lines": [
+                    158,
+                    158
+                  ],
+                  "code": "    slot_mapping: torch.Tensor | None = None  # int64 [T]: each new token's slot in the paged pool",
+                  "explain": [
+                    "Each new token's slot. Optional, so Week 5's runners don't need it."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Shared contracts between Track A (model), Track B (engine) and Track C (serving).\n\nChanging anything here needs a PR approved by all three developers.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport enum\nimport time\nfrom collections.abc import AsyncIterator\nfrom dataclasses import dataclass, field\nfrom typing import Protocol, runtime_checkable\n\nimport torch\n\n\n@dataclass(frozen=True)\nclass SamplingParams:\n    \"\"\"How to pick tokens and when to stop. Mirrors the OpenAI request fields.\"\"\"\n\n    temperature: float = 1.0  # 0.0 means greedy: always pick the most likely token\n    top_p: float = 1.0  # 1.0 disables nucleus sampling\n    top_k: int = -1  # -1 disables top-k\n    max_tokens: int = 256\n    stop: tuple[str, ...] = ()\n    seed: int | None = None\n\n    def __post_init__(self) -> None:\n        if self.temperature < 0:\n            raise ValueError(f\"temperature must be >= 0, got {self.temperature}\")\n        if not 0 < self.top_p <= 1:\n            raise ValueError(f\"top_p must be in (0, 1], got {self.top_p}\")\n        if self.top_k == 0 or self.top_k < -1:\n            raise ValueError(f\"top_k must be -1 (off) or >= 1, got {self.top_k}\")\n        if self.max_tokens < 1:\n            raise ValueError(f\"max_tokens must be >= 1, got {self.max_tokens}\")\n\n    @property\n    def is_greedy(self) -> bool:\n        return self.temperature == 0\n\n\nclass SequenceStatus(enum.Enum):\n    \"\"\"Where a request is in its life. See the state diagram in docs/design.md.\"\"\"\n\n    WAITING = enum.auto()\n    RUNNING = enum.auto()\n    PREEMPTED = enum.auto()\n    FINISHED_STOPPED = enum.auto()\n    FINISHED_LENGTH = enum.auto()\n    FINISHED_ABORTED = enum.auto()\n\n    @property\n    def is_finished(self) -> bool:\n        return self.name.startswith(\"FINISHED_\")\n\n\nclass InvalidTransition(Exception):\n    \"\"\"Raised when a Sequence is moved to a status the state machine forbids.\"\"\"\n\n\nS = SequenceStatus\nFINISHED = frozenset({S.FINISHED_STOPPED, S.FINISHED_LENGTH, S.FINISHED_ABORTED})\n\n# Every move a request may make. Anything else is a bug and raises InvalidTransition.\nALLOWED_TRANSITIONS: dict[SequenceStatus, frozenset[SequenceStatus]] = {\n    S.WAITING: frozenset({S.RUNNING, S.FINISHED_ABORTED}),\n    S.RUNNING: frozenset({S.PREEMPTED, S.FINISHED_STOPPED, S.FINISHED_LENGTH, S.FINISHED_ABORTED}),\n    S.PREEMPTED: frozenset({S.RUNNING, S.FINISHED_ABORTED}),\n    S.FINISHED_STOPPED: frozenset(),\n    S.FINISHED_LENGTH: frozenset(),\n    S.FINISHED_ABORTED: frozenset(),\n}\n\n\n@dataclass\nclass Sequence:\n    \"\"\"One request in flight. Owned by Track B; read by A (token ids) and C (status, timing).\"\"\"\n\n    request_id: str\n    prompt_token_ids: list[int]\n    sampling_params: SamplingParams\n    output_token_ids: list[int] = field(default_factory=list)\n    status: SequenceStatus = SequenceStatus.WAITING\n    block_table: list[int] = field(default_factory=list)  # physical KV block ids (Week 6)\n    arrival_time: float = field(default_factory=time.monotonic)\n    first_token_time: float | None = None\n    token_times: list[float] = field(default_factory=list)  # when each output token was made\n    finish_time: float | None = None\n    num_preemptions: int = 0\n    ttft_slo_s: float | None = None  # latency targets used by Week 9's scheduling policies\n    tpot_slo_s: float | None = None\n\n    @property\n    def num_tokens(self) -> int:\n        \"\"\"Prompt plus everything generated so far.\"\"\"\n        return len(self.prompt_token_ids) + len(self.output_token_ids)\n\n    @property\n    def num_prompt_tokens(self) -> int:\n        return len(self.prompt_token_ids)\n\n    @property\n    def num_output_tokens(self) -> int:\n        return len(self.output_token_ids)\n\n    @property\n    def all_token_ids(self) -> list[int]:\n        \"\"\"Prompt followed by output, as a new list: what a re-prefill after preemption reads.\"\"\"\n        return self.prompt_token_ids + self.output_token_ids\n\n    @property\n    def is_finished(self) -> bool:\n        return self.status in FINISHED\n\n    def set_status(self, new: SequenceStatus) -> None:\n        \"\"\"Move to `new`, or raise InvalidTransition if the state machine forbids it.\"\"\"\n        if new not in ALLOWED_TRANSITIONS[self.status]:\n            raise InvalidTransition(f\"{self.status.name} -> {new.name}\")\n        self.status = new\n\n    def append_token(self, token_id: int) -> None:\n        \"\"\"Record one generated token. Only a running sequence can generate.\"\"\"\n        if self.status is not SequenceStatus.RUNNING:\n            raise InvalidTransition(f\"append_token while {self.status.name}\")\n        self.output_token_ids.append(token_id)\n\n\n@dataclass\nclass SchedulerOutput:\n    \"\"\"The scheduler's decision for one engine step.\"\"\"\n\n    seqs: list[Sequence]  # the sequences that run this step, in batch order\n    is_prefill: bool  # prefill steps and decode steps run separately\n    num_batched_tokens: int  # tokens processed this step, across all sequences\n    preempted: list[Sequence] = field(default_factory=list)\n\n\n@dataclass\nclass RequestOutput:\n    \"\"\"What the engine reports for one request after one step; what Track C streams.\"\"\"\n\n    request_id: str\n    new_token_ids: list[int]\n    delta_text: str\n    finished: bool\n    finish_reason: str | None = None  # \"stop\" | \"length\" | \"abort\" | None while running\n\n\n@dataclass\nclass AttnMetadata:\n    \"\"\"How one packed batch is laid out, for Track A's batched attention (Week 5).\"\"\"\n\n    is_prefill: bool\n    seq_lens: torch.Tensor  # int32 [num_seqs]: each sequence's length after this step\n    query_lens: torch.Tensor  # int32 [num_seqs]: tokens each sequence adds this step\n    cu_query_lens: torch.Tensor  # int32 [num_seqs + 1]: where each sequence starts in the row\n    slot_mapping: torch.Tensor | None = None  # int64 [T]: each new token's slot in the paged pool\n\n\n@runtime_checkable\nclass ModelRunner(Protocol):\n    \"\"\"Track A. Runs the model. B's FakeModelRunner (Week 2) has the same shape.\"\"\"\n\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        \"\"\"Run one forward pass for sched.seqs and return one new token id per sequence.\"\"\"\n        ...\n\n\n@runtime_checkable\nclass Engine(Protocol):\n    \"\"\"Track B. Synchronous: one step() is one forward pass.\"\"\"\n\n    def add_request(\n        self,\n        request_id: str,\n        prompt_token_ids: list[int],\n        params: SamplingParams,\n        arrival_time: float | None = None,\n    ) -> None: ...\n\n    def step(self) -> list[RequestOutput]: ...\n\n    def abort(self, request_id: str) -> None: ...\n\n    def has_unfinished(self) -> bool: ...\n\n\n@runtime_checkable\nclass EngineClient(Protocol):\n    \"\"\"Track C. The async face of the engine, used by the HTTP server.\"\"\"\n\n    def generate(\n        self, request_id: str, prompt: str, params: SamplingParams\n    ) -> AsyncIterator[RequestOutput]: ...\n\n    async def abort(self, request_id: str) -> None: ...\n"
+            },
+            {
+              "path": "folio/model/runner.py",
+              "action": "edit",
+              "purpose": "The fourth runner.",
+              "chunks": [
+                {
+                  "title": "Imports",
+                  "lines": [
+                    8,
+                    9
+                  ],
+                  "code": "from folio.cache.paged import PagedKVPool\nfrom folio.cache.paged_store import PagedCacheStore, slot_mapping",
+                  "explain": [
+                    "The pool and the store…"
+                  ]
+                },
+                {
+                  "title": "Imports from Track B",
+                  "lines": [
+                    11,
+                    13
+                  ],
+                  "code": "from folio.engine.block_allocator import BlockAllocator\nfrom folio.engine.block_table import BlockTable\nfrom folio.engine.blocks import BLOCK_SIZE",
+                  "explain": [
+                    "…and B's allocator and block tables."
+                  ]
+                },
+                {
+                  "title": "Setup",
+                  "lines": [
+                    109,
+                    136
+                  ],
+                  "code": "class PagedRunner:\n    \"\"\"BatchedRunner's one forward pass per step, with every sequence's KV in one paged pool.\n\n    Until B's block manager drives it (Week 7), the runner hands out blocks itself, from a\n    BlockAllocator; seed shuffles the free list so tests use scattered blocks.\n    \"\"\"\n\n    def __init__(\n        self,\n        model: Qwen2ForCausalLM,\n        num_blocks: int = 256,\n        block_size: int = BLOCK_SIZE,\n        sampler: Sampler | None = None,\n        seed: int | None = None,\n    ) -> None:\n        self.model = model\n        self.sampler = sampler or Sampler()\n        weight = model.model.embed_tokens.weight\n        self.device = weight.device\n        c = model.cfg\n        self.pool = PagedKVPool(\n            c.num_hidden_layers, num_blocks, block_size, c.num_key_value_heads, c.head_dim,\n            weight.dtype, weight.device,\n        )  # fmt: skip\n        self.store = PagedCacheStore(self.pool)\n        self.allocator = BlockAllocator(num_blocks, seed=seed)\n        self.tables: dict[str, BlockTable] = {}\n        self.block_size = block_size",
+                  "explain": [
+                    "One pool for every request: `num_blocks × 16` tokens in total, instead of `max_len` reserved per request.",
+                    "Until Week 7 the runner hands out blocks itself from B's allocator; `seed` shuffles the free list so tests use scattered blocks."
+                  ]
+                },
+                {
+                  "title": "`execute`",
+                  "lines": [
+                    138,
+                    158
+                  ],
+                  "code": "    @torch.no_grad()\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        for seq in sched.seqs:  # make room for this step's tokens: a new block every 16 tokens\n            table = self.tables.setdefault(seq.request_id, BlockTable(self.block_size))\n            table.ensure_capacity(seq.num_tokens, self.allocator)\n            seq.block_table = list(table.blocks)\n        batch = build_packed_batch(sched, self.device)\n        slots = slot_mapping(\n            [s.block_table for s in sched.seqs],\n            batch.positions.tolist(),\n            batch.meta.query_lens.tolist(),\n            self.block_size,\n        )\n        batch.meta.slot_mapping = torch.tensor(slots, dtype=torch.int64, device=self.device)\n        self.store.block_tables = {\n            s.request_id: torch.tensor(s.block_table, dtype=torch.int64, device=self.device)\n            for s in sched.seqs\n        }\n        request_ids = [s.request_id for s in sched.seqs]\n        logits = self.model.forward_packed(batch, self.store, request_ids)\n        return self.sampler.sample(logits, [s.sampling_params for s in sched.seqs], request_ids)",
+                  "explain": [
+                    "Grow each sequence's table to hold its tokens: one more block every 16 tokens.",
+                    "Build the packed batch as on Friday, then its slot mapping, then each request's table as a tensor.",
+                    "The same `forward_packed` call as `BatchedRunner`: only the store is different."
+                  ]
+                },
+                {
+                  "title": "`free`",
+                  "lines": [
+                    160,
+                    165
+                  ],
+                  "code": "    def free(self, seq: Sequence) -> None:\n        table = self.tables.pop(seq.request_id, None)\n        if table is not None:\n            table.release(self.allocator)  # the blocks go back to the pool for the next request\n        seq.block_table = []\n        self.sampler.free(seq.request_id)",
+                  "explain": [
+                    "The blocks go back to the free list for the next request."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Model runners: they implement folio.interfaces.ModelRunner for B's engine.\"\"\"\n\nfrom __future__ import annotations\n\nimport torch\n\nfrom folio.cache.contiguous import ContiguousKVCache\nfrom folio.cache.paged import PagedKVPool\nfrom folio.cache.paged_store import PagedCacheStore, slot_mapping\nfrom folio.cache.store import SeqCacheStore\nfrom folio.engine.block_allocator import BlockAllocator\nfrom folio.engine.block_table import BlockTable\nfrom folio.engine.blocks import BLOCK_SIZE\nfrom folio.interfaces import SchedulerOutput, Sequence\nfrom folio.model.batch import build_packed_batch\nfrom folio.model.qwen2 import Qwen2ForCausalLM\nfrom folio.model.sampler import Sampler\n\n\nclass NoCacheRunner:\n    \"\"\"Recomputes each sequence from scratch every step. Correct but slow: Week 4's baseline.\"\"\"\n\n    def __init__(self, model: Qwen2ForCausalLM) -> None:\n        self.model = model\n        self.device = model.model.embed_tokens.weight.device\n\n    @torch.no_grad()\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        \"\"\"One greedy token per scheduled sequence, one sequence at a time.\"\"\"\n        tokens = []\n        for seq in sched.seqs:\n            ids = torch.tensor(seq.all_token_ids, device=self.device)\n            logits = self.model(ids, torch.arange(len(ids), device=self.device))\n            tokens.append(int(logits[-1].argmax()))\n        return tokens\n\n\nclass CachedRunner:\n    \"\"\"One contiguous KV cache per request; one sequence per forward pass (batching: Week 5).\"\"\"\n\n    def __init__(self, model: Qwen2ForCausalLM, sampler: Sampler | None = None) -> None:\n        self.model = model\n        self.sampler = sampler or Sampler()\n        self.caches: dict[str, ContiguousKVCache] = {}\n        weight = model.model.embed_tokens.weight\n        self.device, self.dtype = weight.device, weight.dtype\n\n    @torch.no_grad()\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        tokens = []\n        for seq in sched.seqs:\n            if sched.is_prefill:  # a new request: make its cache and process the whole prompt\n                cache = self._new_cache(seq)\n                ids = torch.tensor(seq.all_token_ids, device=self.device)\n                positions = torch.arange(len(ids), device=self.device)\n            else:  # decode: only the newest token; everything before it is in the cache\n                cache = self.caches[seq.request_id]\n                ids = torch.tensor([seq.all_token_ids[-1]], device=self.device)\n                positions = torch.tensor([seq.num_tokens - 1], device=self.device)\n            logits = self.model(ids, positions, cache=cache, last_only=True)\n            tokens += self.sampler.sample(logits, [seq.sampling_params], [seq.request_id])\n        return tokens\n\n    def _new_cache(self, seq: Sequence) -> ContiguousKVCache:\n        cfg = self.model.cfg\n        max_len = seq.num_tokens + seq.sampling_params.max_tokens  # reserve the worst case\n        cache = ContiguousKVCache(\n            cfg.num_hidden_layers,\n            max_len,\n            cfg.num_key_value_heads,\n            cfg.head_dim,\n            dtype=self.dtype,\n            device=self.device,\n        )\n        self.caches[seq.request_id] = cache\n        return cache\n\n    def free(self, seq: Sequence) -> None:\n        \"\"\"Called by the engine when a request ends: give its memory back.\"\"\"\n        self.caches.pop(seq.request_id, None)\n        self.sampler.free(seq.request_id)\n\n\nclass BatchedRunner:\n    \"\"\"One forward pass per engine step, for every scheduled sequence at once (packed).\"\"\"\n\n    def __init__(self, model: Qwen2ForCausalLM, sampler: Sampler | None = None) -> None:\n        self.model = model\n        self.sampler = sampler or Sampler()\n        weight = model.model.embed_tokens.weight\n        self.device = weight.device\n        self.store = SeqCacheStore(model.cfg, dtype=weight.dtype, device=weight.device)\n\n    @torch.no_grad()\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        request_ids = [s.request_id for s in sched.seqs]\n        if sched.is_prefill:  # newcomers get a cache sized for their prompt plus every new token\n            for seq in sched.seqs:\n                self.store.add(seq.request_id, seq.num_tokens + seq.sampling_params.max_tokens)\n        batch = build_packed_batch(sched, self.device)\n        logits = self.model.forward_packed(batch, self.store, request_ids)\n        return self.sampler.sample(logits, [s.sampling_params for s in sched.seqs], request_ids)\n\n    def free(self, seq: Sequence) -> None:\n        self.store.free(seq.request_id)\n        self.sampler.free(seq.request_id)\n\n\nclass PagedRunner:\n    \"\"\"BatchedRunner's one forward pass per step, with every sequence's KV in one paged pool.\n\n    Until B's block manager drives it (Week 7), the runner hands out blocks itself, from a\n    BlockAllocator; seed shuffles the free list so tests use scattered blocks.\n    \"\"\"\n\n    def __init__(\n        self,\n        model: Qwen2ForCausalLM,\n        num_blocks: int = 256,\n        block_size: int = BLOCK_SIZE,\n        sampler: Sampler | None = None,\n        seed: int | None = None,\n    ) -> None:\n        self.model = model\n        self.sampler = sampler or Sampler()\n        weight = model.model.embed_tokens.weight\n        self.device = weight.device\n        c = model.cfg\n        self.pool = PagedKVPool(\n            c.num_hidden_layers, num_blocks, block_size, c.num_key_value_heads, c.head_dim,\n            weight.dtype, weight.device,\n        )  # fmt: skip\n        self.store = PagedCacheStore(self.pool)\n        self.allocator = BlockAllocator(num_blocks, seed=seed)\n        self.tables: dict[str, BlockTable] = {}\n        self.block_size = block_size\n\n    @torch.no_grad()\n    def execute(self, sched: SchedulerOutput) -> list[int]:\n        for seq in sched.seqs:  # make room for this step's tokens: a new block every 16 tokens\n            table = self.tables.setdefault(seq.request_id, BlockTable(self.block_size))\n            table.ensure_capacity(seq.num_tokens, self.allocator)\n            seq.block_table = list(table.blocks)\n        batch = build_packed_batch(sched, self.device)\n        slots = slot_mapping(\n            [s.block_table for s in sched.seqs],\n            batch.positions.tolist(),\n            batch.meta.query_lens.tolist(),\n            self.block_size,\n        )\n        batch.meta.slot_mapping = torch.tensor(slots, dtype=torch.int64, device=self.device)\n        self.store.block_tables = {\n            s.request_id: torch.tensor(s.block_table, dtype=torch.int64, device=self.device)\n            for s in sched.seqs\n        }\n        request_ids = [s.request_id for s in sched.seqs]\n        logits = self.model.forward_packed(batch, self.store, request_ids)\n        return self.sampler.sample(logits, [s.sampling_params for s in sched.seqs], request_ids)\n\n    def free(self, seq: Sequence) -> None:\n        table = self.tables.pop(seq.request_id, None)\n        if table is not None:\n            table.release(self.allocator)  # the blocks go back to the pool for the next request\n        seq.block_table = []\n        self.sampler.free(seq.request_id)\n"
+            },
+            {
+              "path": "folio/server/__main__.py",
+              "action": "edit",
+              "purpose": "`--runner paged`.",
+              "chunks": [
+                {
+                  "title": "Import",
+                  "lines": [
+                    22,
+                    22
+                  ],
+                  "code": "from folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner, PagedRunner",
+                  "explain": [
+                    "Adds `PagedRunner`."
+                  ]
+                },
+                {
+                  "title": "The table",
+                  "lines": [
+                    27,
+                    32
+                  ],
+                  "code": "RUNNERS = {\n    \"nocache\": NoCacheRunner,\n    \"cached\": CachedRunner,\n    \"batched\": BatchedRunner,\n    \"paged\": PagedRunner,\n}",
+                  "explain": [
+                    "One entry per line now."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Serve the real model: python -m folio.server --model models/Qwen2.5-0.5B-Instruct\"\"\"\n\nfrom __future__ import annotations\n\nimport argparse\n\nimport torch\nimport uvicorn\nfrom fastapi import FastAPI\nfrom transformers import AutoTokenizer\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.scheduler import (\n    ContinuousScheduler,\n    FIFOScheduler,\n    Scheduler,\n    StaticBatchScheduler,\n)\nfrom folio.model.config import tiny_config\nfrom folio.model.loader import random_weights\nfrom folio.model.qwen2 import Qwen2ForCausalLM\nfrom folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner, PagedRunner\nfrom folio.server.app import create_app\nfrom folio.server.bridge import AsyncEngine\nfrom folio.server.chat import ChatRenderer, PlainRenderer\n\nRUNNERS = {\n    \"nocache\": NoCacheRunner,\n    \"cached\": CachedRunner,\n    \"batched\": BatchedRunner,\n    \"paged\": PagedRunner,\n}\n\n\ndef parse_args(argv: list[str] | None = None) -> argparse.Namespace:\n    ap = argparse.ArgumentParser(description=\"Folio's OpenAI-compatible server\")\n    ap.add_argument(\"--model\", default=\"models/Qwen2.5-0.5B-Instruct\")\n    ap.add_argument(\"--device\", default=\"cpu\", help=\"cpu, mps or cuda\")\n    ap.add_argument(\"--runner\", default=\"cached\", choices=sorted(RUNNERS))\n    ap.add_argument(\"--scheduler\", default=\"continuous\", choices=[\"fifo\", \"static\", \"continuous\"])\n    ap.add_argument(\"--max-num-seqs\", type=int, default=8, help=\"requests running at once\")\n    ap.add_argument(\"--max-num-batched-tokens\", type=int, default=4096, help=\"tokens per step\")\n    ap.add_argument(\"--tiny\", action=\"store_true\", help=\"tiny random model: for CI smoke tests\")\n    ap.add_argument(\"--host\", default=\"127.0.0.1\")\n    ap.add_argument(\"--port\", type=int, default=8000)\n    return ap.parse_args(argv)\n\n\ndef make_scheduler(args: argparse.Namespace) -> Scheduler:\n    if args.scheduler == \"fifo\":\n        return FIFOScheduler()\n    if args.scheduler == \"static\":\n        return StaticBatchScheduler(args.max_num_seqs, args.max_num_batched_tokens)\n    return ContinuousScheduler(args.max_num_seqs, args.max_num_batched_tokens)\n\n\ndef server_config(args: argparse.Namespace) -> dict:\n    \"\"\"How the server was started: shown at GET /v1/engine/config and saved with every result.\"\"\"\n    return {\n        \"model\": args.model,\n        \"device\": args.device,\n        \"dtype\": \"float32\" if args.device == \"cpu\" else \"float16\",\n        \"runner\": args.runner,\n        \"scheduler\": args.scheduler,\n        \"max_num_seqs\": args.max_num_seqs,\n        \"max_num_batched_tokens\": args.max_num_batched_tokens,\n    }\n\n\ndef build_real_app(args: argparse.Namespace) -> FastAPI:\n    \"\"\"Tokenizer + our Qwen2 + a model runner + B's engine + C's async bridge, as one app.\"\"\"\n    dtype = torch.float32 if args.device == \"cpu\" else torch.float16\n    tokenizer = AutoTokenizer.from_pretrained(args.model)\n    model = Qwen2ForCausalLM.from_pretrained(args.model, dtype=dtype, device=args.device)\n    runner = RUNNERS[args.runner](model)\n    engine = LLMEngine(runner, scheduler=make_scheduler(args), tokenizer=tokenizer)\n    return create_app(\n        AsyncEngine(engine, tokenizer),\n        renderer=ChatRenderer(args.model),\n        server_config=server_config(args),\n    )\n\n\nclass CharTokenizer:\n    \"\"\"A stand-in tokenizer for the tiny model: one token per character, no files needed.\"\"\"\n\n    def encode(self, text: str) -> list[int]:\n        return [ord(c) % 256 for c in text]\n\n    def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:\n        return \"\".join(chr(97 + i % 26) for i in ids)\n\n\ndef build_tiny_app(args: argparse.Namespace) -> FastAPI:\n    \"\"\"The whole real stack with a tiny random model: fast enough for CI, no downloads.\"\"\"\n    model = Qwen2ForCausalLM(tiny_config(), max_positions=4096)\n    model.load_state_dict(random_weights(tiny_config()), strict=True)\n    tokenizer = CharTokenizer()\n    runner = BatchedRunner(model.eval())\n    engine = LLMEngine(runner, scheduler=make_scheduler(args), tokenizer=tokenizer)\n    config = {**server_config(args), \"model\": \"tiny-random\", \"runner\": \"batched\"}\n    return create_app(\n        AsyncEngine(engine, tokenizer), renderer=PlainRenderer(), server_config=config\n    )\n\n\ndef main(argv: list[str] | None = None) -> None:\n    args = parse_args(argv)\n    app = build_tiny_app(args) if args.tiny else build_real_app(args)\n    uvicorn.run(app, host=args.host, port=args.port)\n\n\nif __name__ == \"__main__\":\n    main()\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 14,
+          "files": [
+            {
+              "path": "tests/conformance/test_runner_contract.py",
+              "action": "edit",
+              "purpose": "The paged runner joins the contract.",
+              "chunks": [
+                {
+                  "title": "Import",
+                  "lines": [
+                    15,
+                    15
+                  ],
+                  "code": "from folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner, PagedRunner",
+                  "explain": [
+                    "Adds `PagedRunner`."
+                  ]
+                },
+                {
+                  "title": "One line",
+                  "lines": [
+                    31,
+                    31
+                  ],
+                  "code": "    \"paged\": lambda: PagedRunner(tiny_model(), num_blocks=64, seed=0),",
+                  "explain": [
+                    "Scattered blocks (seed 0) in a 64-block pool."
+                  ]
+                }
+              ],
+              "full": "\"\"\"The contract every ModelRunner must keep. The engine relies on each rule.\n\nAdd a runner to RUNNERS and every test here runs against it.\n\"\"\"\n\nfrom collections.abc import Callable\n\nimport pytest\n\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.interfaces import ModelRunner, SamplingParams, SchedulerOutput, Sequence, SequenceStatus\nfrom folio.model.config import tiny_config\nfrom folio.model.loader import random_weights\nfrom folio.model.qwen2 import Qwen2ForCausalLM\nfrom folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner, PagedRunner\n\nVOCAB = tiny_config().vocab_size\n\n\ndef tiny_model() -> Qwen2ForCausalLM:\n    model = Qwen2ForCausalLM(tiny_config(), max_positions=128)\n    model.load_state_dict(random_weights(tiny_config()), strict=True)\n    return model.eval()\n\n\nRUNNERS: dict[str, Callable[[], ModelRunner]] = {\n    \"fake\": lambda: FakeModelRunner(vocab_size=VOCAB),\n    \"nocache\": lambda: NoCacheRunner(tiny_model()),\n    \"cached\": lambda: CachedRunner(tiny_model()),\n    \"batched\": lambda: BatchedRunner(tiny_model()),\n    \"paged\": lambda: PagedRunner(tiny_model(), num_blocks=64, seed=0),\n}\n\n\n@pytest.fixture(params=sorted(RUNNERS))\ndef make_runner(request) -> Callable[[], ModelRunner]:\n    \"\"\"Each test runs once per runner. Calling the factory twice gives identical runners\n    (the tiny model's random weights are seeded).\"\"\"\n    return RUNNERS[request.param]\n\n\ndef make_seq(rid: str, prompt: list[int], max_tokens: int = 8) -> Sequence:\n    params = SamplingParams(temperature=0, max_tokens=max_tokens)\n    seq = Sequence(rid, prompt_token_ids=list(prompt), sampling_params=params)\n    seq.set_status(SequenceStatus.RUNNING)\n    return seq\n\n\ndef step(runner: ModelRunner, seqs: list[Sequence], prefill: bool) -> list[int]:\n    \"\"\"One execute() call, appending each returned token to its sequence like the engine does.\"\"\"\n    tokens = sum(s.num_tokens for s in seqs) if prefill else len(seqs)\n    out = runner.execute(SchedulerOutput(seqs, is_prefill=prefill, num_batched_tokens=tokens))\n    for seq, token in zip(seqs, out, strict=True):\n        seq.append_token(token)\n    return out\n\n\ndef run_sequences(\n    runner: ModelRunner,\n    prompts: list[list[int]],\n    max_tokens: int,\n    join_at: dict[int, int] | None = None,\n) -> list[list[int]]:\n    \"\"\"Generate max_tokens for every prompt. join_at maps a prompt index to the step it joins.\"\"\"\n    join_at = join_at or {}\n    seqs = [make_seq(f\"s{i}\", p, max_tokens) for i, p in enumerate(prompts)]\n    active: list[Sequence] = []\n    for t in range(max_tokens + max(join_at.values(), default=0)):\n        newcomers = [s for i, s in enumerate(seqs) if join_at.get(i, 0) == t]\n        if newcomers:\n            step(runner, newcomers, prefill=True)\n            active += newcomers\n        decoding = [s for s in active if s not in newcomers and s.num_output_tokens < max_tokens]\n        if decoding:\n            step(runner, decoding, prefill=False)\n    return [s.output_token_ids for s in seqs]\n\n\ndef test_one_token_per_sequence(make_runner):\n    out = step(make_runner(), [make_seq(\"a\", [1, 2, 3]), make_seq(\"b\", [4])], prefill=True)\n    assert len(out) == 2 and all(0 <= t < VOCAB for t in out)\n\n\ndef test_prefill_then_decode(make_runner):\n    (tokens,) = run_sequences(make_runner(), [[1, 2, 3]], max_tokens=6)\n    assert len(tokens) == 6\n\n\ndef test_staggered_join(make_runner):\n    outs = run_sequences(make_runner(), [[1, 2], [3, 4, 5], [6]], max_tokens=5, join_at={2: 3})\n    assert [len(o) for o in outs] == [5, 5, 5]\n\n\ndef test_batch_independence(make_runner):\n    alone = run_sequences(make_runner(), [[7, 8, 9]], max_tokens=6)[0]\n    together = run_sequences(make_runner(), [[1, 2], [7, 8, 9], [3]], max_tokens=6)[1]\n    assert alone == together  # a sequence's tokens don't depend on its neighbours\n\n\ndef test_real_runners_agree():\n    model = tiny_model()\n    prompts = [[1, 2, 3], [4, 5], [6, 7, 8, 9]]\n    assert run_sequences(NoCacheRunner(model), prompts, 6) == run_sequences(\n        CachedRunner(model), prompts, 6\n    )\n"
+            },
+            {
+              "path": "tests/model/test_paged_equals_contiguous.py",
+              "action": "create",
+              "purpose": "The milestone: paged = contiguous.",
+              "chunks": [
+                {
+                  "title": "Setup",
+                  "lines": [
+                    1,
+                    22
+                  ],
+                  "code": "from pathlib import Path\n\nimport pytest\nimport torch\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.scheduler import ContinuousScheduler\nfrom folio.interfaces import SamplingParams\nfrom folio.model.config import tiny_config\nfrom folio.model.loader import random_weights\nfrom folio.model.qwen2 import Qwen2ForCausalLM\nfrom folio.model.runner import BatchedRunner, PagedRunner\n\nMODEL_DIR = Path(\"models/Qwen2.5-0.5B-Instruct\")\nPROMPTS = [[1, 2, 3], [4, 5, 6, 7, 8] * 4, [9], [10, 11] * 10]  # 3, 20, 1 and 20 tokens\nMAX_TOKENS = [20, 15, 30, 12]\n\n\ndef tiny_model() -> Qwen2ForCausalLM:\n    model = Qwen2ForCausalLM(tiny_config(), max_positions=256)\n    model.load_state_dict(random_weights(tiny_config()), strict=True)\n    return model.eval()",
+                  "explain": [
+                    "Four prompts of 3, 20, 1 and 20 tokens: some cross a block boundary during the prefill, all of them during decoding."
+                  ]
+                },
+                {
+                  "title": "`record_logits`",
+                  "lines": [
+                    25,
+                    35
+                  ],
+                  "code": "def record_logits(runner) -> list[torch.Tensor]:\n    \"\"\"Keep every step's logits by wrapping the model's forward_packed.\"\"\"\n    seen, original = [], runner.model.forward_packed\n\n    def wrapped(*args, **kwargs):\n        out = original(*args, **kwargs)\n        seen.append(out)\n        return out\n\n    runner.model.forward_packed = wrapped\n    return seen",
+                  "explain": [
+                    "Wraps the model's `forward_packed` to keep every step's logits, so the test can compare more than tokens."
+                  ]
+                },
+                {
+                  "title": "`serve`",
+                  "lines": [
+                    38,
+                    50
+                  ],
+                  "code": "def serve(runner, prompts=PROMPTS, max_tokens=MAX_TOKENS, join_step=3) -> dict:\n    \"\"\"Three requests start; the fourth joins at step join_step, as under real traffic.\"\"\"\n    engine = LLMEngine(runner, scheduler=ContinuousScheduler(max_num_seqs=4))\n    params = [SamplingParams(temperature=0, max_tokens=m) for m in max_tokens]\n    for i in range(len(prompts) - 1):\n        engine.add_request(f\"r{i}\", prompts[i], params[i])\n    step = 0\n    while engine.has_unfinished() or step <= join_step:\n        if step == join_step:\n            engine.add_request(f\"r{len(prompts) - 1}\", prompts[-1], params[-1])\n        engine.step()\n        step += 1\n    return {rid: seq.output_token_ids for rid, seq in engine.seqs.items()}",
+                  "explain": [
+                    "Three requests start; the fourth joins at step 3, as under real traffic."
+                  ]
+                },
+                {
+                  "title": "Equal",
+                  "lines": [
+                    53,
+                    60
+                  ],
+                  "code": "def test_paged_equals_contiguous():\n    model = tiny_model()\n    contiguous, paged = BatchedRunner(model), PagedRunner(model, num_blocks=32, seed=7)\n    a_logits, b_logits = record_logits(contiguous), record_logits(paged)\n    assert serve(paged) == serve(contiguous)\n    assert len(a_logits) == len(b_logits)\n    for a, b in zip(a_logits, b_logits, strict=True):\n        torch.testing.assert_close(a, b, atol=1e-5, rtol=1e-5)",
+                  "explain": [
+                    "Same tokens, and every step's logits within 10⁻⁵."
+                  ]
+                },
+                {
+                  "title": "Clean up",
+                  "lines": [
+                    63,
+                    67
+                  ],
+                  "code": "def test_blocks_are_scattered_and_returned():\n    paged = PagedRunner(tiny_model(), num_blocks=32, seed=7)\n    serve(paged)\n    assert paged.allocator.num_free == 32 and paged.tables == {}\n    paged.allocator.check()",
+                  "explain": [
+                    "After the run every block is free again and the allocator's conservation check passes."
+                  ]
+                },
+                {
+                  "title": "The real model",
+                  "lines": [
+                    70,
+                    88
+                  ],
+                  "code": "@pytest.mark.model\ndef test_real_paged():\n    if not (MODEL_DIR / \"model.safetensors\").exists():\n        pytest.skip(\"weights not downloaded\")\n    from transformers import AutoTokenizer\n\n    tok = AutoTokenizer.from_pretrained(MODEL_DIR)\n\n    def chat(question: str) -> list[int]:\n        messages = [{\"role\": \"user\", \"content\": question}]\n        return tok.encode(\n            tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)\n        )\n\n    prompts = [chat(\"What is a KV cache?\"), chat(\"Name three prime numbers.\")]\n    model = Qwen2ForCausalLM.from_pretrained(MODEL_DIR)\n    paged = serve(PagedRunner(model, num_blocks=64, seed=3), prompts, [32, 32], join_step=0)\n    contiguous = serve(BatchedRunner(model), prompts, [32, 32], join_step=0)\n    assert paged == contiguous",
+                  "explain": [
+                    "Two chat prompts, 32 tokens each: paged equals contiguous on real Qwen."
+                  ]
+                }
+              ],
+              "full": "from pathlib import Path\n\nimport pytest\nimport torch\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.scheduler import ContinuousScheduler\nfrom folio.interfaces import SamplingParams\nfrom folio.model.config import tiny_config\nfrom folio.model.loader import random_weights\nfrom folio.model.qwen2 import Qwen2ForCausalLM\nfrom folio.model.runner import BatchedRunner, PagedRunner\n\nMODEL_DIR = Path(\"models/Qwen2.5-0.5B-Instruct\")\nPROMPTS = [[1, 2, 3], [4, 5, 6, 7, 8] * 4, [9], [10, 11] * 10]  # 3, 20, 1 and 20 tokens\nMAX_TOKENS = [20, 15, 30, 12]\n\n\ndef tiny_model() -> Qwen2ForCausalLM:\n    model = Qwen2ForCausalLM(tiny_config(), max_positions=256)\n    model.load_state_dict(random_weights(tiny_config()), strict=True)\n    return model.eval()\n\n\ndef record_logits(runner) -> list[torch.Tensor]:\n    \"\"\"Keep every step's logits by wrapping the model's forward_packed.\"\"\"\n    seen, original = [], runner.model.forward_packed\n\n    def wrapped(*args, **kwargs):\n        out = original(*args, **kwargs)\n        seen.append(out)\n        return out\n\n    runner.model.forward_packed = wrapped\n    return seen\n\n\ndef serve(runner, prompts=PROMPTS, max_tokens=MAX_TOKENS, join_step=3) -> dict:\n    \"\"\"Three requests start; the fourth joins at step join_step, as under real traffic.\"\"\"\n    engine = LLMEngine(runner, scheduler=ContinuousScheduler(max_num_seqs=4))\n    params = [SamplingParams(temperature=0, max_tokens=m) for m in max_tokens]\n    for i in range(len(prompts) - 1):\n        engine.add_request(f\"r{i}\", prompts[i], params[i])\n    step = 0\n    while engine.has_unfinished() or step <= join_step:\n        if step == join_step:\n            engine.add_request(f\"r{len(prompts) - 1}\", prompts[-1], params[-1])\n        engine.step()\n        step += 1\n    return {rid: seq.output_token_ids for rid, seq in engine.seqs.items()}\n\n\ndef test_paged_equals_contiguous():\n    model = tiny_model()\n    contiguous, paged = BatchedRunner(model), PagedRunner(model, num_blocks=32, seed=7)\n    a_logits, b_logits = record_logits(contiguous), record_logits(paged)\n    assert serve(paged) == serve(contiguous)\n    assert len(a_logits) == len(b_logits)\n    for a, b in zip(a_logits, b_logits, strict=True):\n        torch.testing.assert_close(a, b, atol=1e-5, rtol=1e-5)\n\n\ndef test_blocks_are_scattered_and_returned():\n    paged = PagedRunner(tiny_model(), num_blocks=32, seed=7)\n    serve(paged)\n    assert paged.allocator.num_free == 32 and paged.tables == {}\n    paged.allocator.check()\n\n\n@pytest.mark.model\ndef test_real_paged():\n    if not (MODEL_DIR / \"model.safetensors\").exists():\n        pytest.skip(\"weights not downloaded\")\n    from transformers import AutoTokenizer\n\n    tok = AutoTokenizer.from_pretrained(MODEL_DIR)\n\n    def chat(question: str) -> list[int]:\n        messages = [{\"role\": \"user\", \"content\": question}]\n        return tok.encode(\n            tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)\n        )\n\n    prompts = [chat(\"What is a KV cache?\"), chat(\"Name three prime numbers.\")]\n    model = Qwen2ForCausalLM.from_pretrained(MODEL_DIR)\n    paged = serve(PagedRunner(model, num_blocks=64, seed=3), prompts, [32, 32], join_step=0)\n    contiguous = serve(BatchedRunner(model), prompts, [32, 32], join_step=0)\n    assert paged == contiguous\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/model/test_paged_equals_contiguous.py tests/conformance -q",
+              "explain": "3 tests here plus the conformance suite, now with 5 runners.",
+              "expect": "24 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/a/W6D4.md`: trace one decode step through PagedRunner: which tensors are built, and what the store does in each layer."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   folio/interfaces.py\n  modified:   folio/model/runner.py\n  modified:   folio/server/__main__.py\n  modified:   tests/conformance/test_runner_contract.py\nUntracked files:\n  folio/cache/paged_store.py\n  notes/a/W6D4.md\n  tests/model/test_paged_equals_contiguous.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/interfaces.py folio/model/runner.py folio/server/__main__.py tests/conformance/test_runner_contract.py folio/cache/paged_store.py notes/a/W6D4.md tests/model/test_paged_equals_contiguous.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(model): PagedRunner: one forward pass with KV in a shared paged pool, equal to contiguous\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin a/w6d4-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(model): PagedRunner: one forward pass with KV in a shared paged pool, equal to contiguous (A-W6-D4)\" --body \"Adds PagedCacheStore, AttnMetadata.slot_mapping and PagedRunner (--runner paged); paged == contiguous in tokens and logits, tiny and real model; added to the conformance suite.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer B) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "Which two AttnMetadata fields does the paged path use?",
+              "a": "slot_mapping (where each new token's K/V is written) and block_tables (which blocks to gather for each sequence), together with seq_lens."
+            },
+            {
+              "q": "Why must the write happen before the gather in each layer?",
+              "a": "The new token attends to all earlier tokens and to itself. If you gather before writing, its own key and value aren't in the gathered history, so its attention output is wrong."
+            },
+            {
+              "q": "What breaks if the runner's slot_mapping order doesn't match input_ids order?",
+              "a": "Each token's K/V is written into another token's slot: sequences get each other's keys, outputs diverge, and the paged == contiguous test fails."
+            },
+            {
+              "q": "Why test with shuffled block tables rather than [0, 1, 2, …]?",
+              "a": "Sequential tables make paged memory look contiguous, so bugs that ignore the table (e.g. using logical block numbers as physical ones) still pass. Shuffled tables expose them."
+            },
+            {
+              "label": "Interview",
+              "q": "How did you verify your paged KV-cache implementation?",
+              "a": "By equivalence with the contiguous implementation: the same requests through both runners must produce identical greedy tokens and near-identical logits, with deliberately shuffled block tables, staggered joins and lengths straddling block boundaries; plus a shared runner contract suite and unit tests that writes never touch other slots and gathers never return stale data."
+            }
+          ]
         }
       ],
       "deps": {
@@ -9199,6 +9704,7 @@
       }
     },
     {
+      "format": 2,
       "id": "A-W6-D5",
       "track": "A",
       "week": 6,
@@ -9211,153 +9717,228 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Paged memory bugs hide at the edges: a sequence whose length is exactly a multiple of 16, a block reused right after another sequence freed it, a one-token prompt. Today you test those edges systematically, and read why vLLM chose 16 as its [[block-size|block size]].",
-      "explainer": "**The edges that matter:**\n- **Lengths 15, 16, 17.** At 16 tokens the first block is exactly full; token 17 needs a new block. Off-by-one errors in \"do I need a new block?\" show up here and nowhere else. Test every prompt length in 1…33 and every decode step across the boundaries.\n- **Block reuse.** When sequence A finishes, its blocks return to the free list and sequence B may get them immediately, full of A's old keys and values. Correct code only ever reads B's *written* slots (thanks to `seq_len` trimming). Test: run A, free it, run B on A's exact blocks, and check B's output equals B run on a fresh pool.\n- **One-token prompts and max_tokens 1.** The smallest cases exercise prefill-only sequences and empty decode phases.\n- **Shuffled and interleaved tables.** Two sequences whose blocks alternate in physical memory ([0, 2, 4] and [1, 3, 5]).\n\n**Why block size 16?** vLLM §7.2 measures it: too small a block means more blocks per sequence, longer block tables and less efficient kernels (each block is a separate memory read); too large a block wastes more of the last block per sequence (internal [[fragmentation|fragmentation]], up to block_size − 1 tokens). vLLM found 16 large enough to use the GPU efficiently and small enough to avoid significant internal fragmentation, and made it the default. Folio uses 16 for the same reason: with Qwen2.5-0.5B, the worst-case waste per sequence is 15 × 12,288 B ≈ 180 KiB.\n\n**What real kernels do (§5.1).** vLLM fuses \"reshape and block write\" (your scatter) and \"block read and attention\" (your gather + attention) into single GPU kernels, so it never materializes the gathered copy. That's the difference between Folio's reference implementation and a production engine: same semantics, more memory traffic. It's a good interview talking point: you know exactly what you simplified and why.\n\n**Property-style loop.** Rather than a handful of hand-picked cases, loop over seeds: random prompt lengths 1–40, random max_tokens 1–40, random shuffled tables, and assert paged == contiguous for every one. Twenty seeds catch more edge cases than twenty hand-written tests.",
-      "eighty_twenty": {
-        "focus": [
-          "Test lengths 1–33 and decode steps across 16/17: block-boundary off-by-ones live there.",
-          "Reused blocks contain stale data; correct code never reads it (seq_len trimming).",
-          "Block size 16 balances kernel efficiency vs last-block waste (vLLM §7.2); real kernels fuse write and read (§5.1)."
-        ],
-        "skip": [
-          "Implementing fused kernels.",
-          "Supporting multiple block sizes at runtime.",
-          "Prefix sharing."
-        ]
-      },
-      "resource": {
-        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
-        "author": "Woosuk Kwon et al.",
-        "type": "paper",
-        "url": "https://arxiv.org/abs/2309.06180",
-        "locator": "Sections 5.1 \"Kernel-level Optimization\" and 7.2 \"Impact of Block Size\".",
-        "minutes": 10,
-        "focus": [
-          "The three fused kernels in §5.1 and what each avoids.",
-          "§7.2's trade-off: small blocks hurt GPU efficiency, large blocks waste memory.",
-          "The conclusion that block size 16 is the default."
-        ],
-        "skip": [
-          "5.2 (decoding algorithms).",
-          "Other ablations."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the arXiv HTML; §5.1 and §7.2 present; §7.2 states block size 16 is large enough to use the GPU efficiently and small enough to avoid significant internal fragmentation, and is vLLM's default."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "tests/model/test_paged_edges.py",
-            "action": "create"
-          }
-        ],
-        "signatures": "def run_paged(prompts, max_tokens, tables_seed: int, pool=None) -> list[list[int]]: ...\ndef run_contiguous(prompts, max_tokens) -> list[list[int]]: ...",
-        "tasks": [
-          {
-            "id": "lengths",
-            "text": "Test every prompt length 1–33 (max_tokens 20): paged == contiguous.",
-            "minutes": 9
-          },
-          {
-            "id": "reuse",
-            "text": "Test block reuse: run A, free it, run B on A's exact blocks; B equals B on a fresh pool.",
-            "minutes": 10
-          },
-          {
-            "id": "interleave",
-            "text": "Test interleaved tables ([0, 2, 4] and [1, 3, 5]) and one-token prompts with max_tokens 1.",
-            "minutes": 7
-          },
-          {
-            "id": "seeds",
-            "text": "Seeded loop (20 seeds) of random lengths and shuffled tables.",
-            "minutes": 8
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR.",
-            "minutes": 6
-          }
-        ],
-        "starter": [
-          {
-            "path": "tests/model/test_paged_edges.py",
-            "lang": "python",
-            "code": "import random\n\nimport pytest\n\n# run_paged / run_contiguous: drive PagedRunner and BatchedRunner through the same requests (greedy),\n# using a test allocator that hands out blocks from a shuffled free list (seeded).\n\n\n@pytest.mark.parametrize(\"n\", range(1, 34))\ndef test_prompt_lengths(n):\n    prompt = list(range(10, 10 + n))\n    # TODO: assert run_paged([prompt], [20], tables_seed=n) == run_contiguous([prompt], [20])\n\n\ndef test_block_reuse_reads_no_stale_data():\n    # TODO: run sequence A (40 tokens) on a small pool; record its blocks; free it\n    # TODO: run sequence B forced onto exactly those blocks; compare with B on a fresh pool\n    ...\n\n\n@pytest.mark.parametrize(\"seed\", range(20))\ndef test_random_workloads(seed):\n    rng = random.Random(seed)\n    prompts = [[rng.randrange(256) for _ in range(rng.randint(1, 40))] for _ in range(rng.randint(1, 4))]\n    max_tokens = [rng.randint(1, 40) for _ in prompts]\n    # TODO: assert run_paged(prompts, max_tokens, tables_seed=seed) == run_contiguous(prompts, max_tokens)\n"
-          }
-        ],
-        "acceptance": [
-          "Paged == contiguous for every prompt length 1–33 and across decode block boundaries.",
-          "Reusing a freed sequence's blocks never leaks its data into the next sequence.",
-          "20 random seeded workloads pass. CI green (keep the whole file under ~30 s on CPU)."
-        ],
-        "tests": [
-          {
-            "name": "test_prompt_lengths[1-33]",
-            "cases": "Each length: identical tokens for 20 decode steps."
-          },
-          {
-            "name": "test_block_reuse_reads_no_stale_data",
-            "cases": "B on A's freed blocks == B on a fresh pool."
-          },
-          {
-            "name": "test_interleaved_tables",
-            "cases": "Tables [0, 2, 4] and [1, 3, 5] (40 tokens each): both correct."
-          },
-          {
-            "name": "test_random_workloads[0-19]",
-            "cases": "Seeded random lengths/tables: paged == contiguous."
-          }
-        ],
-        "hints": [
-          "Use the tiny model with 2 layers so 33 + 20 cases run in seconds; cache the model with `functools.lru_cache`."
-        ]
-      },
-      "git": {
-        "branch": "a/w6d5-paged-edges",
-        "commits": [
-          "test(model): cover paged block boundaries, reuse and random workloads"
-        ],
-        "pr_title": "test(model): paged edge cases (A-W6-D5)",
-        "reviewer": "B",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "A-W6-D5 · test(model): paged edge cases",
-          "body": "Edge-case tests for paged attention.\n\n- [ ] lengths 1–33\n- [ ] block reuse\n- [ ] 20 random seeds\n\nMilestone: Week 6 · Labels: track-a"
-        }
-      },
-      "check": [
+      "goal": "Hunt the off-by-one bugs paging invites: every prompt length around a block boundary, freed blocks being reused, interleaved tables and random workloads.",
+      "before": [
+        "The paged runner is merged."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "At which sequence length does a sequence first need a second block (block size 16)?",
-          "a": "17 tokens (positions 0–15 fill the first block; position 16 needs the second)."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why did vLLM pick block size 16?",
-          "a": "Smaller blocks mean more, smaller memory reads and longer block tables, which hurts kernel efficiency; larger blocks waste more of each sequence's last block. 16 was measured to be efficient while keeping internal fragmentation small, so it's the default."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "Which bug does the block-reuse test catch that fresh-pool tests can't?",
-          "a": "Reading beyond seq_len (or untrimmed padding): on a fresh pool those slots are zeros and may barely change results, but reused blocks contain another sequence's real keys and values, so the leak changes outputs."
-        },
-        {
-          "kind": "apply",
-          "q": "Worst-case KV memory wasted per sequence in Folio at FP16?",
-          "a": "15 slots × 12,288 B = 184,320 B ≈ 180 KiB."
+          "title": "Create today's branch",
+          "cmd": "git switch -c a/w6d5-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'a/w6d5-work'"
         }
       ],
-      "feynman": "In `notes/a/W6D5.md`, list Folio's paged-memory edge cases and why each could break.",
-      "interview": [
+      "steps": [
         {
-          "q": "What are the trade-offs in choosing the KV block size for paged attention?",
-          "a": "Small blocks minimize internal fragmentation (waste in each sequence's last block) and allow finer-grained sharing, but increase block-table size and per-block overhead in kernels, reducing efficiency. Large blocks are efficient to read but waste up to block_size − 1 tokens per sequence. vLLM measured 16 as a good default; Folio uses it too."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 7,
+          "md": "**The edges that matter:**\n- **Lengths 15, 16, 17.** At 16 tokens the first block is exactly full; token 17 needs a new block. Off-by-one errors in \"do I need a new block?\" show up here and nowhere else. Test every prompt length in 1…33 and every decode step across the boundaries.\n- **Block reuse.** When sequence A finishes, its blocks return to the free list and sequence B may get them immediately, full of A's old keys and values. Correct code only ever reads B's *written* slots (thanks to `seq_len` trimming). Test: run A, free it, run B on A's exact blocks, and check B's output equals B run on a fresh pool.\n- **One-token prompts and max_tokens 1.** The smallest cases exercise prefill-only sequences and empty decode phases.\n- **Shuffled and interleaved tables.** Two sequences whose blocks alternate in physical memory ([0, 2, 4] and [1, 3, 5]).\n\n**Why block size 16?** vLLM §7.2 measures it: too small a block means more blocks per sequence, longer block tables and less efficient kernels (each block is a separate memory read); too large a block wastes more of the last block per sequence (internal [[fragmentation|fragmentation]], up to block_size − 1 tokens). vLLM found 16 large enough to use the GPU efficiently and small enough to avoid significant internal fragmentation, and made it the default. Folio uses 16 for the same reason: with Qwen2.5-0.5B, the worst-case waste per sequence is 15 × 12,288 B ≈ 180 KiB.\n\n**What real kernels do (§5.1).** vLLM fuses \"reshape and block write\" (your scatter) and \"block read and attention\" (your gather + attention) into single GPU kernels, so it never materializes the gathered copy. That's the difference between Folio's reference implementation and a production engine: same semantics, more memory traffic. It's a good interview talking point: you know exactly what you simplified and why.\n\n**Property-style loop.** Rather than a handful of hand-picked cases, loop over seeds: random prompt lengths 1–40, random max_tokens 1–40, random shuffled tables, and assert paged == contiguous for every one. Twenty seeds catch more edge cases than twenty hand-written tests."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (SOSP '23)",
+            "author": "Woosuk Kwon et al.",
+            "type": "paper",
+            "url": "https://arxiv.org/abs/2309.06180",
+            "minutes": 10,
+            "what": "Sections 5.1 \"Kernel-level Optimization\" and 7.2 \"Impact of Block Size\".",
+            "look_for": [
+              "The three fused kernels in §5.1 and what each avoids.",
+              "§7.2's trade-off: small blocks hurt GPU efficiency, large blocks waste memory.",
+              "The conclusion that block size 16 is the default."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 30,
+          "files": [
+            {
+              "path": "tests/model/test_paged_edges.py",
+              "action": "create",
+              "purpose": "56 cases that run in a few seconds.",
+              "chunks": [
+                {
+                  "title": "Imports",
+                  "lines": [
+                    1,
+                    14
+                  ],
+                  "code": "\"\"\"Paged == contiguous at every block boundary, after block reuse, and on random workloads.\"\"\"\n\nimport random\nfrom functools import lru_cache\n\nimport pytest\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.scheduler import ContinuousScheduler\nfrom folio.interfaces import SamplingParams\nfrom folio.model.config import tiny_config\nfrom folio.model.loader import random_weights\nfrom folio.model.qwen2 import Qwen2ForCausalLM\nfrom folio.model.runner import BatchedRunner, PagedRunner",
+                  "explain": [
+                    "The engine, both runners and the tiny model."
+                  ]
+                },
+                {
+                  "title": "One model for every case",
+                  "lines": [
+                    17,
+                    22
+                  ],
+                  "code": "@lru_cache(maxsize=1)\ndef tiny_model() -> Qwen2ForCausalLM:\n    \"\"\"Built once for the whole file: the 55 cases share it.\"\"\"\n    model = Qwen2ForCausalLM(tiny_config(), max_positions=256)\n    model.load_state_dict(random_weights(tiny_config()), strict=True)\n    return model.eval()",
+                  "explain": [
+                    "`lru_cache` builds the tiny model once and hands the same one to all 56 cases."
+                  ]
+                },
+                {
+                  "title": "Helpers",
+                  "lines": [
+                    25,
+                    40
+                  ],
+                  "code": "def serve(runner, prompts: list[list[int]], max_tokens: list[int]) -> list[list[int]]:\n    engine = LLMEngine(runner, scheduler=ContinuousScheduler(max_num_seqs=8))\n    for i, (prompt, m) in enumerate(zip(prompts, max_tokens, strict=True)):\n        engine.add_request(f\"r{i}\", prompt, SamplingParams(temperature=0, max_tokens=m))\n    while engine.has_unfinished():\n        engine.step()\n    return [engine.seqs[f\"r{i}\"].output_token_ids for i in range(len(prompts))]\n\n\ndef run_paged(prompts, max_tokens, seed: int | None, runner: PagedRunner | None = None):\n    runner = runner or PagedRunner(tiny_model(), num_blocks=64, seed=seed)\n    return serve(runner, prompts, max_tokens)\n\n\ndef run_contiguous(prompts, max_tokens):\n    return serve(BatchedRunner(tiny_model()), prompts, max_tokens)",
+                  "explain": [
+                    "`run_paged` and `run_contiguous` serve the same requests with the two runners."
+                  ]
+                },
+                {
+                  "title": "Every length from 1 to 33",
+                  "lines": [
+                    43,
+                    47
+                  ],
+                  "code": "@pytest.mark.parametrize(\"n\", range(1, 34))\ndef test_prompt_lengths(n):\n    \"\"\"Prompts ending just before, on and after the 16 and 32 boundaries; decode crosses more.\"\"\"\n    prompt = list(range(10, 10 + n))\n    assert run_paged([prompt], [20], seed=n) == run_contiguous([prompt], [20])",
+                  "explain": [
+                    "Prompts that end just before, on and just after the 16- and 32-token boundaries, each decoding 20 more tokens across further boundaries."
+                  ]
+                },
+                {
+                  "title": "Reused blocks",
+                  "lines": [
+                    50,
+                    56
+                  ],
+                  "code": "def test_block_reuse_reads_no_stale_data():\n    a, b = list(range(1, 31)), list(range(100, 125))\n    runner = PagedRunner(tiny_model(), num_blocks=3)  # exactly A's 3 blocks (30 + 18 tokens)\n    run_paged([a], [18], seed=None, runner=runner)\n    assert runner.allocator.num_free == 3  # A finished and gave its blocks back\n    reused = run_paged([b], [20], seed=None, runner=runner)  # B must use A's old blocks\n    assert reused == run_paged([b], [20], seed=None)  # same as B on a fresh pool",
+                  "explain": [
+                    "A pool of exactly 3 blocks: B can only use A's old blocks, and must still match B on a fresh pool. This is the stale-data bug in real use."
+                  ]
+                },
+                {
+                  "title": "Interleaved tables",
+                  "lines": [
+                    59,
+                    78
+                  ],
+                  "code": "class TableRecorder(PagedRunner):\n    \"\"\"Remembers the longest block table each request had.\"\"\"\n\n    def __init__(self, *args, **kwargs) -> None:\n        super().__init__(*args, **kwargs)\n        self.seen: dict[str, list[int]] = {}\n\n    def execute(self, sched):\n        out = super().execute(sched)\n        for s in sched.seqs:\n            self.seen[s.request_id] = list(s.block_table)\n        return out\n\n\ndef test_interleaved_tables():\n    \"\"\"Two one-token prompts growing in step take turns at the free list.\"\"\"\n    runner = TableRecorder(tiny_model(), num_blocks=8)\n    prompts, max_tokens = [[5], [6]], [40, 40]\n    assert run_paged(prompts, max_tokens, None, runner) == run_contiguous(prompts, max_tokens)\n    assert runner.seen == {\"r0\": [0, 2, 4], \"r1\": [1, 3, 5]}",
+                  "explain": [
+                    "Two one-token prompts grow together, so they take turns at the free list: tables [0, 2, 4] and [1, 3, 5]. Both still match."
+                  ]
+                },
+                {
+                  "title": "The smallest case",
+                  "lines": [
+                    81,
+                    82
+                  ],
+                  "code": "def test_one_token_everything():\n    assert run_paged([[7]], [1], seed=0) == run_contiguous([[7]], [1])",
+                  "explain": [
+                    "A one-token prompt and one output token."
+                  ]
+                },
+                {
+                  "title": "20 random workloads",
+                  "lines": [
+                    85,
+                    92
+                  ],
+                  "code": "@pytest.mark.parametrize(\"seed\", range(20))\ndef test_random_workloads(seed):\n    rng = random.Random(seed)\n    prompts = [\n        [rng.randrange(256) for _ in range(rng.randint(1, 40))] for _ in range(rng.randint(1, 4))\n    ]\n    max_tokens = [rng.randint(1, 40) for _ in prompts]\n    assert run_paged(prompts, max_tokens, seed=seed) == run_contiguous(prompts, max_tokens)",
+                  "explain": [
+                    "1 to 4 requests of random lengths, each seed reproducible."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Paged == contiguous at every block boundary, after block reuse, and on random workloads.\"\"\"\n\nimport random\nfrom functools import lru_cache\n\nimport pytest\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.scheduler import ContinuousScheduler\nfrom folio.interfaces import SamplingParams\nfrom folio.model.config import tiny_config\nfrom folio.model.loader import random_weights\nfrom folio.model.qwen2 import Qwen2ForCausalLM\nfrom folio.model.runner import BatchedRunner, PagedRunner\n\n\n@lru_cache(maxsize=1)\ndef tiny_model() -> Qwen2ForCausalLM:\n    \"\"\"Built once for the whole file: the 55 cases share it.\"\"\"\n    model = Qwen2ForCausalLM(tiny_config(), max_positions=256)\n    model.load_state_dict(random_weights(tiny_config()), strict=True)\n    return model.eval()\n\n\ndef serve(runner, prompts: list[list[int]], max_tokens: list[int]) -> list[list[int]]:\n    engine = LLMEngine(runner, scheduler=ContinuousScheduler(max_num_seqs=8))\n    for i, (prompt, m) in enumerate(zip(prompts, max_tokens, strict=True)):\n        engine.add_request(f\"r{i}\", prompt, SamplingParams(temperature=0, max_tokens=m))\n    while engine.has_unfinished():\n        engine.step()\n    return [engine.seqs[f\"r{i}\"].output_token_ids for i in range(len(prompts))]\n\n\ndef run_paged(prompts, max_tokens, seed: int | None, runner: PagedRunner | None = None):\n    runner = runner or PagedRunner(tiny_model(), num_blocks=64, seed=seed)\n    return serve(runner, prompts, max_tokens)\n\n\ndef run_contiguous(prompts, max_tokens):\n    return serve(BatchedRunner(tiny_model()), prompts, max_tokens)\n\n\n@pytest.mark.parametrize(\"n\", range(1, 34))\ndef test_prompt_lengths(n):\n    \"\"\"Prompts ending just before, on and after the 16 and 32 boundaries; decode crosses more.\"\"\"\n    prompt = list(range(10, 10 + n))\n    assert run_paged([prompt], [20], seed=n) == run_contiguous([prompt], [20])\n\n\ndef test_block_reuse_reads_no_stale_data():\n    a, b = list(range(1, 31)), list(range(100, 125))\n    runner = PagedRunner(tiny_model(), num_blocks=3)  # exactly A's 3 blocks (30 + 18 tokens)\n    run_paged([a], [18], seed=None, runner=runner)\n    assert runner.allocator.num_free == 3  # A finished and gave its blocks back\n    reused = run_paged([b], [20], seed=None, runner=runner)  # B must use A's old blocks\n    assert reused == run_paged([b], [20], seed=None)  # same as B on a fresh pool\n\n\nclass TableRecorder(PagedRunner):\n    \"\"\"Remembers the longest block table each request had.\"\"\"\n\n    def __init__(self, *args, **kwargs) -> None:\n        super().__init__(*args, **kwargs)\n        self.seen: dict[str, list[int]] = {}\n\n    def execute(self, sched):\n        out = super().execute(sched)\n        for s in sched.seqs:\n            self.seen[s.request_id] = list(s.block_table)\n        return out\n\n\ndef test_interleaved_tables():\n    \"\"\"Two one-token prompts growing in step take turns at the free list.\"\"\"\n    runner = TableRecorder(tiny_model(), num_blocks=8)\n    prompts, max_tokens = [[5], [6]], [40, 40]\n    assert run_paged(prompts, max_tokens, None, runner) == run_contiguous(prompts, max_tokens)\n    assert runner.seen == {\"r0\": [0, 2, 4], \"r1\": [1, 3, 5]}\n\n\ndef test_one_token_everything():\n    assert run_paged([[7]], [1], seed=0) == run_contiguous([[7]], [1])\n\n\n@pytest.mark.parametrize(\"seed\", range(20))\ndef test_random_workloads(seed):\n    rng = random.Random(seed)\n    prompts = [\n        [rng.randrange(256) for _ in range(rng.randint(1, 40))] for _ in range(rng.randint(1, 4))\n    ]\n    max_tokens = [rng.randint(1, 40) for _ in prompts]\n    assert run_paged(prompts, max_tokens, seed=seed) == run_contiguous(prompts, max_tokens)\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/model/test_paged_edges.py -q",
+              "explain": "About 4 seconds.",
+              "expect": "56 passed"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/a/W6D5.md`: which of these tests you'd expect to catch an off-by-one in slots_for, and why."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Untracked files:\n  notes/a/W6D5.md\n  tests/model/test_paged_edges.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add notes/a/W6D5.md tests/model/test_paged_edges.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"test(model): paged equals contiguous at block boundaries, on reused blocks and random workloads\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin a/w6d5-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"test(model): paged equals contiguous at block boundaries, on reused blocks and random workloads (A-W6-D5)\" --body \"Adds tests/model/test_paged_edges.py: lengths 1-33, block reuse without stale data, interleaved tables, 20 random workloads.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer B) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "At which sequence length does a sequence first need a second block (block size 16)?",
+              "a": "17 tokens (positions 0–15 fill the first block; position 16 needs the second)."
+            },
+            {
+              "q": "Why did vLLM pick block size 16?",
+              "a": "Smaller blocks mean more, smaller memory reads and longer block tables, which hurts kernel efficiency; larger blocks waste more of each sequence's last block. 16 was measured to be efficient while keeping internal fragmentation small, so it's the default."
+            },
+            {
+              "q": "Which bug does the block-reuse test catch that fresh-pool tests can't?",
+              "a": "Reading beyond seq_len (or untrimmed padding): on a fresh pool those slots are zeros and may barely change results, but reused blocks contain another sequence's real keys and values, so the leak changes outputs."
+            },
+            {
+              "q": "Worst-case KV memory wasted per sequence in Folio at FP16?",
+              "a": "15 slots × 12,288 B = 184,320 B ≈ 180 KiB."
+            },
+            {
+              "label": "Interview",
+              "q": "What are the trade-offs in choosing the KV block size for paged attention?",
+              "a": "Small blocks minimize internal fragmentation (waste in each sequence's last block) and allow finer-grained sharing, but increase block-table size and per-block overhead in kernels, reducing efficiency. Large blocks are efficient to read but waste up to block_size − 1 tokens per sequence. vLLM measured 16 as a good default; Folio uses it too."
+            }
+          ]
         }
       ],
       "deps": {
@@ -9376,6 +9957,7 @@
       }
     },
     {
+      "format": 2,
       "id": "A-W6-D6",
       "track": "A",
       "week": 6,
@@ -9388,103 +9970,109 @@
         "learn_min": 10,
         "build_min": 50
       },
-      "why": "Week 6 builds paged memory from both sides (Track A's tensors, Track B's allocator and tables) plus the benchmark discipline to measure it. They connect for real next week; today you check each half is solid and that the halves agree on the contract: block tables in, slots out.",
-      "resource": {
-        "title": "How to re-run failed tests and maintain state between test runs",
-        "author": "pytest documentation",
-        "type": "docs",
-        "url": "https://docs.pytest.org/en/stable/how-to/cache.html",
-        "locator": "Sections \"Usage\", \"Rerunning only failures or failures first\" and \"Stepwise\".",
-        "minutes": 7,
-        "focus": [
-          "`--lf` (last failed) and `--ff` (failed first).",
-          "`--sw` (stepwise): stop at the first failure and resume from it next time.",
-          "Where the cache lives (.pytest_cache) and why it's gitignored."
-        ],
-        "skip": [
-          "The config.cache API for plugins.",
-          "Inspecting and clearing cache content."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the page and listed its headings (Usage, Rerunning only failures or failures first, …, Stepwise)."
-        }
-      },
-      "integration": {
-        "checklist": [
-          {
-            "id": "merge",
-            "text": "Merge approved Week 6 PRs (squash).",
-            "minutes": 8
-          },
-          {
-            "id": "pull-test",
-            "text": "Pull main, reinstall, `pytest -q && ruff check .` (use `pytest --lf` while fixing failures).",
-            "minutes": 5
-          },
-          {
-            "id": "own",
-            "text": "Run PagedRunner with B's memory-aware scheduler on a branch: sequences get B's block tables (preview of A-W7-D1).",
-            "minutes": 7
-          },
-          {
-            "id": "teach",
-            "text": "Teach-back call (agenda below).",
-            "minutes": 20
-          },
-          {
-            "id": "review",
-            "text": "Review B's memory-aware scheduler (B-W6-D5): do its block tables cover every position you'll write?",
-            "minutes": 10
-          }
-        ],
-        "teach_back": [
-          "**A (6 min):** the paged pool and slot mapping; scatter writes and gather reads; paged == contiguous and the edge cases (15/16/17, reuse).",
-          "**B (6 min):** the OS paging analogy; allocator invariants; block tables and the 48/49 decode rule; the memory-aware scheduler and clean OutOfBlocks.",
-          "**C (6 min):** the benchmark protocol; memory measurement; confidence intervals; the Colab notebook; goodput."
-        ],
-        "cross_review": "A reviews B's memory-aware scheduler, B reviews A's paged edge cases, C reviews A's PagedRunner. Agree in writing (in the PR thread) on the block-table contract before Week 7.",
-        "milestone": "**Week 6 milestone:** A's paged attention produces the same outputs as contiguous; B's block allocator and tables are fully tested (conservation, exhaustion, release); C's benchmark protocol is documented and reproducible on a T4. C tags **v0.6**."
-      },
-      "git": {
-        "branch": "a/w6d6-week6-wrap",
-        "commits": [
-          "docs(notes): add A-W6-D6 week summary"
-        ],
-        "pr_title": "docs(notes): Week 6 summary (A-W6-D6)",
-        "reviewer": "B",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "A-W6-D6 · docs(notes): Week 6 summary",
-          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 6 · Labels: integration"
-        }
-      },
-      "check": [
+      "goal": "Merge every Week 6 PR, run everything on `main`, and agree on the benchmark protocol as a team.",
+      "before": [
+        "Every PR from this week is approved, or nearly. Bring your notes for the teach-back."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "What's the contract between Track B's block manager and Track A's paged runner?",
-          "a": "Every scheduled sequence's block_table lists physical blocks in logical order and covers all positions written this step; A computes slots and gathers from it and never allocates or frees."
-        },
-        {
-          "kind": "why",
-          "q": "Why does `pytest --lf` matter during integration weeks?",
-          "a": "After merging several PRs, a few tests may fail. --lf reruns only those, giving a fast loop while fixing, before the full suite confirms everything is green."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "If B's tables lag one token behind A's writes, which test catches it first?",
-          "a": "FakeModelRunner(check_tables=True) in B's tests, and in Week 7 the paged runner's slot computation (IndexError on a position beyond the table)."
-        },
-        {
-          "kind": "apply",
-          "q": "Which Week 7 day first runs A's paged runner with B's real block tables?",
-          "a": "A-W7-D1 (with B-W6-D5's memory-aware scheduler), followed by the end-to-end token-match test on A-W7-D2."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything merged this week.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         }
       ],
-      "feynman": "In `notes/a/W6D6.md`, explain paged memory end to end, including the half your track didn't build.",
+      "steps": [
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 7,
+          "resource": {
+            "title": "How to re-run failed tests and maintain state between test runs",
+            "author": "pytest documentation",
+            "type": "docs",
+            "url": "https://docs.pytest.org/en/stable/how-to/cache.html",
+            "minutes": 7,
+            "what": "Sections \"Usage\", \"Rerunning only failures or failures first\" and \"Stepwise\".",
+            "look_for": [
+              "`--lf` (last failed) and `--ff` (failed first).",
+              "`--sw` (stepwise): stop at the first failure and resume from it next time.",
+              "Where the cache lives (.pytest_cache) and why it's gitignored."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "merge",
+          "title": "Merge the week and test it together",
+          "minutes": 20,
+          "commands": [
+            {
+              "title": "See which pull requests are still open",
+              "cmd": "gh pr list",
+              "explain": "Lists this week's open PRs. Each one needs green CI and an approval before it can merge."
+            },
+            {
+              "title": "Merge each approved pull request",
+              "cmd": "gh pr merge <number> --squash --delete-branch",
+              "explain": "Replace `<number>` with the PR's number from the list. `--squash` turns the PR into one commit on `main`; `--delete-branch` cleans up. Merge in the order the PRs depend on each other. Merge B's block arithmetic, allocator and block table before A's PagedRunner, and C's PRs in day order (they all touch folio/bench/run.py)."
+            },
+            {
+              "title": "Get the latest code",
+              "cmd": "git switch main\ngit pull",
+              "explain": "Downloads `main` with everyone's merged work.",
+              "expect": "Already up to date. (or a list of the files that changed)"
+            },
+            {
+              "title": "Reinstall",
+              "cmd": "uv pip install -e \".[dev]\"",
+              "explain": "Picks up any new dependencies added this week."
+            },
+            {
+              "title": "Run every test",
+              "cmd": "pytest -q\npytest -q -m model",
+              "explain": "All the fast tests, then the tests that load the real model weights. Everything must pass on `main` before the teach-back.",
+              "expect": "... passed"
+            }
+          ],
+          "md": "**Week 6 milestone:** paged attention gives exactly the contiguous cache's outputs; the allocator and block manager are tested under random load; the benchmark protocol is written and agreed."
+        },
+        {
+          "key": "teach",
+          "title": "Teach-back call",
+          "minutes": 20,
+          "md": "About 6 minutes each.\n\n- **A:** the pool's shape, the slot formula on the 37 → 149 example, and the paged = contiguous evidence (including block reuse).\n- **B:** the OS comparison, the allocator's all-or-nothing rule, the decode growth rule (48 vs 49 tokens) and memory-gated admission.\n- **C:** the 10 protocol rules, the confidence-interval example, and goodput on the 0.95 → 0.70 example."
+        },
+        {
+          "key": "review",
+          "title": "Review a teammate's work",
+          "minutes": 10,
+          "md": "A reviews B's block manager, B reviews C's goodput code, C reviews A's PagedRunner."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "What's the contract between Track B's block manager and Track A's paged runner?",
+              "a": "Every scheduled sequence's block_table lists physical blocks in logical order and covers all positions written this step; A computes slots and gathers from it and never allocates or frees."
+            },
+            {
+              "q": "Why does `pytest --lf` matter during integration weeks?",
+              "a": "After merging several PRs, a few tests may fail. --lf reruns only those, giving a fast loop while fixing, before the full suite confirms everything is green."
+            },
+            {
+              "q": "If B's tables lag one token behind A's writes, which test catches it first?",
+              "a": "FakeModelRunner(check_tables=True) in B's tests, and in Week 7 the paged runner's slot computation (IndexError on a position beyond the table)."
+            },
+            {
+              "q": "Which Week 7 day first runs A's paged runner with B's real block tables?",
+              "a": "A-W7-D1 (with B-W6-D5's memory-aware scheduler), followed by the end-to-end token-match test on A-W7-D2."
+            }
+          ]
+        }
+      ],
       "deps": {
         "needs": [
           {
