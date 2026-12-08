@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Protocol
 
+from folio.engine.block_manager import BlockManager, OutOfBlocks
 from folio.interfaces import SchedulerOutput, Sequence, SequenceStatus
 
 
@@ -119,6 +120,9 @@ class ContinuousScheduler:
     the newcomers; otherwise every running request gets one decode step.
     policy="decode_first": keep decoding while requests run; admit newcomers only when nothing
     runs, or when the first waiting request has waited max_wait_steps decode steps.
+
+    With a block_manager, requests also need KV blocks: a newcomer starts only if its prompt's
+    blocks fit, and every decode step first makes sure each running sequence has room.
     """
 
     def __init__(
@@ -127,6 +131,7 @@ class ContinuousScheduler:
         max_num_batched_tokens: int = 4096,
         policy: str = "prefill_first",
         max_wait_steps: int = 32,
+        block_manager: BlockManager | None = None,
     ) -> None:
         if policy not in ("prefill_first", "decode_first"):
             raise ValueError(f"unknown policy {policy!r}")
@@ -135,6 +140,7 @@ class ContinuousScheduler:
         self.policy = policy
         self.max_wait_steps = max_wait_steps  # decode-first never makes a newcomer wait longer
         self._head_wait = 0  # decode steps the first waiting request has waited with a slot free
+        self.block_manager = block_manager  # None: memory is not limited (Weeks 3-5)
         self.waiting: deque[Sequence] = deque()
         self.running: list[Sequence] = []
         self.capacity_slot_steps = 0
@@ -149,6 +155,7 @@ class ContinuousScheduler:
             out = self._admit(free)
             self._head_wait = 0
         elif self.running:
+            self._reserve_decode_blocks()
             out = SchedulerOutput(
                 self.running[:], is_prefill=False, num_batched_tokens=len(self.running)
             )
@@ -163,6 +170,11 @@ class ContinuousScheduler:
     def _should_admit(self, free: int) -> bool:
         if not self.waiting or free <= 0:
             return False
+        bm = self.block_manager
+        if bm is not None and not bm.can_allocate(self.waiting[0]):
+            if not self.running:  # nothing will ever finish and free memory for it
+                raise OutOfBlocks(f"{self.waiting[0].request_id} needs more blocks than are free")
+            return False  # wait until a running request finishes and frees its blocks
         if self.policy == "prefill_first" or not self.running:
             return True
         return self._head_wait >= self.max_wait_steps  # decode-first, but no starvation
@@ -174,6 +186,10 @@ class ContinuousScheduler:
             n = self.waiting[0].num_tokens
             if admitted and tokens + n > self.max_num_batched_tokens:
                 break  # the first one always fits, so a long prompt can't wait forever
+            if self.block_manager is not None:
+                if not self.block_manager.can_allocate(self.waiting[0]):
+                    break  # first come, first served: nobody overtakes the head of the queue
+                self.block_manager.allocate(self.waiting[0])
             seq = self.waiting.popleft()
             seq.set_status(SequenceStatus.RUNNING)
             admitted.append(seq)
@@ -181,11 +197,24 @@ class ContinuousScheduler:
         self.running += admitted
         return SchedulerOutput(admitted, is_prefill=True, num_batched_tokens=tokens)
 
+    def _reserve_decode_blocks(self) -> None:
+        """Give every running sequence room for this step's token, or change nothing."""
+        bm = self.block_manager
+        if bm is None:
+            return
+        short = [s.request_id for s in self.running if not bm.can_append(s)]
+        if short:  # checked for everyone first, so a failure leaves every table as it was
+            raise OutOfBlocks(f"no free block for {short}; preemption arrives in Week 7")
+        for seq in self.running:
+            bm.may_append(seq)
+
     def finish(self, seq: Sequence) -> None:
         if seq in self.running:
             self.running.remove(seq)
         elif seq in self.waiting:
             self.waiting.remove(seq)
+        if self.block_manager is not None:
+            self.block_manager.free(seq)  # its blocks go back for the next request
 
     @property
     def utilization(self) -> float:
