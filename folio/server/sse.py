@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
 
-from folio.interfaces import EngineClient, SamplingParams
+from folio.interfaces import EngineClient, RequestOutput, SamplingParams
 
 
 def sse_event(payload: dict | str) -> bytes:
@@ -20,20 +21,29 @@ async def completion_stream(
 ) -> AsyncIterator[bytes]:
     """Yield one OpenAI text_completion chunk per engine output, then the [DONE] marker."""
     created = int(time.time())
-    async for out in engine.generate(request_id, prompt, params):
-        chunk = {
-            "id": request_id,
-            "object": "text_completion",
-            "created": created,
-            "model": model,
-            "choices": [
-                {
-                    "index": 0,
-                    "text": out.delta_text,
-                    "logprobs": None,
-                    "finish_reason": out.finish_reason,
-                }
-            ],
-        }
-        yield sse_event(chunk)
+    try:
+        async for out in engine.generate(request_id, prompt, params):
+            yield sse_event(completion_chunk(request_id, created, model, out))
+    except asyncio.CancelledError:
+        # The client disconnected and the server cancelled us: free the request's work.
+        await engine.abort(request_id)
+        raise
     yield sse_event("[DONE]")
+
+
+def completion_chunk(request_id: str, created: int, model: str, out: RequestOutput) -> dict:
+    """One OpenAI text_completion chunk for one engine output."""
+    return {
+        "id": request_id,
+        "object": "text_completion",
+        "created": created,
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "text": out.delta_text,
+                "logprobs": None,
+                "finish_reason": out.finish_reason,
+            }
+        ],
+    }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from typing import Protocol
@@ -60,9 +61,13 @@ async def chat_stream(
 
     yield chunk({"role": "assistant"})
     reason = None
-    async for out in engine.generate(request_id, prompt, params):
-        if out.delta_text:
-            yield chunk({"content": out.delta_text})
-        reason = out.finish_reason
+    try:
+        async for out in engine.generate(request_id, prompt, params):
+            if out.delta_text:
+                yield chunk({"content": out.delta_text})
+            reason = out.finish_reason
+    except asyncio.CancelledError:
+        await engine.abort(request_id)  # the client disconnected
+        raise
     yield chunk({}, reason)
     yield sse_event("[DONE]")
