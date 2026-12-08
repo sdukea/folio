@@ -15,12 +15,23 @@ matplotlib.use("Agg")  # draw to files: no screen needed (CI, Colab)
 import matplotlib.pyplot as plt  # noqa: E402
 
 from folio.bench.results import read_results  # noqa: E402
+from folio.bench.stats import AGG_SCHEMA, metric  # noqa: E402
 
 
 def load(path: str | Path) -> dict:
+    """A results file, or an aggregate of repeats (-agg.json)."""
     if not Path(path).exists():
         raise FileNotFoundError(f"results file not found: {path}")
-    return read_results(path)
+    doc = json.loads(Path(path).read_text())
+    return doc if doc.get("schema") == AGG_SCHEMA else read_results(path)
+
+
+def value(doc: dict, name: str) -> tuple[float, float]:
+    """(value, error bar): an aggregate gives mean and ci95; a single run has no error bar."""
+    if doc.get("schema") == AGG_SCHEMA:
+        m = doc["metrics"][name]
+        return m["mean"], m["ci95"] or 0.0
+    return metric(doc["summary"], name), 0.0
 
 
 def footnote(doc: dict) -> str:
@@ -45,12 +56,13 @@ def progression_chart(entries: list[tuple[str, str]], out: str | Path) -> Path:
     """One bar per stage of the project: throughput (left) and tail TTFT (right)."""
     docs = [(label, load(path)) for label, path in entries]
     labels = [label for label, _ in docs]
-    throughput = [d["summary"]["output_tokens_per_s"] for _, d in docs]
-    ttft_p99 = [d["summary"]["ttft_s"]["p99"] for _, d in docs]
+    throughput, tp_err = zip(*(value(d, "output_tokens_per_s") for _, d in docs), strict=True)
+    ttft_p99, ttft_err = zip(*(value(d, "ttft_s.p99") for _, d in docs), strict=True)
     fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4))
-    left.bar_label(left.bar(labels, throughput), fmt="%.1f")
+    left.bar_label(left.bar(labels, throughput, yerr=tp_err, capsize=4), fmt="%.1f")
     left.set(title="Throughput (higher is better)", ylabel="output tokens / s")
-    right.bar_label(right.bar(labels, ttft_p99, color="tab:orange"), fmt="%.2f")
+    bars = right.bar(labels, ttft_p99, yerr=ttft_err, capsize=4, color="tab:orange")
+    right.bar_label(bars, fmt="%.2f")
     right.set(title="Tail latency (lower is better)", ylabel="TTFT p99 (s)")
     fig.text(0.01, 0.01, footnote(docs[0][1]), fontsize=8, color="gray")
     return save(fig, out)

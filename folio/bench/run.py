@@ -17,6 +17,7 @@ from folio.bench.datasets import length_stats, load_sharegpt, sample
 from folio.bench.env import git_commit
 from folio.bench.loadgen import run_concurrent, run_with_arrivals
 from folio.bench.results import write_results
+from folio.bench.stats import aggregate_repeats
 from folio.bench.traces import burstgpt_workload
 
 
@@ -73,7 +74,9 @@ def run(args: argparse.Namespace, transport=None) -> Path:
         memory = server_memory(args.base_url, transport)
         name = args.name if args.repeats == 1 else f"{args.name}-r{r}"
         paths.append(write_results(name, config, records, duration, workload, args.out_dir, memory))
-    return paths[-1]
+    if args.repeats == 1:
+        return paths[0]
+    return aggregate_repeats(paths, args.name, args.out_dir)  # mean and 95% CI of the repeats
 
 
 def fetch_server_config(base_url: str, transport=None) -> dict:
