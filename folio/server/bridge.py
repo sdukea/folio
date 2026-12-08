@@ -85,3 +85,7 @@ class AsyncEngine:
     async def abort(self, request_id: str) -> None:
         self.pending.append(("abort", request_id))
         self.wake.set()
+
+    def stats(self) -> dict:
+        """The engine's statistics (read-only, so safe to call while a step runs)."""
+        return self.engine.stats()

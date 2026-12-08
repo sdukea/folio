@@ -114,3 +114,10 @@ Decode-first makes newcomers wait ten times longer and saves only a few stalls: 
 one at a time, so it can rarely group several newcomers into one prefill, and every newcomer
 still needs its own 200 ms prefill. **Folio keeps prefill-first as the default.** Shrinking the
 stalls themselves needs chunked prefill: splitting a long prompt across several steps.
+
+### Watching the engine: GET /v1/engine/stats
+
+`engine.stats()` returns how many requests are running, waiting and finished, how many prefill
+and decode steps ran, and the size and duration of the latest step. The server exposes it at
+`GET /v1/engine/stats`; C's sweep waits on it until the server is idle between rates. Polling it
+during a load test shows batches filling as requests arrive and draining as they finish.
