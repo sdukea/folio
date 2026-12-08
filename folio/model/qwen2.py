@@ -8,7 +8,10 @@ import torch
 from torch import nn
 
 from folio.cache.contiguous import ContiguousKVCache
+from folio.cache.store import SeqCacheStore
+from folio.interfaces import AttnMetadata
 from folio.model.attention import Qwen2Attention
+from folio.model.batch import PackedBatch
 from folio.model.config import ModelConfig
 from folio.model.layers import RMSNorm
 from folio.model.loader import load_weights
@@ -37,6 +40,21 @@ class Qwen2DecoderLayer(nn.Module):
     ) -> torch.Tensor:
         attn = self.self_attn(self.input_layernorm(x), cos, sin, cache, layer_idx, positions)
         h = x + attn
+        return h + self.mlp(self.post_attention_layernorm(h))
+
+    def forward_packed(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        meta: AttnMetadata,
+        store: SeqCacheStore,
+        request_ids: list[str],
+        layer_idx: int,
+    ) -> torch.Tensor:
+        """The same layer for a packed batch: attention writes every sequence's cache."""
+        normed = self.input_layernorm(x)
+        h = x + self.self_attn.forward_packed(normed, cos, sin, meta, store, request_ids, layer_idx)
         return h + self.mlp(self.post_attention_layernorm(h))
 
 
@@ -78,6 +96,21 @@ class Qwen2Model(nn.Module):
                 capture.append(x)
         return self.norm(x)
 
+    def forward_packed(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        meta: AttnMetadata,
+        store: SeqCacheStore,
+        request_ids: list[str],
+    ) -> torch.Tensor:
+        """A packed batch through all layers -> hidden states [T, hidden]."""
+        x = self.embed_tokens(input_ids)
+        cos, sin = self.rope_cos[positions], self.rope_sin[positions]
+        for i, layer in enumerate(self.layers):
+            x = layer.forward_packed(x, cos, sin, meta, store, request_ids, i)
+        return self.norm(x)
+
 
 class Qwen2ForCausalLM(nn.Module):
     """The model plus the output step that turns hidden states into scores for every token."""
@@ -104,6 +137,18 @@ class Qwen2ForCausalLM(nn.Module):
         if last_only:
             hidden = hidden[-1:]
         return hidden @ self.model.embed_tokens.weight.T
+
+    def forward_packed(
+        self, batch: PackedBatch, store: SeqCacheStore, request_ids: list[str]
+    ) -> torch.Tensor:
+        """One forward pass for every scheduled sequence -> logits [num_seqs, vocab].
+
+        Only each sequence's last token is scored: that's all choosing the next token needs.
+        """
+        hidden = self.model.forward_packed(
+            batch.input_ids, batch.positions, batch.meta, store, request_ids
+        )
+        return hidden[batch.last_token_index] @ self.model.embed_tokens.weight.T
 
     @classmethod
     def from_pretrained(

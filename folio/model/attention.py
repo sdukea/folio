@@ -7,6 +7,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from folio.cache.contiguous import ContiguousKVCache
+from folio.cache.store import SeqCacheStore
 from folio.interfaces import AttnMetadata
 from folio.model.config import ModelConfig
 from folio.model.masks import packed_causal_mask
@@ -89,17 +90,27 @@ class Qwen2Attention(nn.Module):
         return self.o_proj(self.core(x, cos, sin, cache, layer_idx, positions))
 
     def forward_packed(
-        self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, meta: AttnMetadata
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        meta: AttnMetadata,
+        store: SeqCacheStore | None = None,
+        request_ids: list[str] | None = None,
+        layer_idx: int = 0,
     ) -> torch.Tensor:
         """Prefill several prompts packed in one row, x: [T, hidden] -> [T, hidden].
 
         One set of projections for the whole row; the mask keeps each sequence to itself.
+        With a store, each sequence's keys and values are also saved in its own cache.
         """
         total = x.shape[0]
         q = self.q_proj(x).view(total, self.hq, self.d)
         k = self.k_proj(x).view(total, self.hkv, self.d)
         v = self.v_proj(x).view(total, self.hkv, self.d)
         q, k = apply_rotary(q, k, cos, sin)  # cos/sin follow each token's own position
+        if store is not None:
+            store.write(layer_idx, k, v, meta, request_ids)
         k = repeat_kv(k, self.hq // self.hkv)
         v = repeat_kv(v, self.hq // self.hkv)
         allowed = packed_causal_mask(meta.query_lens, self._positions(meta, x.device))
