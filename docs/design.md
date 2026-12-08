@@ -60,3 +60,26 @@ Sixteen sequences cost only 1.65× the time of one, so throughput rises almost 1
 step is dominated by reading the weights from memory, and that read is shared by the whole
 batch. On the CPU (float32) the step time triples from 1 to 16 sequences, but throughput
 still rises 5× (24 → 125 tokens/s).
+
+### Static vs continuous batching
+
+Eight requests needing 20, 50, 200, 30, 40, 10, 60 and 25 tokens, all arriving at once,
+up to 4 running at a time (`tests/engine/test_compare.py`, fake model, one token per step):
+
+| Policy | Total steps | Mean completion step | Slot utilization |
+|---|---|---|---|
+| One at a time (FIFO) | 435 | 274.4 | — |
+| Static batching | 260 | 154.4 | 41.8% |
+| Continuous batching | 204 | 74.0 | — |
+
+Continuous batching refills a slot the step after a request finishes, so short requests
+never wait for the longest member of a group: mean completion drops by more than half.
+
+**It can take more steps in total.** With 2 slots and requests of 10, 1, 1 and 1 tokens,
+static batching takes 11 steps and continuous takes 12, because each newcomer's prefill step
+pauses the running request. But the mean completion falls from 8.25 to 4.5 steps: three users
+get their answer almost at once instead of waiting for the long one. Users feel completion
+time, not total steps.
+
+The real scheduler matches the simulator (`folio/engine/sim.py`) step for step on workload_8
+and on 50 random workloads.
