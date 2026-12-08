@@ -4,7 +4,7 @@ import pytest
 
 from folio.engine.engine import LLMEngine
 from folio.engine.fake_runner import FakeModelRunner
-from folio.engine.scheduler import FIFOScheduler, StaticBatchScheduler
+from folio.engine.scheduler import ContinuousScheduler, FIFOScheduler, StaticBatchScheduler
 from folio.interfaces import SamplingParams
 
 MAX_TOKENS_8 = [20, 50, 200, 30, 40, 10, 60, 25]  # eight requests of very different lengths
@@ -12,6 +12,7 @@ MAX_TOKENS_8 = [20, 50, 200, 30, 40, 10, 60, 25]  # eight requests of very diffe
 SCHEDULERS = {
     "fifo": FIFOScheduler,
     "static": lambda: StaticBatchScheduler(max_batch_size=4),
+    "continuous": lambda: ContinuousScheduler(max_num_seqs=4),
 }
 
 
