@@ -66,11 +66,13 @@ def run(args: argparse.Namespace, transport=None) -> Path:
     config["git_commit"] = git_commit()  # the exact code that produced these numbers
     paths = []
     for r in range(1, args.repeats + 1):  # same workload and arrival times every repeat
+        server_memory(args.base_url, transport, reset=True)  # peaks count from here
         records, duration = asyncio.run(
             run_with_arrivals(args.base_url, payloads, times, transport=transport)
         )
+        memory = server_memory(args.base_url, transport)
         name = args.name if args.repeats == 1 else f"{args.name}-r{r}"
-        paths.append(write_results(name, config, records, duration, workload, args.out_dir))
+        paths.append(write_results(name, config, records, duration, workload, args.out_dir, memory))
     return paths[-1]
 
 
@@ -83,6 +85,20 @@ def fetch_server_config(base_url: str, transport=None) -> dict:
             return r.json() if r.status_code == 200 else {}
 
     return asyncio.run(get())
+
+
+def server_memory(base_url: str, transport=None, reset: bool = False) -> dict:
+    """The server's memory snapshot (reset=True restarts its peaks first); {} if unsupported."""
+
+    async def call() -> dict:
+        async with httpx.AsyncClient(base_url=base_url, transport=transport) as client:
+            if reset:
+                r = await client.post("/v1/engine/memory/reset")
+            else:
+                r = await client.get("/v1/engine/memory")
+            return r.json() if r.status_code == 200 else {}
+
+    return asyncio.run(call())
 
 
 def main(argv: list[str] | None = None) -> Path:

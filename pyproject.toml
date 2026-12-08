@@ -18,6 +18,7 @@ dependencies = [
     "fastapi",
     "uvicorn",
     "httpx",
+    "psutil",
     "matplotlib",  # charts (folio/bench/plots.py)
 ]
 

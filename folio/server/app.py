@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
+from folio.bench.memory import MemoryMonitor
 from folio.interfaces import EngineClient
 from folio.server.chat import ChatRenderer, PlainRenderer, Renderer, chat_stream
 from folio.server.fake_engine import FakeEngine
@@ -48,6 +49,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.memory.start()
         if hasattr(engine, "start"):
             await engine.start()
         try:
@@ -55,9 +57,11 @@ def create_app(
         finally:
             if hasattr(engine, "stop"):
                 await engine.stop()
+            app.state.memory.stop()
 
     app = FastAPI(title="Folio", version="0.3.0", lifespan=lifespan)
     app.state.engine = engine
+    app.state.memory = MemoryMonitor()
     tokenizer = getattr(engine, "tokenizer", None)
     if count_tokens is None:
         count_tokens = (lambda t: len(tokenizer.encode(t))) if tokenizer else count_words
@@ -74,6 +78,17 @@ def create_app(
         if not hasattr(app.state.engine, "stats"):
             raise HTTPException(status_code=404, detail="this engine has no statistics")
         return app.state.engine.stats()
+
+    @app.get("/v1/engine/memory")
+    async def engine_memory() -> dict:
+        """The server's memory now and at its peak since the last reset, in bytes."""
+        return app.state.memory.snapshot()
+
+    @app.post("/v1/engine/memory/reset")
+    async def engine_memory_reset() -> dict:
+        """Start a new peak measurement: a benchmark calls this before it starts."""
+        app.state.memory.reset()
+        return app.state.memory.snapshot()
 
     @app.get("/v1/engine/config")
     async def engine_config() -> dict:

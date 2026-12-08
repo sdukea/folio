@@ -20,6 +20,7 @@ def write_results(
     duration_s: float,
     workload: dict | None = None,
     out_dir: str | Path = "results",
+    memory: dict | None = None,
 ) -> Path:
     """Write results/<name>.json (small, committed) and results/raw/<name>.json (every request)."""
     out_dir = Path(out_dir)
@@ -31,6 +32,7 @@ def write_results(
         "environment": environment(),  # which machine produced them
         "workload": workload or {},
         "summary": summarize(records, duration_s),
+        "memory": memory or {},  # the server's memory during the run, if it reports it
     }
     (out_dir / "raw").mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{name}.json"
