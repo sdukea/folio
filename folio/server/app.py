@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
@@ -25,7 +26,7 @@ from folio.server.sse import completion_stream
 
 
 def count_words(text: str) -> int:
-    """Stand-in token counter until the real tokenizer is connected in Week 3."""
+    """Stand-in token counter for engines without a tokenizer (the FakeEngine)."""
     return len(text.split())
 
 
@@ -33,14 +34,32 @@ def create_app(
     engine: EngineClient | None = None,
     *,
     fake: bool = False,
-    count_tokens: Callable[[str], int] = count_words,
+    count_tokens: Callable[[str], int] | None = None,
     renderer: Renderer | None = None,
 ) -> FastAPI:
-    """Build the API. fake=True uses FakeEngine; engine= plugs in any EngineClient."""
+    """Build the API. fake=True uses FakeEngine; engine= plugs in any EngineClient.
+
+    If the engine has start() and stop() (like AsyncEngine), they run with the server.
+    """
     if engine is None and not fake:
         raise ValueError("pass an engine, or fake=True")
-    app = FastAPI(title="Folio", version="0.1.0")
-    app.state.engine = engine if engine is not None else FakeEngine()
+    engine = engine if engine is not None else FakeEngine()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if hasattr(engine, "start"):
+            await engine.start()
+        try:
+            yield  # the server handles requests while we're paused here
+        finally:
+            if hasattr(engine, "stop"):
+                await engine.stop()
+
+    app = FastAPI(title="Folio", version="0.3.0", lifespan=lifespan)
+    app.state.engine = engine
+    tokenizer = getattr(engine, "tokenizer", None)
+    if count_tokens is None:
+        count_tokens = (lambda t: len(tokenizer.encode(t))) if tokenizer else count_words
     app.state.count_tokens = count_tokens
     app.state.renderer = renderer or (PlainRenderer() if fake else ChatRenderer())
 
