@@ -69,3 +69,24 @@ async def run_concurrent(
 def endpoint(payload: dict) -> str:
     """Chat payloads have messages; completion payloads have a prompt."""
     return "/v1/chat/completions" if "messages" in payload else "/v1/completions"
+
+
+async def run_with_arrivals(
+    base_url: str, payloads: list[dict], times: list[float], transport=None
+) -> tuple[list[RequestRecord], float]:
+    """Open loop: start request i at times[i], however busy the server is.
+
+    Returns the records and the run's duration (from the start to the last response).
+    """
+    limits = httpx.Limits(max_connections=len(payloads) + 8)
+    async with httpx.AsyncClient(
+        base_url=base_url, transport=transport, timeout=600, limits=limits
+    ) as client:
+        start = time.perf_counter()
+
+        async def one(i: int, payload: dict) -> RequestRecord:
+            await asyncio.sleep(max(0.0, start + times[i] - time.perf_counter()))
+            return await send_request(client, endpoint(payload), payload, f"req-{i}")
+
+        records = await asyncio.gather(*(one(i, p) for i, p in enumerate(payloads)))
+        return records, time.perf_counter() - start
