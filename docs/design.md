@@ -121,3 +121,24 @@ stalls themselves needs chunked prefill: splitting a long prompt across several 
 and decode steps ran, and the size and duration of the latest step. The server exposes it at
 `GET /v1/engine/stats`; C's sweep waits on it until the server is idle between rates. Polling it
 during a load test shows batches filling as requests arrive and draining as they finish.
+
+## Paged KV memory
+
+### Paging, borrowed from operating systems
+
+The KV cache is managed the way an operating system manages RAM (vLLM's PagedAttention paper
+makes the same comparison):
+
+| Operating system | Folio |
+|---|---|
+| Physical memory, cut into pages | The KV pool, cut into blocks of 16 tokens |
+| A process | A sequence (one request) |
+| A virtual page | A logical block: positions 0-15 are block 0, 16-31 block 1, ... |
+| The page table | The block table: logical block i lives in physical block `table[i]` |
+| The free list of pages | `BlockAllocator`'s free list |
+| Allocating on demand when memory is touched | Adding a block when a sequence's next token needs one |
+| Swapping pages to disk | Preemption: recompute or swap a sequence's KV (Week 7) |
+
+Where the analogy ends: there is no hardware doing the translation (Folio computes each
+token's slot itself, `slot = table[pos // 16] * 16 + pos % 16`), every block is the same size
+so there is no fragmentation between blocks, and a sequence only ever grows at its end.
