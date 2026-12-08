@@ -36,6 +36,7 @@ def create_app(
     fake: bool = False,
     count_tokens: Callable[[str], int] | None = None,
     renderer: Renderer | None = None,
+    server_config: dict | None = None,
 ) -> FastAPI:
     """Build the API. fake=True uses FakeEngine; engine= plugs in any EngineClient.
 
@@ -66,6 +67,11 @@ def create_app(
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok", "engine": type(app.state.engine).__name__}
+
+    @app.get("/v1/engine/config")
+    async def engine_config() -> dict:
+        """How this server was started, so every benchmark result can record it."""
+        return server_config or {"engine": type(app.state.engine).__name__}
 
     @app.post("/v1/completions", response_model=None)
     async def completions(req: CompletionRequest) -> CompletionResponse | StreamingResponse:

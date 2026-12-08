@@ -10,6 +10,8 @@ import argparse
 import asyncio
 from pathlib import Path
 
+import httpx
+
 from folio.bench.arrivals import arrival_times
 from folio.bench.datasets import length_stats, load_sharegpt, sample
 from folio.bench.loadgen import run_concurrent, run_with_arrivals
@@ -61,7 +63,19 @@ def run(args: argparse.Namespace, transport=None) -> Path:
         run_with_arrivals(args.base_url, payloads, times, transport=transport)
     )
     config = {k: v for k, v in vars(args).items() if k != "out_dir"}
+    config["server"] = fetch_server_config(args.base_url, transport)
     return write_results(args.name, config, records, duration, workload, out_dir=args.out_dir)
+
+
+def fetch_server_config(base_url: str, transport=None) -> dict:
+    """Ask the server how it was started (GET /v1/engine/config); {} if it can't say."""
+
+    async def get() -> dict:
+        async with httpx.AsyncClient(base_url=base_url, transport=transport) as client:
+            r = await client.get("/v1/engine/config")
+            return r.json() if r.status_code == 200 else {}
+
+    return asyncio.run(get())
 
 
 def main(argv: list[str] | None = None) -> Path:
