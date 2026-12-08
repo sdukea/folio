@@ -1,0 +1,68 @@
+"""Run one benchmark against an OpenAI-compatible server and write a results file.
+
+Run: python -m folio.bench.run --name kv-cache-rate0.5 --n 30 --rate 0.5
+The server must already be running (python -m folio.server).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from pathlib import Path
+
+from folio.bench.arrivals import arrival_times
+from folio.bench.datasets import length_stats, load_sharegpt, sample
+from folio.bench.loadgen import run_concurrent, run_with_arrivals
+from folio.bench.results import write_results
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--base-url", default="http://localhost:8000")
+    ap.add_argument("--name", required=True, help="results file name, e.g. kv-cache-rate0.5")
+    ap.add_argument("--n", type=int, default=30, help="number of requests")
+    ap.add_argument(
+        "--rate", type=float, default=0.5, help="requests per second; inf = all at once"
+    )
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--burstiness", type=float, default=1.0)
+    ap.add_argument("--max-tokens-cap", type=int, default=64, help="keeps runs short on laptops")
+    ap.add_argument("--synthetic", action="store_true", help="fixed prompts instead of ShareGPT")
+    ap.add_argument("--warmup", type=int, default=3, help="requests sent first and not recorded")
+    ap.add_argument("--out-dir", default="results")
+    return ap.parse_args(argv)
+
+
+def build_payloads(args: argparse.Namespace) -> tuple[list[dict], dict]:
+    """The requests to send, and a description of the workload for the results file."""
+    if args.synthetic:
+        payload = {"model": "folio", "prompt": "word " * 128, "max_tokens": args.max_tokens_cap}
+        return [payload] * args.n, {"synthetic": True, "max_tokens": args.max_tokens_cap}
+    picked = sample(load_sharegpt(), args.n, seed=args.seed)
+    payloads = [
+        {"model": "folio", "prompt": r.prompt, "max_tokens": min(r.max_tokens, args.max_tokens_cap)}
+        for r in picked
+    ]
+    return payloads, {"dataset": "sharegpt", **length_stats(picked)}
+
+
+def run(args: argparse.Namespace, transport=None) -> Path:
+    payloads, workload = build_payloads(args)
+    times = arrival_times(len(payloads), args.rate, seed=args.seed, burstiness=args.burstiness)
+    if args.warmup:  # wake the server up: the first requests pay one-off costs
+        asyncio.run(run_concurrent(args.base_url, payloads[: args.warmup], 1, transport))
+    records, duration = asyncio.run(
+        run_with_arrivals(args.base_url, payloads, times, transport=transport)
+    )
+    config = {k: v for k, v in vars(args).items() if k != "out_dir"}
+    return write_results(args.name, config, records, duration, workload, out_dir=args.out_dir)
+
+
+def main(argv: list[str] | None = None) -> Path:
+    path = run(parse_args(argv))
+    print(f"wrote {path}")
+    return path
+
+
+if __name__ == "__main__":
+    main()
