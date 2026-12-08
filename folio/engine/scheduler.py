@@ -53,8 +53,9 @@ class StaticBatchScheduler:
     Tracks how many batch slots did useful work, to show how much static batching wastes.
     """
 
-    def __init__(self, max_batch_size: int = 4) -> None:
+    def __init__(self, max_batch_size: int = 4, max_num_batched_tokens: int = 4096) -> None:
         self.max_batch_size = max_batch_size
+        self.max_num_batched_tokens = max_num_batched_tokens  # the most tokens one step may hold
         self.waiting: deque[Sequence] = deque()
         self.running: list[Sequence] = []
         self.capacity_slot_steps = 0  # max_batch_size slots offered in every step
@@ -69,8 +70,7 @@ class StaticBatchScheduler:
                 self.running[:], is_prefill=False, num_batched_tokens=len(self.running)
             )
         elif self.waiting:  # start the next group with one prefill step
-            size = min(self.max_batch_size, len(self.waiting))
-            group = [self.waiting.popleft() for _ in range(size)]
+            group = self._next_group()
             for seq in group:
                 seq.set_status(SequenceStatus.RUNNING)
             self.running = group
@@ -82,6 +82,21 @@ class StaticBatchScheduler:
         self.capacity_slot_steps += self.max_batch_size
         self.useful_slot_steps += len(out.seqs)
         return out
+
+    def _next_group(self) -> list[Sequence]:
+        """Take waiting requests in order while both the seat and the token budget allow.
+
+        The first request is always taken, even if its prompt alone exceeds the budget,
+        so a long prompt can never be stuck forever.
+        """
+        group, tokens = [], 0
+        while self.waiting and len(group) < self.max_batch_size:
+            n = self.waiting[0].num_tokens
+            if group and tokens + n > self.max_num_batched_tokens:
+                break
+            group.append(self.waiting.popleft())
+            tokens += n
+        return group
 
     def finish(self, seq: Sequence) -> None:
         if seq in self.running:
