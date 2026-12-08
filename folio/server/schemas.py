@@ -19,6 +19,10 @@ def normalize_stop(stop: str | list[str] | None) -> tuple[str, ...]:
     return tuple(stop)
 
 
+class StreamOptions(BaseModel):
+    include_usage: bool = False  # send a final chunk with token counts (OpenAI's option)
+
+
 class CompletionRequest(BaseModel):
     """The body of POST /v1/completions. Pydantic rejects bad values with HTTP 422."""
 
@@ -29,6 +33,7 @@ class CompletionRequest(BaseModel):
     top_p: float = Field(1.0, gt=0.0, le=1.0)
     stop: str | list[str] | None = None
     stream: bool = False
+    stream_options: StreamOptions | None = None
     seed: int | None = None
     n: int = Field(1, ge=1, le=1)  # Folio returns one choice per request
 
@@ -79,6 +84,7 @@ class ChatCompletionRequest(BaseModel):
     top_p: float = Field(1.0, gt=0.0, le=1.0)
     stop: str | list[str] | None = None
     stream: bool = False
+    stream_options: StreamOptions | None = None
     seed: int | None = None
 
     def to_sampling_params(self) -> SamplingParams:
