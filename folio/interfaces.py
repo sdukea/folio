@@ -155,6 +155,7 @@ class AttnMetadata:
     seq_lens: torch.Tensor  # int32 [num_seqs]: each sequence's length after this step
     query_lens: torch.Tensor  # int32 [num_seqs]: tokens each sequence adds this step
     cu_query_lens: torch.Tensor  # int32 [num_seqs + 1]: where each sequence starts in the row
+    slot_mapping: torch.Tensor | None = None  # int64 [T]: each new token's slot in the paged pool
 
 
 @runtime_checkable
