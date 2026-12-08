@@ -28,13 +28,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from tokenizers import Tokenizer
 
+from folio.bench.datasets import is_valid
+
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "raw"
 OUT = ROOT / "data" / "processed"
 TOKENIZER = ROOT / "models" / "Qwen2.5-0.5B-Instruct" / "tokenizer.json"
 
 # Same length filter as vLLM's ShareGPT benchmark: keeps requests that fit a small edge model.
-MIN_LEN, MAX_PROMPT, MAX_TOTAL = 4, 1024, 2048
 SEED, SAMPLE_SIZE = 0, 1000
 
 
@@ -68,7 +69,7 @@ def sharegpt(tok: Tokenizer) -> dict:
     rows = [
         {"id": cid, "prompt": p, "prompt_len": pl, "output_len": ol}
         for (cid, p, _), pl, ol in zip(pairs, p_lens, o_lens, strict=True)
-        if pl >= MIN_LEN and ol >= MIN_LEN and pl <= MAX_PROMPT and pl + ol <= MAX_TOTAL
+        if is_valid(pl, ol)
     ]
     with open(OUT / "sharegpt.jsonl", "w") as f:
         for r in rows:
