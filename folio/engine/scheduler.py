@@ -3,8 +3,19 @@
 from __future__ import annotations
 
 from collections import deque
+from typing import Protocol
 
 from folio.interfaces import SchedulerOutput, Sequence, SequenceStatus
+
+
+class Scheduler(Protocol):
+    """What the engine needs from any scheduler."""
+
+    def add(self, seq: Sequence) -> None: ...
+
+    def schedule(self) -> SchedulerOutput | None: ...
+
+    def finish(self, seq: Sequence) -> None: ...
 
 
 class FIFOScheduler:
@@ -34,3 +45,53 @@ class FIFOScheduler:
             self.running.remove(seq)
         elif seq in self.waiting:
             self.waiting.remove(seq)
+
+
+class StaticBatchScheduler:
+    """Run a group of up to max_batch_size requests until all of them finish, then the next group.
+
+    Tracks how many batch slots did useful work, to show how much static batching wastes.
+    """
+
+    def __init__(self, max_batch_size: int = 4) -> None:
+        self.max_batch_size = max_batch_size
+        self.waiting: deque[Sequence] = deque()
+        self.running: list[Sequence] = []
+        self.capacity_slot_steps = 0  # max_batch_size slots offered in every step
+        self.useful_slot_steps = 0  # slots that actually produced a token
+
+    def add(self, seq: Sequence) -> None:
+        self.waiting.append(seq)
+
+    def schedule(self) -> SchedulerOutput | None:
+        if self.running:  # the group is still going: one decode step for everyone left
+            out = SchedulerOutput(
+                self.running[:], is_prefill=False, num_batched_tokens=len(self.running)
+            )
+        elif self.waiting:  # start the next group with one prefill step
+            size = min(self.max_batch_size, len(self.waiting))
+            group = [self.waiting.popleft() for _ in range(size)]
+            for seq in group:
+                seq.set_status(SequenceStatus.RUNNING)
+            self.running = group
+            out = SchedulerOutput(
+                group[:], is_prefill=True, num_batched_tokens=sum(s.num_tokens for s in group)
+            )
+        else:
+            return None
+        self.capacity_slot_steps += self.max_batch_size
+        self.useful_slot_steps += len(out.seqs)
+        return out
+
+    def finish(self, seq: Sequence) -> None:
+        if seq in self.running:
+            self.running.remove(seq)
+        elif seq in self.waiting:
+            self.waiting.remove(seq)
+
+    @property
+    def utilization(self) -> float:
+        """Useful slot-steps / offered slot-steps: 1.0 means no slot was ever idle."""
+        return (
+            self.useful_slot_steps / self.capacity_slot_steps if self.capacity_slot_steps else 0.0
+        )

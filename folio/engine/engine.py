@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from folio.engine.scheduler import FIFOScheduler
+from folio.engine.scheduler import FIFOScheduler, Scheduler
 from folio.engine.stop import StopChecker
 from folio.interfaces import ModelRunner, RequestOutput, SamplingParams, Sequence, SequenceStatus
 
@@ -21,11 +21,15 @@ class LLMEngine:
     """Implements the Engine protocol: add requests, then call step() until done."""
 
     def __init__(
-        self, runner: ModelRunner, detokenize: Callable[[list[int]], str] | None = None
+        self,
+        runner: ModelRunner,
+        detokenize: Callable[[list[int]], str] | None = None,
+        *,
+        scheduler: Scheduler | None = None,
     ) -> None:
         self.runner = runner
         self.detokenize = detokenize or placeholder_detokenize
-        self.scheduler = FIFOScheduler()
+        self.scheduler = scheduler or FIFOScheduler()
         self.seqs: dict[str, Sequence] = {}
         self._aborted: list[Sequence] = []  # final outputs to report on the next step
         self._stops: dict[str, StopChecker] = {}
