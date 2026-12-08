@@ -41,6 +41,7 @@ class LLMEngine:
         self._stops: dict[str, StopChecker] = {}
         self._detoks: dict[str, IncrementalDetokenizer] = {}
         self.timeline: list[StepRecord] = []  # one record per forward pass
+        self._last_step_s = 0.0
 
     def add_request(
         self,
@@ -64,8 +65,10 @@ class LLMEngine:
         sched = self.scheduler.schedule()
         if sched is None:
             return outputs
+        started = self.clock()
         tokens = self.runner.execute(sched)
         now = self.clock()
+        self._last_step_s = now - started
         for seq, token in zip(sched.seqs, tokens, strict=True):
             seq.append_token(token)
             seq.token_times.append(now)
@@ -101,6 +104,20 @@ class LLMEngine:
         seq.finish_time = self.clock()
         self._release(seq)
         self._aborted.append(seq)
+
+    def stats(self) -> dict[str, int | float]:
+        """A snapshot for monitoring: queue sizes, step counts, and the latest step."""
+        last = self.timeline[-1] if self.timeline else None
+        return {
+            "running": len(self.scheduler.running),
+            "waiting": len(self.scheduler.waiting),
+            "finished": sum(1 for s in self.seqs.values() if s.is_finished),
+            "steps": len(self.timeline),
+            "prefill_steps": sum(1 for r in self.timeline if r.kind == "P"),
+            "decode_steps": sum(1 for r in self.timeline if r.kind == "D"),
+            "last_batch_size": len(last.request_ids) if last else 0,
+            "last_step_s": self._last_step_s,
+        }
 
     def has_unfinished(self) -> bool:
         return bool(self._aborted) or any(not s.is_finished for s in self.seqs.values())

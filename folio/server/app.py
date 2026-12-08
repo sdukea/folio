@@ -6,7 +6,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 from folio.interfaces import EngineClient
@@ -67,6 +67,13 @@ def create_app(
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok", "engine": type(app.state.engine).__name__}
+
+    @app.get("/v1/engine/stats")
+    async def engine_stats() -> dict:
+        """Live engine numbers: how many requests run and wait, and how big the last step was."""
+        if not hasattr(app.state.engine, "stats"):
+            raise HTTPException(status_code=404, detail="this engine has no statistics")
+        return app.state.engine.stats()
 
     @app.get("/v1/engine/config")
     async def engine_config() -> dict:
