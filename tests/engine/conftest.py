@@ -13,6 +13,7 @@ SCHEDULERS = {
     "fifo": FIFOScheduler,
     "static": lambda: StaticBatchScheduler(max_batch_size=4),
     "continuous": lambda: ContinuousScheduler(max_num_seqs=4),
+    "continuous-decode-first": lambda: ContinuousScheduler(max_num_seqs=4, policy="decode_first"),
 }
 
 
