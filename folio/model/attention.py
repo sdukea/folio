@@ -99,10 +99,11 @@ class Qwen2Attention(nn.Module):
         request_ids: list[str] | None = None,
         layer_idx: int = 0,
     ) -> torch.Tensor:
-        """Prefill several prompts packed in one row, x: [T, hidden] -> [T, hidden].
+        """Attention for a packed batch, x: [T, hidden] -> [T, hidden].
 
-        One set of projections for the whole row; the mask keeps each sequence to itself.
-        With a store, each sequence's keys and values are also saved in its own cache.
+        Prefill: several prompts in one row; the mask keeps each sequence to itself.
+        Decode: one new token per sequence, each attending to its own cached history.
+        With a store, every sequence's new keys and values are saved in its own cache.
         """
         total = x.shape[0]
         q = self.q_proj(x).view(total, self.hq, self.d)
@@ -111,11 +112,33 @@ class Qwen2Attention(nn.Module):
         q, k = apply_rotary(q, k, cos, sin)  # cos/sin follow each token's own position
         if store is not None:
             store.write(layer_idx, k, v, meta, request_ids)
-        k = repeat_kv(k, self.hq // self.hkv)
-        v = repeat_kv(v, self.hq // self.hkv)
-        allowed = packed_causal_mask(meta.query_lens, self._positions(meta, x.device))
-        out = self._sdpa(q, k, v, ~allowed)  # our masks mark blocked positions with True
+        if meta.is_prefill:
+            k = repeat_kv(k, self.hq // self.hkv)
+            v = repeat_kv(v, self.hq // self.hkv)
+            allowed = packed_causal_mask(meta.query_lens, self._positions(meta, x.device))
+            out = self._sdpa(q, k, v, ~allowed)  # our masks mark blocked positions with True
+        else:
+            out = self._decode_packed(q, meta, store, request_ids, layer_idx)
         return self.o_proj(out.reshape(total, self.hq * self.d))
+
+    def _decode_packed(
+        self,
+        q: torch.Tensor,
+        meta: AttnMetadata,
+        store: SeqCacheStore,
+        request_ids: list[str],
+        layer_idx: int,
+    ) -> torch.Tensor:
+        """Each sequence's one query attends to that sequence's whole cache. q: [N, Hq, d]."""
+        outs = []
+        for i, rid in enumerate(request_ids):
+            length = int(meta.seq_lens[i])
+            k, v = store.read(layer_idx, rid, length)  # every key so far, including the new one
+            k = repeat_kv(k, self.hq // self.hkv)
+            v = repeat_kv(v, self.hq // self.hkv)
+            see_all = torch.zeros(1, length, dtype=torch.bool, device=q.device)  # nothing blocked
+            outs.append(self._sdpa(q[i : i + 1], k, v, see_all))
+        return torch.cat(outs)
 
     @staticmethod
     def _positions(meta: AttnMetadata, device: torch.device) -> torch.Tensor:
