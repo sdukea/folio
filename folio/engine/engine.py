@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
+from folio.engine.detok import IncrementalDetokenizer
 from folio.engine.scheduler import FIFOScheduler, Scheduler
 from folio.engine.stop import StopChecker
 from folio.interfaces import ModelRunner, RequestOutput, SamplingParams, Sequence, SequenceStatus
@@ -26,13 +27,16 @@ class LLMEngine:
         detokenize: Callable[[list[int]], str] | None = None,
         *,
         scheduler: Scheduler | None = None,
+        tokenizer=None,
     ) -> None:
         self.runner = runner
         self.detokenize = detokenize or placeholder_detokenize
+        self.tokenizer = tokenizer  # if given, real text is streamed instead of placeholders
         self.scheduler = scheduler or FIFOScheduler()
         self.seqs: dict[str, Sequence] = {}
         self._aborted: list[Sequence] = []  # final outputs to report on the next step
         self._stops: dict[str, StopChecker] = {}
+        self._detoks: dict[str, IncrementalDetokenizer] = {}
 
     def add_request(
         self,
@@ -46,6 +50,8 @@ class LLMEngine:
             seq.arrival_time = arrival_time
         self.seqs[request_id] = seq
         self._stops[request_id] = StopChecker(params)
+        if self.tokenizer is not None:
+            self._detoks[request_id] = IncrementalDetokenizer(self.tokenizer, seq.prompt_token_ids)
         self.scheduler.add(seq)
 
     def step(self) -> list[RequestOutput]:
@@ -62,7 +68,8 @@ class LLMEngine:
             if seq.first_token_time is None:
                 seq.first_token_time = now
             checker = self._stops[seq.request_id]
-            text, finish = checker.update(token, self.detokenize([token]), seq.num_output_tokens)
+            token_text = self._token_text(seq, token)
+            text, finish = checker.update(token, token_text, seq.num_output_tokens)
             if finish is None:
                 outputs.append(RequestOutput(seq.request_id, [token], text, False))
                 continue
@@ -84,6 +91,10 @@ class LLMEngine:
 
     def has_unfinished(self) -> bool:
         return bool(self._aborted) or any(not s.is_finished for s in self.seqs.values())
+
+    def _token_text(self, seq: Sequence, token: int) -> str:
+        detok = self._detoks.get(seq.request_id)
+        return detok.add(token) if detok else self.detokenize([token])
 
     def _final(self, seq: Sequence, reason: str) -> RequestOutput:
         return RequestOutput(seq.request_id, [], "", finished=True, finish_reason=reason)
