@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from folio.cache.contiguous import ContiguousKVCache
 from folio.model.config import ModelConfig
 from folio.model.rope import apply_rotary
 
@@ -13,6 +14,16 @@ from folio.model.rope import apply_rotary
 def repeat_kv(x: torch.Tensor, n_rep: int) -> torch.Tensor:
     """[T, Hkv, d] -> [T, Hkv * n_rep, d], grouped: KV head i serves n_rep query heads in a row."""
     return x if n_rep == 1 else x.repeat_interleave(n_rep, dim=1)
+
+
+def causal_mask_from_positions(positions: torch.Tensor, total: int) -> torch.Tensor:
+    """[T_new, total] bool: True where key s comes after query t's position (blocked).
+
+    A prefill (positions 0..T-1) gives the usual upper triangle; a single decode token at the
+    last position may see every key, so its row is all False.
+    """
+    keys = torch.arange(total, device=positions.device)
+    return keys[None, :] > positions[:, None]
 
 
 class Qwen2Attention(nn.Module):
@@ -30,36 +41,69 @@ class Qwen2Attention(nn.Module):
         self.v_proj = nn.Linear(h, self.hkv * self.d, bias=True)
         self.o_proj = nn.Linear(self.hq * self.d, h, bias=False)
 
-    def core(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        """x: [T, hidden] -> every head's output side by side, [T, Hq * d], before o_proj."""
+    def core(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        cache: ContiguousKVCache | None = None,
+        layer_idx: int = 0,
+        positions: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """x: [T, hidden] -> every head's output side by side, [T, Hq * d], before o_proj.
+
+        With a cache, the new keys and values are stored at their positions, and attention
+        reads every key from position 0 to the newest one.
+        """
         seq_len = x.shape[0]
         q = self.q_proj(x).view(seq_len, self.hq, self.d)
         k = self.k_proj(x).view(seq_len, self.hkv, self.d)
         v = self.v_proj(x).view(seq_len, self.hkv, self.d)
         q, k = apply_rotary(q, k, cos, sin)
+        mask = None  # None means the plain causal triangle
+        if cache is not None:
+            cache.write(layer_idx, k, v, start=int(positions[0]))
+            total = int(positions[-1]) + 1
+            k, v = cache.read(layer_idx, total)  # every key and value so far
+            mask = causal_mask_from_positions(positions, total)
         k = repeat_kv(k, self.hq // self.hkv)  # now one K and V per query head
         v = repeat_kv(v, self.hq // self.hkv)
         if self.impl == "sdpa":
-            out = self._sdpa(q, k, v)
+            out = self._sdpa(q, k, v, mask)
         else:
-            out = self._einsum(q, k, v)
+            out = self._einsum(q, k, v, mask)
         return out.reshape(seq_len, self.hq * self.d)
 
-    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        cache: ContiguousKVCache | None = None,
+        layer_idx: int = 0,
+        positions: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """x: [T, hidden] -> [T, hidden]: attention, then the output projection."""
-        return self.o_proj(self.core(x, cos, sin))
+        return self.o_proj(self.core(x, cos, sin, cache, layer_idx, positions))
 
-    def _einsum(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-        """The readable version: every step written out. [T, Hq, d] in and out."""
-        seq_len = q.shape[0]
-        scores = torch.einsum("thd,shd->hts", q, k) * self.d**-0.5  # [Hq, T, T]
-        future = torch.triu(torch.ones(seq_len, seq_len, dtype=torch.bool, device=q.device), 1)
-        scores = scores.masked_fill(future, float("-inf"))
+    def _einsum(
+        self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, mask: torch.Tensor | None
+    ) -> torch.Tensor:
+        """The readable version: every step written out. q: [T, Hq, d], k and v: [S, Hq, d]."""
+        if mask is None:
+            mask = causal_mask_from_positions(torch.arange(q.shape[0], device=q.device), k.shape[0])
+        scores = torch.einsum("thd,shd->hts", q, k) * self.d**-0.5  # [Hq, T, S]
+        scores = scores.masked_fill(mask, float("-inf"))  # mask [T, S] applies to every head
         weights = torch.softmax(scores.float(), dim=-1).to(q.dtype)  # softmax in float32, like HF
         return torch.einsum("hts,shd->thd", weights, v)
 
-    def _sdpa(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    def _sdpa(
+        self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, mask: torch.Tensor | None
+    ) -> torch.Tensor:
         """PyTorch's fused attention: same maths, much faster. Wants [heads, T, d]."""
         q, k, v = (t.transpose(0, 1) for t in (q, k, v))
-        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        if mask is None:
+            out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        else:  # SDPA's boolean mask means "may attend", the opposite of ours
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=~mask)
         return out.transpose(0, 1)
