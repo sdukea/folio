@@ -42,3 +42,13 @@ async def test_wait_idle():
 
     await wait_idle("http://test", transport=httpx.ASGITransport(app=app))
     assert calls["n"] == 2
+
+
+def test_skip_existing(tmp_path):
+    out = sweep(tmp_path)
+    before = {f: (out / f).stat().st_mtime_ns for f in ("rate-1.json", "rate-2.json")}
+    (out / "rate-4.json").unlink()  # as if the run had been cut off before the last rate
+    sweep(tmp_path, "--skip-existing")
+    assert {f: (out / f).stat().st_mtime_ns for f in before} == before  # not rewritten
+    assert (out / "rate-4.json").exists()  # the missing rate was run
+    assert json.loads((out / "index.json").read_text())["rates"] == [1.0, 2.0, 4.0]

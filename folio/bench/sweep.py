@@ -52,6 +52,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--ttft-p99-limit", type=float, default=30.0, help="stop once p99 TTFT (s) passes this"
     )
     ap.add_argument("--max-fail-rate", type=float, default=0.05, help="stop once this share fails")
+    ap.add_argument(
+        "--skip-existing", action="store_true", help="reuse rates whose results file exists"
+    )
     ap.add_argument("--idle-fallback", type=float, default=5.0, help=argparse.SUPPRESS)
     ap.add_argument("--out-root", default="results", help=argparse.SUPPRESS)
     return ap.parse_args(argv)
@@ -61,6 +64,11 @@ def run(args: argparse.Namespace, transport=None) -> Path:
     out = Path(args.out_root) / f"sweep-{args.tag}"
     index = {"tag": args.tag, "rates": [], "files": [], "stopped": None}
     for rate in [float(r) for r in args.rates.split(",")]:
+        existing = out / f"rate-{rate:g}.json"
+        if args.skip_existing and existing.exists():  # resuming after a disconnect
+            index["rates"].append(rate)
+            index["files"].append(existing.name)
+            continue
         asyncio.run(wait_idle(args.base_url, transport, fallback_s=args.idle_fallback))
         run_args = bench_run.parse_args(
             [
