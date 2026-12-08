@@ -7,7 +7,9 @@ import torch.nn.functional as F
 from torch import nn
 
 from folio.cache.contiguous import ContiguousKVCache
+from folio.interfaces import AttnMetadata
 from folio.model.config import ModelConfig
+from folio.model.masks import packed_causal_mask
 from folio.model.rope import apply_rotary
 
 
@@ -85,6 +87,30 @@ class Qwen2Attention(nn.Module):
     ) -> torch.Tensor:
         """x: [T, hidden] -> [T, hidden]: attention, then the output projection."""
         return self.o_proj(self.core(x, cos, sin, cache, layer_idx, positions))
+
+    def forward_packed(
+        self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, meta: AttnMetadata
+    ) -> torch.Tensor:
+        """Prefill several prompts packed in one row, x: [T, hidden] -> [T, hidden].
+
+        One set of projections for the whole row; the mask keeps each sequence to itself.
+        """
+        total = x.shape[0]
+        q = self.q_proj(x).view(total, self.hq, self.d)
+        k = self.k_proj(x).view(total, self.hkv, self.d)
+        v = self.v_proj(x).view(total, self.hkv, self.d)
+        q, k = apply_rotary(q, k, cos, sin)  # cos/sin follow each token's own position
+        k = repeat_kv(k, self.hq // self.hkv)
+        v = repeat_kv(v, self.hq // self.hkv)
+        allowed = packed_causal_mask(meta.query_lens, self._positions(meta, x.device))
+        out = self._sdpa(q, k, v, ~allowed)  # our masks mark blocked positions with True
+        return self.o_proj(out.reshape(total, self.hq * self.d))
+
+    @staticmethod
+    def _positions(meta: AttnMetadata, device: torch.device) -> torch.Tensor:
+        """Each token's position in its own sequence, rebuilt from the query lengths."""
+        lens = meta.query_lens.long().tolist()
+        return torch.cat([torch.arange(n, device=device) for n in lens])
 
     def _einsum(
         self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, mask: torch.Tensor | None
