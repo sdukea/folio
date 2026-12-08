@@ -109,8 +109,10 @@ class BatchedRunner:
 class PagedRunner:
     """BatchedRunner's one forward pass per step, with every sequence's KV in one paged pool.
 
-    Until B's block manager drives it (Week 7), the runner hands out blocks itself, from a
-    BlockAllocator; seed shuffles the free list so tests use scattered blocks.
+    allocate=True: the runner hands out blocks itself from a BlockAllocator (tests, scripts).
+    allocate=False: Track B's block manager owns the blocks; the runner only reads each
+    sequence's block_table, which the scheduler fills in before every step (Week 7).
+    seed shuffles the free list so tests use scattered blocks.
     """
 
     def __init__(
@@ -120,6 +122,7 @@ class PagedRunner:
         block_size: int = BLOCK_SIZE,
         sampler: Sampler | None = None,
         seed: int | None = None,
+        allocate: bool = True,
     ) -> None:
         self.model = model
         self.sampler = sampler or Sampler()
@@ -131,16 +134,22 @@ class PagedRunner:
             weight.dtype, weight.device,
         )  # fmt: skip
         self.store = PagedCacheStore(self.pool)
-        self.allocator = BlockAllocator(num_blocks, seed=seed)
+        self.allocator = BlockAllocator(num_blocks, seed=seed) if allocate else None
         self.tables: dict[str, BlockTable] = {}
         self.block_size = block_size
 
     @torch.no_grad()
     def execute(self, sched: SchedulerOutput) -> list[int]:
-        for seq in sched.seqs:  # make room for this step's tokens: a new block every 16 tokens
-            table = self.tables.setdefault(seq.request_id, BlockTable(self.block_size))
-            table.ensure_capacity(seq.num_tokens, self.allocator)
-            seq.block_table = list(table.blocks)
+        for seq in sched.seqs:
+            if self.allocator is not None:  # make room for this step: a new block every 16 tokens
+                table = self.tables.setdefault(seq.request_id, BlockTable(self.block_size))
+                table.ensure_capacity(seq.num_tokens, self.allocator)
+                seq.block_table = list(table.blocks)
+            elif len(seq.block_table) * self.block_size < seq.num_tokens:
+                raise RuntimeError(
+                    f"{seq.request_id} has {seq.num_tokens} tokens but its block table covers "
+                    f"{len(seq.block_table) * self.block_size}: the block manager must allocate"
+                )
         batch = build_packed_batch(sched, self.device)
         slots = slot_mapping(
             [s.block_table for s in sched.seqs],
@@ -158,8 +167,9 @@ class PagedRunner:
         return self.sampler.sample(logits, [s.sampling_params for s in sched.seqs], request_ids)
 
     def free(self, seq: Sequence) -> None:
+        """A request ended. Its blocks go back by whoever owns them; sampler state goes here."""
         table = self.tables.pop(seq.request_id, None)
-        if table is not None:
-            table.release(self.allocator)  # the blocks go back to the pool for the next request
-        seq.block_table = []
+        if table is not None:  # only in allocate=True mode
+            table.release(self.allocator)
+            seq.block_table = []
         self.sampler.free(seq.request_id)

@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from transformers import AutoTokenizer
 
 from folio.engine.engine import LLMEngine
+from folio.engine.factory import build_paged_engine
 from folio.engine.scheduler import (
     ContinuousScheduler,
     FIFOScheduler,
@@ -40,6 +41,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--scheduler", default="continuous", choices=["fifo", "static", "continuous"])
     ap.add_argument("--max-num-seqs", type=int, default=8, help="requests running at once")
     ap.add_argument("--max-num-batched-tokens", type=int, default=4096, help="tokens per step")
+    ap.add_argument(
+        "--kv-budget-bytes", type=int, default=512 * 2**20, help="KV pool size (--runner paged)"
+    )
     ap.add_argument("--tiny", action="store_true", help="tiny random model: for CI smoke tests")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
@@ -64,6 +68,7 @@ def server_config(args: argparse.Namespace) -> dict:
         "scheduler": args.scheduler,
         "max_num_seqs": args.max_num_seqs,
         "max_num_batched_tokens": args.max_num_batched_tokens,
+        "kv_budget_bytes": args.kv_budget_bytes if args.runner == "paged" else None,
     }
 
 
@@ -72,8 +77,17 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
     dtype = torch.float32 if args.device == "cpu" else torch.float16
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     model = Qwen2ForCausalLM.from_pretrained(args.model, dtype=dtype, device=args.device)
-    runner = RUNNERS[args.runner](model)
-    engine = LLMEngine(runner, scheduler=make_scheduler(args), tokenizer=tokenizer)
+    if args.runner == "paged":  # the block manager owns KV memory, so the factory wires it
+        engine = build_paged_engine(
+            model,
+            tokenizer,
+            kv_budget_bytes=args.kv_budget_bytes,
+            max_num_seqs=args.max_num_seqs,
+            max_num_batched_tokens=args.max_num_batched_tokens,
+        )
+    else:
+        runner = RUNNERS[args.runner](model)
+        engine = LLMEngine(runner, scheduler=make_scheduler(args), tokenizer=tokenizer)
     return create_app(
         AsyncEngine(engine, tokenizer),
         renderer=ChatRenderer(args.model),
