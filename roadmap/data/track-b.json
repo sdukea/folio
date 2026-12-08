@@ -3270,154 +3270,234 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W3-D1",
       "track": "B",
       "week": 3,
       "day": 1,
-      "title": "Why batch: measuring the cost of one forward pass",
+      "title": "Why batch: measuring what one step costs",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
       "time": {
         "learn_min": 20,
-        "build_min": 38
+        "build_min": 34
       },
-      "why": "Last week's engine runs one request at a time, so ten users wait in line. [[batching|Batching]] runs many sequences in one forward pass. Before building it, you measure why it works: decoding 16 sequences costs barely more than decoding one.",
-      "explainer": "**One forward pass, many sequences.** In a decode step each sequence contributes one token. Whether the batch holds 1 sequence or 16, the GPU (or CPU) must stream all of the model's weights from memory once: 0.99 GB in BF16 for Qwen2.5-0.5B. Each extra sequence adds only a little compute and its own small KV read. So the time per step barely grows with the batch, while the tokens produced per step grow linearly.\n\n**Rough numbers.** On a T4 (320 GB/s), reading 0.99 GB takes ~3.1 ms. A batch of 16 decode tokens needs 16 GFLOP; at 65 TFLOPS that's 0.25 ms. The step is still memory-bound, so ~16× more tokens come out for nearly the same time. That's the whole reason serving systems batch.\n\n**Where it stops helping.** Eventually compute catches up with memory traffic ([[arithmetic-intensity|intensity]] near the [[roofline|roofline]]'s ridge, around 200 tokens per step on a T4), and each sequence's KV cache adds memory reads too. Beyond that, adding sequences slows every step. Somewhere between, there's a sweet spot, and memory, not compute, usually limits you first, because every sequence in the batch needs its KV cache resident.\n\n**Today's experiment.** Use HF's model to time one decode-shaped forward pass (one new token per sequence, with a short prefix) for batch sizes 1, 2, 4, 8 and 16, and compute tokens per second for each. On a laptop CPU the curve is less flat than on a GPU, but the trend is visible. Write the numbers into `docs/design.md`. They justify everything the scheduler does next.\n\n**What changes in the engine.** The engine already loops over `sched.seqs`. What's missing is a scheduler that puts more than one sequence in a `SchedulerOutput`, plus the rules for who joins and when. Tomorrow you build the simplest such rule, [[static-batching|static batching]].",
-      "eighty_twenty": {
-        "focus": [
-          "A decode step reads all weights once, whatever the batch size, so batching amortizes that cost.",
-          "Throughput rises almost linearly with batch size until compute or memory runs out.",
-          "Every sequence in a batch needs its KV cache in memory: memory sets the limit."
-        ],
-        "skip": [
-          "Exact roofline math (the Bible covers it).",
-          "Tensor parallelism.",
-          "GPU kernel details."
-        ]
-      },
-      "resource": {
-        "title": "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency",
-        "author": "Cade Daniel et al. (Anyscale blog)",
-        "type": "article",
-        "url": "https://www.anyscale.com/blog/continuous-batching-llm-inference",
-        "locator": "Sections \"The basics of LLM inference\" and \"LLM batching explained\". Stop at \"Naive batching / static batching\".",
-        "minutes": 10,
-        "focus": [
-          "Why LLM inference is memory-I/O bound rather than compute bound.",
-          "How much GPU memory goes to the model vs the KV cache.",
-          "Why batching improves throughput: loading parameters once for many inputs."
-        ],
-        "skip": [
-          "\"Naive batching / static batching\" and later sections (tomorrow and Week 4)."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the post and listed its headings (The basics of LLM inference, LLM batching explained, Naive batching / static batching, Continuous batching, …)."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "scripts/batch_scaling.py",
-            "action": "create"
-          },
-          {
-            "path": "docs/design.md",
-            "action": "edit",
-            "note": "Engine → Why batch (measured)"
-          }
-        ],
-        "signatures": "def time_decode_step(model, batch_size: int, prefix_len: int = 32, repeats: int = 5) -> float:\n    \"\"\"Median seconds for one forward pass producing one token for each of batch_size sequences.\"\"\"",
-        "tasks": [
-          {
-            "id": "script",
-            "text": "Write `scripts/batch_scaling.py` (starter): time a forward pass on `[B, 1]` inputs with a cached `[B, 32]` prefix, for B in 1, 2, 4, 8, 16.",
-            "minutes": 15
-          },
-          {
-            "id": "run",
-            "text": "Run it on your laptop (and on Colab if you can). Compute tokens/s = B / step time.",
-            "minutes": 8
-          },
-          {
-            "id": "doc",
-            "text": "Add a table and two sentences of interpretation to `docs/design.md` → *Why batch*.",
-            "minutes": 10
-          },
-          {
-            "id": "ship",
-            "text": "Commit, push, open the PR.",
-            "minutes": 5
-          }
-        ],
-        "starter": [
-          {
-            "path": "scripts/batch_scaling.py",
-            "lang": "python",
-            "code": "\"\"\"How does one decode step's time grow with batch size? (HF model, KV cache on.)\"\"\"\n\nimport statistics\nimport time\n\nimport torch\nfrom transformers import AutoModelForCausalLM\n\nmodel = AutoModelForCausalLM.from_pretrained(\"models/Qwen2.5-0.5B-Instruct\", torch_dtype=torch.float32).eval()\n\n\n@torch.no_grad()\ndef time_decode_step(model, batch_size: int, prefix_len: int = 32, repeats: int = 5) -> float:\n    prefix = torch.randint(0, 150_000, (batch_size, prefix_len))\n    out = model(prefix, use_cache=True)                      # fill the KV cache (prefill)\n    nxt = torch.randint(0, 150_000, (batch_size, 1))\n    times = []\n    for _ in range(repeats):\n        t0 = time.perf_counter()\n        model(nxt, past_key_values=out.past_key_values, use_cache=True)   # one decode step\n        times.append(time.perf_counter() - t0)\n        # TODO (optional): on CUDA, torch.cuda.synchronize() before reading the timer\n    return statistics.median(times)\n\n\nfor b in (1, 2, 4, 8, 16):\n    t = time_decode_step(model, b)\n    # TODO: print b, step time in ms, tokens/s = b / t\n"
-          }
-        ],
-        "acceptance": [
-          "A table of batch size vs step time vs tokens/s for your hardware is in `docs/design.md`.",
-          "Your interpretation states how many times more tokens/s batch 16 gives than batch 1.",
-          "CI green (the script isn't run by tests)."
-        ],
-        "tests": [
-          {
-            "name": "manual check",
-            "cases": "Step time at B = 16 is well under 16× the time at B = 1 (on GPU, close to flat). If it scales linearly on your CPU, note it: CPUs have far less parallel compute per byte of bandwidth than GPUs."
-          }
-        ],
-        "hints": [
-          "Reusing `out.past_key_values` across repeats is fine for timing: the cache grows by one each call, which barely changes the cost at this length.",
-          "Close other heavy apps while timing; take the median, not the mean, to ignore hiccups."
-        ]
-      },
-      "git": {
-        "branch": "b/w3d1-batch-scaling",
-        "commits": [
-          "bench: measure decode step time vs batch size",
-          "docs(engine): record why batching helps"
-        ],
-        "pr_title": "bench: decode step time vs batch size (B-W3-D1)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W3-D1 · bench: decode step time vs batch size",
-          "body": "Add scripts/batch_scaling.py and the 'Why batch' section.\n\n- [ ] table for B = 1…16\n- [ ] interpretation\n\nMilestone: Week 3 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Measure how one decode step's time changes as more sequences share it, and write down why that makes batching worth it.",
+      "before": [
+        "Week 2 is merged and tagged v0.2.",
+        "The weights are downloaded."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "What does every decode step have to read from memory, regardless of batch size?",
-          "a": "All of the model's weights (≈ 0.99 GB for Qwen2.5-0.5B in BF16), plus each sequence's KV cache."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why does batching help decode much more than prefill?",
-          "a": "Decode processes one token per sequence, so the weight reads dominate and are wasted on a single token; batching shares them across many sequences. Prefill already processes hundreds of tokens per weight read, so it's compute-bound and gains little from more sequences."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What limits how large a decode batch can grow?",
-          "a": "Memory first: every sequence's KV cache must be resident (12,288 bytes per token). Beyond that, compute: once the step becomes compute-bound (around the roofline ridge), more sequences make each step slower."
-        },
-        {
-          "kind": "apply",
-          "q": "Step time is 30 ms at batch 1 and 36 ms at batch 16. Tokens/s for each?",
-          "a": "Batch 1: 1 / 0.030 ≈ 33 tokens/s. Batch 16: 16 / 0.036 ≈ 444 tokens/s, about 13× more."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w3d1-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w3d1-work'"
         }
       ],
-      "feynman": "In `notes/b/W3D1.md`, explain to a non-engineer why serving 16 users together is almost as fast as serving one, using your measured numbers.",
-      "interview": [
+      "steps": [
         {
-          "q": "Why do LLM serving systems batch requests?",
-          "a": "Decode is memory-bandwidth-bound: each step streams all weights for very little arithmetic. Batching many sequences into one step shares the weight traffic, so throughput grows nearly linearly with batch size until compute saturates or KV-cache memory runs out. That's why memory management of the KV cache, not FLOPs, usually caps throughput."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 7,
+          "md": "**One forward pass, many sequences.** In a decode step each sequence contributes one token. Whether the batch holds 1 sequence or 16, the GPU (or CPU) must stream all of the model's weights from memory once: 0.99 GB in BF16 for Qwen2.5-0.5B. Each extra sequence adds only a little compute and its own small KV read. So the time per step barely grows with the batch, while the tokens produced per step grow linearly.\n\n**Rough numbers.** On a T4 (320 GB/s), reading 0.99 GB takes ~3.1 ms. A batch of 16 decode tokens needs 16 GFLOP; at 65 TFLOPS that's 0.25 ms. The step is still memory-bound, so ~16× more tokens come out for nearly the same time. That's the whole reason serving systems batch.\n\n**Where it stops helping.** Eventually compute catches up with memory traffic ([[arithmetic-intensity|intensity]] near the [[roofline|roofline]]'s ridge, around 200 tokens per step on a T4), and each sequence's KV cache adds memory reads too. Beyond that, adding sequences slows every step. Somewhere between, there's a sweet spot, and memory, not compute, usually limits you first, because every sequence in the batch needs its KV cache resident.\n\n**Today's experiment.** Use HF's model to time one decode-shaped forward pass (one new token per sequence, with a short prefix) for batch sizes 1, 2, 4, 8 and 16, and compute tokens per second for each. On a laptop CPU the curve is less flat than on a GPU, but the trend is visible. Write the numbers into `docs/design.md`. They justify everything the scheduler does next.\n\n**What changes in the engine.** The engine already loops over `sched.seqs`. What's missing is a scheduler that puts more than one sequence in a `SchedulerOutput`, plus the rules for who joins and when. Tomorrow you build the simplest such rule, [[static-batching|static batching]]."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency",
+            "author": "Cade Daniel et al. (Anyscale blog)",
+            "type": "article",
+            "url": "https://www.anyscale.com/blog/continuous-batching-llm-inference",
+            "minutes": 10,
+            "what": "Sections \"The basics of LLM inference\" and \"LLM batching explained\". Stop at \"Naive batching / static batching\".",
+            "look_for": [
+              "Why LLM inference is memory-I/O bound rather than compute bound.",
+              "How much GPU memory goes to the model vs the KV cache.",
+              "Why batching improves throughput: loading parameters once for many inputs."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 22,
+          "files": [
+            {
+              "path": "docs/design.md",
+              "action": "edit",
+              "purpose": "You add a *Why batch* section with your table.",
+              "chunks": [
+                {
+                  "title": "Your measurements and what they mean",
+                  "lines": [
+                    46,
+                    62
+                  ],
+                  "code": "### Why batch\n\n`scripts/batch_scaling.py` times one decode step (one new token for every sequence, with a\n32-token KV cache) as the batch grows. Apple laptop GPU (MPS), FP16:\n\n| Sequences per step | Step time | Tokens/s | Step time vs 1 sequence |\n|---|---|---|---|\n| 1 | 14.2 ms | 70 | 1.00× |\n| 2 | 18.9 ms | 106 | 1.33× |\n| 4 | 19.1 ms | 209 | 1.34× |\n| 8 | 19.5 ms | 409 | 1.37× |\n| 16 | 23.5 ms | 681 | 1.65× |\n\nSixteen sequences cost only 1.65× the time of one, so throughput rises almost 10×. A decode\nstep is dominated by reading the weights from memory, and that read is shared by the whole\nbatch. On the CPU (float32) the step time triples from 1 to 16 sequences, but throughput\nstill rises 5× (24 → 125 tokens/s).",
+                  "explain": [
+                    "Use **your** numbers; these are from an Apple laptop GPU.",
+                    "The key fact: 16 sequences cost only 1.65× one sequence's time, because each step mostly reads the 494 M weights from memory, and that read is shared by the whole batch.",
+                    "Note what the CPU does too: step time grows more there, but throughput still rises."
+                  ]
+                }
+              ],
+              "full": "# Folio design notes\n\n## Engine (Track B)\n\n### Request lifecycle\n\nEvery request is a `Sequence` (in `folio/interfaces.py`) with one of six statuses.\n\n```mermaid\nstateDiagram-v2\n    [*] --> WAITING: add_request\n    WAITING --> RUNNING: admitted (memory available)\n    RUNNING --> PREEMPTED: memory needed by others\n    PREEMPTED --> RUNNING: re-admitted (prefill again)\n    RUNNING --> FINISHED_STOPPED: end-of-sequence or stop string\n    RUNNING --> FINISHED_LENGTH: reached max_tokens\n    WAITING --> FINISHED_ABORTED: client disconnected\n    RUNNING --> FINISHED_ABORTED: client disconnected\n    PREEMPTED --> FINISHED_ABORTED: client disconnected\n    FINISHED_STOPPED --> [*]\n    FINISHED_LENGTH --> [*]\n    FINISHED_ABORTED --> [*]\n```\n\n### What a step costs\n\nMeasured with `scripts/hf_baseline.py` (Hugging Face `generate()`, greedy, FP16, KV cache on)\non an Apple laptop GPU (MPS), 40-token prompt, 64 new tokens:\n\n| | |\n|---|---|\n| TTFT (prefill + first token) | 28 ms |\n| TPOT (each later token) | 14.4 ms |\n| One user's speed | 1000 ÷ 14.4 ≈ 70 tokens/s |\n\n**Why one-at-a-time serving fails.** Ten users who each want to read at 45 tokens/s need\n10 × 45 = 450 tokens/s in total. Served one after another, each token would have to take\n1000 ÷ 450 ≈ 2.2 ms, six times faster than our 14.4 ms. At 70 tokens/s, sequential serving\nkeeps only one or two users happy.\n\n**Why batching is the way out.** A decode step for one token is memory-bound: most of its\n14.4 ms goes into reading all 494 M weights. If one step produces a token for every user at\nonce, the weights are read once for the whole batch, so ten users cost little more than one.\nThat is what the engine is built to do, starting with static batching in Week 3.\n\n### Why batch\n\n`scripts/batch_scaling.py` times one decode step (one new token for every sequence, with a\n32-token KV cache) as the batch grows. Apple laptop GPU (MPS), FP16:\n\n| Sequences per step | Step time | Tokens/s | Step time vs 1 sequence |\n|---|---|---|---|\n| 1 | 14.2 ms | 70 | 1.00× |\n| 2 | 18.9 ms | 106 | 1.33× |\n| 4 | 19.1 ms | 209 | 1.34× |\n| 8 | 19.5 ms | 409 | 1.37× |\n| 16 | 23.5 ms | 681 | 1.65× |\n\nSixteen sequences cost only 1.65× the time of one, so throughput rises almost 10×. A decode\nstep is dominated by reading the weights from memory, and that read is shared by the whole\nbatch. On the CPU (float32) the step time triples from 1 to 16 sequences, but throughput\nstill rises 5× (24 → 125 tokens/s).\n"
+            },
+            {
+              "path": "scripts/batch_scaling.py",
+              "action": "create",
+              "purpose": "Times one decode step for batches of 1, 2, 4, 8 and 16 sequences, using Hugging Face's model and KV cache.",
+              "chunks": [
+                {
+                  "title": "Imports and settings",
+                  "lines": [
+                    1,
+                    17
+                  ],
+                  "code": "\"\"\"How does one decode step's time grow with the number of sequences in the batch?\n\nRun: python scripts/batch_scaling.py [--device cpu|mps|cuda]\nUses Hugging Face's model with its KV cache, so it measures pure decode steps.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport argparse\nimport copy\nimport statistics\nimport time\n\nimport torch\nfrom transformers import AutoModelForCausalLM\n\nMODEL = \"models/Qwen2.5-0.5B-Instruct\"",
+                  "explain": [
+                    "`copy` duplicates the cache; `statistics.median` ignores the odd slow run."
+                  ]
+                },
+                {
+                  "title": "Device helpers",
+                  "lines": [
+                    20,
+                    34
+                  ],
+                  "code": "def pick_device(name: str | None) -> str:\n    if name:\n        return name\n    if torch.cuda.is_available():\n        return \"cuda\"\n    if torch.backends.mps.is_available():\n        return \"mps\"\n    return \"cpu\"\n\n\ndef sync(device: str) -> None:\n    if device == \"cuda\":\n        torch.cuda.synchronize()\n    elif device == \"mps\":\n        torch.mps.synchronize()",
+                  "explain": [
+                    "The same two helpers as `hf_baseline.py`: choose the fastest device, and wait for the GPU before reading the clock."
+                  ]
+                },
+                {
+                  "title": "`time_decode_step`",
+                  "lines": [
+                    37,
+                    51
+                  ],
+                  "code": "@torch.no_grad()\ndef time_decode_step(model, batch_size: int, device: str, prefix_len: int = 32, repeats: int = 7):\n    \"\"\"Median seconds for one forward pass producing one token for each of batch_size sequences.\"\"\"\n    prefix = torch.randint(0, 150_000, (batch_size, prefix_len), device=device)\n    cache = model(prefix, use_cache=True).cache  # prefill: fill the KV cache once\n    nxt = torch.randint(0, 150_000, (batch_size, 1), device=device)\n    times = []\n    for _ in range(repeats):\n        step_cache = copy.deepcopy(cache)  # each repeat starts from the same 32-token cache\n        sync(device)\n        start = time.perf_counter()\n        model(nxt, cache=step_cache, use_cache=True)  # one decode step\n        sync(device)\n        times.append(time.perf_counter() - start)\n    return statistics.median(times)",
+                  "explain": [
+                    "First a prefill fills the KV cache with 32 random tokens per sequence. `.cache` is the cache Hugging Face returns.",
+                    "Each repeat times **one** decode step: one new token for every sequence in the batch. `copy.deepcopy` gives every repeat the same starting cache, because a step adds to the cache.",
+                    "The median of 7 runs is a stable number even if one run is disturbed."
+                  ]
+                },
+                {
+                  "title": "Run every batch size",
+                  "lines": [
+                    54,
+                    67
+                  ],
+                  "code": "def main() -> None:\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--device\")\n    args = ap.parse_args()\n    device = pick_device(args.device)\n    dtype = torch.float32 if device == \"cpu\" else torch.float16\n    model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=dtype).to(device).eval()\n    time_decode_step(model, 1, device)  # warm-up\n    print(f\"device: {device}\\n{'batch':>5}  {'step ms':>8}  {'tokens/s':>9}  {'vs batch 1':>10}\")\n    base = None\n    for batch in (1, 2, 4, 8, 16):\n        t = time_decode_step(model, batch, device)\n        base = base or t\n        print(f\"{batch:>5}  {t * 1000:>8.1f}  {batch / t:>9.0f}  {t / base:>9.2f}x\")",
+                  "explain": [
+                    "The first call is a warm-up and isn't printed.",
+                    "Tokens per second = sequences ÷ step time: the whole batch's speed.",
+                    "The last column shows how much slower a step got compared with one sequence."
+                  ]
+                },
+                {
+                  "title": "Run `main`",
+                  "lines": [
+                    70,
+                    71
+                  ],
+                  "code": "if __name__ == \"__main__\":\n    main()",
+                  "explain": [
+                    "Runs `main()` when started with `python`."
+                  ]
+                }
+              ],
+              "full": "\"\"\"How does one decode step's time grow with the number of sequences in the batch?\n\nRun: python scripts/batch_scaling.py [--device cpu|mps|cuda]\nUses Hugging Face's model with its KV cache, so it measures pure decode steps.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport argparse\nimport copy\nimport statistics\nimport time\n\nimport torch\nfrom transformers import AutoModelForCausalLM\n\nMODEL = \"models/Qwen2.5-0.5B-Instruct\"\n\n\ndef pick_device(name: str | None) -> str:\n    if name:\n        return name\n    if torch.cuda.is_available():\n        return \"cuda\"\n    if torch.backends.mps.is_available():\n        return \"mps\"\n    return \"cpu\"\n\n\ndef sync(device: str) -> None:\n    if device == \"cuda\":\n        torch.cuda.synchronize()\n    elif device == \"mps\":\n        torch.mps.synchronize()\n\n\n@torch.no_grad()\ndef time_decode_step(model, batch_size: int, device: str, prefix_len: int = 32, repeats: int = 7):\n    \"\"\"Median seconds for one forward pass producing one token for each of batch_size sequences.\"\"\"\n    prefix = torch.randint(0, 150_000, (batch_size, prefix_len), device=device)\n    cache = model(prefix, use_cache=True).cache  # prefill: fill the KV cache once\n    nxt = torch.randint(0, 150_000, (batch_size, 1), device=device)\n    times = []\n    for _ in range(repeats):\n        step_cache = copy.deepcopy(cache)  # each repeat starts from the same 32-token cache\n        sync(device)\n        start = time.perf_counter()\n        model(nxt, cache=step_cache, use_cache=True)  # one decode step\n        sync(device)\n        times.append(time.perf_counter() - start)\n    return statistics.median(times)\n\n\ndef main() -> None:\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--device\")\n    args = ap.parse_args()\n    device = pick_device(args.device)\n    dtype = torch.float32 if device == \"cpu\" else torch.float16\n    model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=dtype).to(device).eval()\n    time_decode_step(model, 1, device)  # warm-up\n    print(f\"device: {device}\\n{'batch':>5}  {'step ms':>8}  {'tokens/s':>9}  {'vs batch 1':>10}\")\n    base = None\n    for batch in (1, 2, 4, 8, 16):\n        t = time_decode_step(model, batch, device)\n        base = base or t\n        print(f\"{batch:>5}  {t * 1000:>8.1f}  {batch / t:>9.0f}  {t / base:>9.2f}x\")\n\n\nif __name__ == \"__main__\":\n    main()\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Measure",
+              "cmd": "python scripts/batch_scaling.py\npython scripts/batch_scaling.py --device cpu",
+              "explain": "Takes about a minute each. Copy both tables into the design document.",
+              "expect": "device: mps\nbatch   step ms   tokens/s  vs batch 1\n    1      14.2         70       1.00x\n    2      18.9        106       1.33x\n  ...\n   16      23.5        681       1.65x"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 12,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W3D1.md`: why one decode step costs almost the same for 1 and 16 sequences on a GPU."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   docs/design.md\nUntracked files:\n  notes/b/W3D1.md\n  scripts/batch_scaling.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add docs/design.md notes/b/W3D1.md scripts/batch_scaling.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"docs(design): measure how decode step time grows with batch size\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w3d1-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"docs(design): measure how decode step time grows with batch size (B-W3-D1)\" --body \"Adds scripts/batch_scaling.py and a 'Why batch' section: on an Apple GPU, 16 sequences per step cost 1.65x one sequence, for ~10x throughput.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "What does every decode step have to read from memory, regardless of batch size?",
+              "a": "All of the model's weights (≈ 0.99 GB for Qwen2.5-0.5B in BF16), plus each sequence's KV cache."
+            },
+            {
+              "q": "Why does batching help decode much more than prefill?",
+              "a": "Decode processes one token per sequence, so the weight reads dominate and are wasted on a single token; batching shares them across many sequences. Prefill already processes hundreds of tokens per weight read, so it's compute-bound and gains little from more sequences."
+            },
+            {
+              "q": "What limits how large a decode batch can grow?",
+              "a": "Memory first: every sequence's KV cache must be resident (12,288 bytes per token). Beyond that, compute: once the step becomes compute-bound (around the roofline ridge), more sequences make each step slower."
+            },
+            {
+              "q": "Step time is 30 ms at batch 1 and 36 ms at batch 16. Tokens/s for each?",
+              "a": "Batch 1: 1 / 0.030 ≈ 33 tokens/s. Batch 16: 16 / 0.036 ≈ 444 tokens/s, about 13× more."
+            },
+            {
+              "label": "Interview",
+              "q": "Why do LLM serving systems batch requests?",
+              "a": "Decode is memory-bandwidth-bound: each step streams all weights for very little arithmetic. Batching many sequences into one step shares the weight traffic, so throughput grows nearly linearly with batch size until compute saturates or KV-cache memory runs out. That's why memory management of the KV cache, not FLOPs, usually caps throughput."
+            }
+          ]
         }
       ],
       "deps": {
@@ -3436,11 +3516,12 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W3-D2",
       "track": "B",
       "week": 3,
       "day": 2,
-      "title": "Static batching and the wasted-slots metric",
+      "title": "Static batching, and measuring its wasted slots",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
@@ -3448,165 +3529,295 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "The simplest batching rule: take up to `max_batch_size` waiting requests, run them together until **all** of them finish, then take the next group. It's easy to build, and measuring its waste is the best argument for continuous batching next week.",
-      "explainer": "**The rule.**\n- If nothing is running: take up to `max_batch_size` requests from the front of the waiting queue. Their first step is one [[prefill]] for all of them.\n- Then run [[decode]] steps for the batch until every member has finished.\n- Only then admit the next group. Requests that arrive meanwhile wait, even though finished members' slots sit empty.\n\n**The waste, concretely.** A batch of 4 requests wants 20, 50, 200 and 30 output tokens. The batch lives for 200 steps (the longest member), so it holds 4 × 200 = 800 slot-steps. Only 20 + 50 + 200 + 30 = 300 of them produce tokens: **62.5% wasted**. Worse, a request arriving at step 1 waits ~200 steps for its first token.\n\n**Measuring it.** Define the **slot utilization** of a run as useful slot-steps ÷ (max_batch_size × steps), and wasted slots as the remainder. Track it in the scheduler. Every step adds `max_batch_size` to capacity and the number of sequences that actually produced a token to useful. This one number will compare static, continuous and later memory-aware scheduling on the same workload.\n\n**Static batching in industry.** The Databricks post describes it alongside dynamic batching (wait briefly to fill a batch) and continuous batching. Static batching is reasonable for offline jobs where every request has the same length. It's poor for chat, where output lengths vary by 100×.\n\n**Implementation shape.** `StaticBatchScheduler(max_batch_size)` keeps `waiting` (a deque) and `running` (a list). Finished sequences leave `running` immediately (the engine calls `finish(seq)`), but no new member joins until `running` is empty. It returns `SchedulerOutput` with `is_prefill=True` on the batch's first step (`num_batched_tokens` = sum of prompt lengths) and `False` afterwards (`num_batched_tokens` = number still running).",
-      "eighty_twenty": {
-        "focus": [
-          "Admit a group, run until all finish, then admit the next.",
-          "Utilization = useful slot-steps / (batch size × steps); 20/50/200/30 gives 37.5%.",
-          "New arrivals wait for the whole batch: bad TTFT."
-        ],
-        "skip": [
-          "Dynamic batching (time-window batching).",
-          "Padding (Folio packs sequences instead).",
-          "Continuous batching (next week)."
-        ]
-      },
-      "resource": {
-        "title": "LLM Inference Performance Engineering: Best Practices",
-        "author": "Databricks (Megha Agarwal et al.)",
-        "type": "article",
-        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
-        "locator": "Sections \"What batching techniques improve LLM inference throughput?\" and \"How does batch size affect MPT-7B throughput?\".",
-        "minutes": 8,
-        "focus": [
-          "The three batching styles: static, dynamic and continuous (in-flight).",
-          "The throughput-vs-batch-size chart and where it flattens.",
-          "Why static batching suits offline workloads but not interactive ones."
-        ],
-        "skip": [
-          "Tensor-parallelism and quantization sections.",
-          "The FAQ."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the post and listed its headings, including both sections named in the locator."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/engine/scheduler.py",
-            "action": "edit",
-            "note": "add StaticBatchScheduler + utilization counters"
-          },
-          {
-            "path": "folio/engine/engine.py",
-            "action": "edit",
-            "note": "choose scheduler; expose stats"
-          },
-          {
-            "path": "tests/engine/test_static.py",
-            "action": "create"
-          }
-        ],
-        "signatures": "class StaticBatchScheduler:\n    def __init__(self, max_batch_size: int = 4) -> None: ...\n    def add(self, seq: Sequence) -> None: ...\n    def schedule(self) -> SchedulerOutput | None: ...\n    def finish(self, seq: Sequence) -> None: ...\n    @property\n    def utilization(self) -> float: ...   # useful slot-steps / capacity slot-steps",
-        "tasks": [
-          {
-            "id": "sched",
-            "text": "Implement `StaticBatchScheduler` (starter).",
-            "minutes": 12
-          },
-          {
-            "id": "stats",
-            "text": "Count capacity and useful slot-steps every step; expose `utilization`.",
-            "minutes": 6
-          },
-          {
-            "id": "engine",
-            "text": "Let `LLMEngine(runner, scheduler=...)` accept any scheduler; keep FIFO as the default.",
-            "minutes": 5
-          },
-          {
-            "id": "tests",
-            "text": "Write the tests below, including the 20/50/200/30 example.",
-            "minutes": 13
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR.",
-            "minutes": 4
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/engine/scheduler.py (additions)",
-            "lang": "python",
-            "code": "class StaticBatchScheduler:\n    \"\"\"Run a group of up to max_batch_size requests until all finish; then the next group.\"\"\"\n\n    def __init__(self, max_batch_size: int = 4) -> None:\n        self.max_batch_size = max_batch_size\n        self.waiting: deque[Sequence] = deque()\n        self.running: list[Sequence] = []\n        self.capacity_slot_steps = 0\n        self.useful_slot_steps = 0\n        self._new_batch = False\n\n    def add(self, seq: Sequence) -> None:\n        self.waiting.append(seq)\n\n    def schedule(self) -> SchedulerOutput | None:\n        if not self.running:\n            # TODO: pop up to max_batch_size from waiting, set RUNNING, return a prefill SchedulerOutput\n            ...\n        # TODO: otherwise a decode step for everyone still running\n        # TODO: update capacity_slot_steps (+= max_batch_size) and useful_slot_steps (+= len(seqs))\n        ...\n\n    def finish(self, seq: Sequence) -> None:\n        self.running.remove(seq)\n\n    @property\n    def utilization(self) -> float:\n        return self.useful_slot_steps / self.capacity_slot_steps if self.capacity_slot_steps else 0.0\n"
-          }
-        ],
-        "acceptance": [
-          "Requests r0–r3 (max_tokens 20, 50, 200, 30) with batch size 4 finish after exactly 200 steps; utilization is 0.375.",
-          "A fifth request added at step 1 gets its first token on step 201.",
-          "The FIFO tests from Week 2 still pass. CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_static_example_utilization",
-            "cases": "max_tokens [20, 50, 200, 30], batch 4: 200 steps; utilization == 300 / 800 == 0.375."
-          },
-          {
-            "name": "test_late_arrival_waits",
-            "cases": "Add r4 after step 1: r4's first token arrives on step 201."
-          },
-          {
-            "name": "test_batch_prefill_tokens",
-            "cases": "Prompts of lengths 3, 5, 7: first SchedulerOutput is a prefill with num_batched_tokens 15 and 3 sequences."
-          },
-          {
-            "name": "test_group_order",
-            "cases": "8 requests, batch 4: the second group's prefill contains exactly r4–r7."
-          }
-        ],
-        "hints": [
-          "Count useful slot-steps as the number of sequences in the SchedulerOutput: each produces exactly one token per step.",
-          "A member that finishes leaves `running`, but the group stays closed until `running` is empty. That's the waste you're measuring."
-        ]
-      },
-      "git": {
-        "branch": "b/w3d2-static-batching",
-        "commits": [
-          "feat(engine): add static batch scheduler with utilization metric",
-          "test(engine): pin static batching waste on the 20/50/200/30 example"
-        ],
-        "pr_title": "feat(engine): static batching (B-W3-D2)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W3-D2 · feat(engine): static batching",
-          "body": "Add StaticBatchScheduler and utilization.\n\n- [ ] 0.375 utilization on the example\n- [ ] late arrival waits 200 steps\n\nMilestone: Week 3 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Run requests in groups of four, measure how many batch slots sit idle, and let the engine take any scheduler.",
+      "before": [
+        "Yesterday's measurements are merged."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "When does a static batch admit new requests?",
-          "a": "Only when every member of the current batch has finished."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why is static batching especially bad for chat workloads?",
-          "a": "Chat output lengths vary enormously (a few tokens to hundreds). A batch lives as long as its longest member, so most slots sit idle and new users wait for the whole batch, giving high TTFT and low utilization."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What would break in the utilization metric if finished sequences stayed in `running` until the batch ended?",
-          "a": "They'd be scheduled for decode steps they don't need (producing extra tokens or errors), and each would be counted as a useful slot, overstating utilization."
-        },
-        {
-          "kind": "apply",
-          "q": "Batch of 4 with max_tokens 10, 10, 10, 10. Utilization?",
-          "a": "40 useful / (4 × 10) = 100%. Static batching is only efficient when lengths are equal."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w3d2-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w3d2-work'"
         }
       ],
-      "feynman": "In `notes/b/W3D2.md`, explain the 62.5% waste figure with a drawing of the four slots over time.",
-      "interview": [
+      "steps": [
         {
-          "q": "What's wrong with static batching for LLM serving?",
-          "a": "A batch runs until its longest sequence finishes, so slots of early-finishing sequences sit idle and newly arrived requests wait for the entire batch. With highly variable output lengths this wastes most of the batch capacity and inflates time-to-first-token; continuous batching fixes both by re-forming the batch every step."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 7,
+          "md": "**The rule.**\n- If nothing is running: take up to `max_batch_size` requests from the front of the waiting queue. Their first step is one [[prefill]] for all of them.\n- Then run [[decode]] steps for the batch until every member has finished.\n- Only then admit the next group. Requests that arrive meanwhile wait, even though finished members' slots sit empty.\n\n**The waste, concretely.** A batch of 4 requests wants 20, 50, 200 and 30 output tokens. The batch lives for 200 steps (the longest member), so it holds 4 × 200 = 800 slot-steps. Only 20 + 50 + 200 + 30 = 300 of them produce tokens: **62.5% wasted**. Worse, a request arriving at step 1 waits ~200 steps for its first token.\n\n**Measuring it.** Define the **slot utilization** of a run as useful slot-steps ÷ (max_batch_size × steps), and wasted slots as the remainder. Track it in the scheduler. Every step adds `max_batch_size` to capacity and the number of sequences that actually produced a token to useful. This one number will compare static, continuous and later memory-aware scheduling on the same workload.\n\n**Static batching in industry.** The Databricks post describes it alongside dynamic batching (wait briefly to fill a batch) and continuous batching. Static batching is reasonable for offline jobs where every request has the same length. It's poor for chat, where output lengths vary by 100×.\n\n**Implementation shape.** `StaticBatchScheduler(max_batch_size)` keeps `waiting` (a deque) and `running` (a list). Finished sequences leave `running` immediately (the engine calls `finish(seq)`), but no new member joins until `running` is empty. It returns `SchedulerOutput` with `is_prefill=True` on the batch's first step (`num_batched_tokens` = sum of prompt lengths) and `False` afterwards (`num_batched_tokens` = number still running)."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 8,
+          "resource": {
+            "title": "LLM Inference Performance Engineering: Best Practices",
+            "author": "Databricks (Megha Agarwal et al.)",
+            "type": "article",
+            "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+            "minutes": 8,
+            "what": "Sections \"What batching techniques improve LLM inference throughput?\" and \"How does batch size affect MPT-7B throughput?\".",
+            "look_for": [
+              "The three batching styles: static, dynamic and continuous (in-flight).",
+              "The throughput-vs-batch-size chart and where it flattens.",
+              "Why static batching suits offline workloads but not interactive ones."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 22,
+          "files": [
+            {
+              "path": "folio/engine/engine.py",
+              "action": "edit",
+              "purpose": "The engine now accepts a scheduler instead of always creating a FIFO one.",
+              "chunks": [
+                {
+                  "title": "Import the protocol",
+                  "lines": [
+                    8,
+                    8
+                  ],
+                  "code": "from folio.engine.scheduler import FIFOScheduler, Scheduler",
+                  "explain": [
+                    "The `Scheduler` type for the new parameter."
+                  ]
+                },
+                {
+                  "title": "A scheduler parameter",
+                  "lines": [
+                    23,
+                    32
+                  ],
+                  "code": "    def __init__(\n        self,\n        runner: ModelRunner,\n        detokenize: Callable[[list[int]], str] | None = None,\n        *,\n        scheduler: Scheduler | None = None,\n    ) -> None:\n        self.runner = runner\n        self.detokenize = detokenize or placeholder_detokenize\n        self.scheduler = scheduler or FIFOScheduler()",
+                  "explain": [
+                    "The `*` makes everything after it keyword-only: you must write `scheduler=...`, which keeps calls readable.",
+                    "Without a scheduler, the engine still uses FIFO, so every existing test keeps working."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Folio's engine: one step() is one forward pass.\"\"\"\n\nfrom __future__ import annotations\n\nimport time\nfrom collections.abc import Callable\n\nfrom folio.engine.scheduler import FIFOScheduler, Scheduler\nfrom folio.engine.stop import StopChecker\nfrom folio.interfaces import ModelRunner, RequestOutput, SamplingParams, Sequence, SequenceStatus\n\nREASONS = {SequenceStatus.FINISHED_STOPPED: \"stop\", SequenceStatus.FINISHED_LENGTH: \"length\"}\n\n\ndef placeholder_detokenize(token_ids: list[int]) -> str:\n    \"\"\"Shows token ids as text until a real tokenizer is plugged in (Week 3).\"\"\"\n    return \"\".join(f\"<{i}>\" for i in token_ids)\n\n\nclass LLMEngine:\n    \"\"\"Implements the Engine protocol: add requests, then call step() until done.\"\"\"\n\n    def __init__(\n        self,\n        runner: ModelRunner,\n        detokenize: Callable[[list[int]], str] | None = None,\n        *,\n        scheduler: Scheduler | None = None,\n    ) -> None:\n        self.runner = runner\n        self.detokenize = detokenize or placeholder_detokenize\n        self.scheduler = scheduler or FIFOScheduler()\n        self.seqs: dict[str, Sequence] = {}\n        self._aborted: list[Sequence] = []  # final outputs to report on the next step\n        self._stops: dict[str, StopChecker] = {}\n\n    def add_request(\n        self,\n        request_id: str,\n        prompt_token_ids: list[int],\n        params: SamplingParams,\n        arrival_time: float | None = None,\n    ) -> None:\n        seq = Sequence(request_id, prompt_token_ids=list(prompt_token_ids), sampling_params=params)\n        if arrival_time is not None:\n            seq.arrival_time = arrival_time\n        self.seqs[request_id] = seq\n        self._stops[request_id] = StopChecker(params)\n        self.scheduler.add(seq)\n\n    def step(self) -> list[RequestOutput]:\n        \"\"\"Run one forward pass and return one output per request that moved.\"\"\"\n        outputs = [self._final(seq, \"abort\") for seq in self._aborted]\n        self._aborted.clear()\n        sched = self.scheduler.schedule()\n        if sched is None:\n            return outputs\n        tokens = self.runner.execute(sched)\n        now = time.monotonic()\n        for seq, token in zip(sched.seqs, tokens, strict=True):\n            seq.append_token(token)\n            if seq.first_token_time is None:\n                seq.first_token_time = now\n            checker = self._stops[seq.request_id]\n            text, finish = checker.update(token, self.detokenize([token]), seq.num_output_tokens)\n            if finish is None:\n                outputs.append(RequestOutput(seq.request_id, [token], text, False))\n                continue\n            seq.set_status(finish)\n            seq.finish_time = now\n            self.scheduler.finish(seq)\n            outputs.append(RequestOutput(seq.request_id, [token], text, True, REASONS[finish]))\n        return outputs\n\n    def abort(self, request_id: str) -> None:\n        \"\"\"Cancel a request. Its final output arrives with the next step().\"\"\"\n        seq = self.seqs.get(request_id)\n        if seq is None or seq.is_finished:\n            return\n        seq.set_status(SequenceStatus.FINISHED_ABORTED)\n        seq.finish_time = time.monotonic()\n        self.scheduler.finish(seq)\n        self._aborted.append(seq)\n\n    def has_unfinished(self) -> bool:\n        return bool(self._aborted) or any(not s.is_finished for s in self.seqs.values())\n\n    def _final(self, seq: Sequence, reason: str) -> RequestOutput:\n        return RequestOutput(seq.request_id, [], \"\", finished=True, finish_reason=reason)\n"
+            },
+            {
+              "path": "folio/engine/scheduler.py",
+              "action": "edit",
+              "purpose": "You add a `Scheduler` protocol and the `StaticBatchScheduler`.",
+              "chunks": [
+                {
+                  "title": "New import",
+                  "lines": [
+                    6,
+                    6
+                  ],
+                  "code": "from typing import Protocol",
+                  "explain": [
+                    "For the protocol below."
+                  ]
+                },
+                {
+                  "title": "What every scheduler provides",
+                  "lines": [
+                    11,
+                    18
+                  ],
+                  "code": "class Scheduler(Protocol):\n    \"\"\"What the engine needs from any scheduler.\"\"\"\n\n    def add(self, seq: Sequence) -> None: ...\n\n    def schedule(self) -> SchedulerOutput | None: ...\n\n    def finish(self, seq: Sequence) -> None: ...",
+                  "explain": [
+                    "`add`, `schedule` and `finish`. The engine works with any class that has these three, so schedulers can be swapped."
+                  ]
+                },
+                {
+                  "title": "Settings, counters and `add`",
+                  "lines": [
+                    50,
+                    64
+                  ],
+                  "code": "class StaticBatchScheduler:\n    \"\"\"Run a group of up to max_batch_size requests until all of them finish, then the next group.\n\n    Tracks how many batch slots did useful work, to show how much static batching wastes.\n    \"\"\"\n\n    def __init__(self, max_batch_size: int = 4) -> None:\n        self.max_batch_size = max_batch_size\n        self.waiting: deque[Sequence] = deque()\n        self.running: list[Sequence] = []\n        self.capacity_slot_steps = 0  # max_batch_size slots offered in every step\n        self.useful_slot_steps = 0  # slots that actually produced a token\n\n    def add(self, seq: Sequence) -> None:\n        self.waiting.append(seq)",
+                  "explain": [
+                    "A **slot** is one place in the batch. Every step offers `max_batch_size` slots; `useful_slot_steps` counts the ones that produced a token.",
+                    "`add` queues a request, like FIFO."
+                  ]
+                },
+                {
+                  "title": "`schedule`: whole groups at a time",
+                  "lines": [
+                    66,
+                    84
+                  ],
+                  "code": "    def schedule(self) -> SchedulerOutput | None:\n        if self.running:  # the group is still going: one decode step for everyone left\n            out = SchedulerOutput(\n                self.running[:], is_prefill=False, num_batched_tokens=len(self.running)\n            )\n        elif self.waiting:  # start the next group with one prefill step\n            size = min(self.max_batch_size, len(self.waiting))\n            group = [self.waiting.popleft() for _ in range(size)]\n            for seq in group:\n                seq.set_status(SequenceStatus.RUNNING)\n            self.running = group\n            out = SchedulerOutput(\n                group[:], is_prefill=True, num_batched_tokens=sum(s.num_tokens for s in group)\n            )\n        else:\n            return None\n        self.capacity_slot_steps += self.max_batch_size\n        self.useful_slot_steps += len(out.seqs)\n        return out",
+                  "explain": [
+                    "While any member of the group is running, everyone left gets a decode step. Finished members leave their slot empty.",
+                    "Only when the whole group is done does the next group start, with one prefill for all its prompts together.",
+                    "Every step adds `max_batch_size` to capacity and the number of sequences that ran to useful work."
+                  ]
+                },
+                {
+                  "title": "`finish` and utilization",
+                  "lines": [
+                    86,
+                    97
+                  ],
+                  "code": "    def finish(self, seq: Sequence) -> None:\n        if seq in self.running:\n            self.running.remove(seq)\n        elif seq in self.waiting:\n            self.waiting.remove(seq)\n\n    @property\n    def utilization(self) -> float:\n        \"\"\"Useful slot-steps / offered slot-steps: 1.0 means no slot was ever idle.\"\"\"\n        return (\n            self.useful_slot_steps / self.capacity_slot_steps if self.capacity_slot_steps else 0.0\n        )",
+                  "explain": [
+                    "`finish` removes a finished or aborted request from whichever queue holds it.",
+                    "Utilization = useful ÷ offered: 1.0 would mean no slot was ever idle."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Schedulers decide which sequences run in each engine step.\"\"\"\n\nfrom __future__ import annotations\n\nfrom collections import deque\nfrom typing import Protocol\n\nfrom folio.interfaces import SchedulerOutput, Sequence, SequenceStatus\n\n\nclass Scheduler(Protocol):\n    \"\"\"What the engine needs from any scheduler.\"\"\"\n\n    def add(self, seq: Sequence) -> None: ...\n\n    def schedule(self) -> SchedulerOutput | None: ...\n\n    def finish(self, seq: Sequence) -> None: ...\n\n\nclass FIFOScheduler:\n    \"\"\"One request at a time, in arrival order. Week 3 replaces this with batching.\"\"\"\n\n    def __init__(self) -> None:\n        self.waiting: deque[Sequence] = deque()\n        self.running: list[Sequence] = []\n\n    def add(self, seq: Sequence) -> None:\n        self.waiting.append(seq)\n\n    def schedule(self) -> SchedulerOutput | None:\n        \"\"\"Decode the running sequence, or start (prefill) the next waiting one.\"\"\"\n        if self.running:\n            return SchedulerOutput(self.running[:], is_prefill=False, num_batched_tokens=1)\n        if self.waiting:\n            seq = self.waiting.popleft()\n            seq.set_status(SequenceStatus.RUNNING)\n            self.running.append(seq)\n            return SchedulerOutput([seq], is_prefill=True, num_batched_tokens=seq.num_tokens)\n        return None\n\n    def finish(self, seq: Sequence) -> None:\n        \"\"\"Forget a sequence that has finished or been aborted.\"\"\"\n        if seq in self.running:\n            self.running.remove(seq)\n        elif seq in self.waiting:\n            self.waiting.remove(seq)\n\n\nclass StaticBatchScheduler:\n    \"\"\"Run a group of up to max_batch_size requests until all of them finish, then the next group.\n\n    Tracks how many batch slots did useful work, to show how much static batching wastes.\n    \"\"\"\n\n    def __init__(self, max_batch_size: int = 4) -> None:\n        self.max_batch_size = max_batch_size\n        self.waiting: deque[Sequence] = deque()\n        self.running: list[Sequence] = []\n        self.capacity_slot_steps = 0  # max_batch_size slots offered in every step\n        self.useful_slot_steps = 0  # slots that actually produced a token\n\n    def add(self, seq: Sequence) -> None:\n        self.waiting.append(seq)\n\n    def schedule(self) -> SchedulerOutput | None:\n        if self.running:  # the group is still going: one decode step for everyone left\n            out = SchedulerOutput(\n                self.running[:], is_prefill=False, num_batched_tokens=len(self.running)\n            )\n        elif self.waiting:  # start the next group with one prefill step\n            size = min(self.max_batch_size, len(self.waiting))\n            group = [self.waiting.popleft() for _ in range(size)]\n            for seq in group:\n                seq.set_status(SequenceStatus.RUNNING)\n            self.running = group\n            out = SchedulerOutput(\n                group[:], is_prefill=True, num_batched_tokens=sum(s.num_tokens for s in group)\n            )\n        else:\n            return None\n        self.capacity_slot_steps += self.max_batch_size\n        self.useful_slot_steps += len(out.seqs)\n        return out\n\n    def finish(self, seq: Sequence) -> None:\n        if seq in self.running:\n            self.running.remove(seq)\n        elif seq in self.waiting:\n            self.waiting.remove(seq)\n\n    @property\n    def utilization(self) -> float:\n        \"\"\"Useful slot-steps / offered slot-steps: 1.0 means no slot was ever idle.\"\"\"\n        return (\n            self.useful_slot_steps / self.capacity_slot_steps if self.capacity_slot_steps else 0.0\n        )\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 12,
+          "files": [
+            {
+              "path": "tests/engine/test_static.py",
+              "action": "create",
+              "purpose": "The worked example from Step 1, plus the behaviours that make static batching wasteful.",
+              "chunks": [
+                {
+                  "title": "Helpers",
+                  "lines": [
+                    1,
+                    17
+                  ],
+                  "code": "from folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import StaticBatchScheduler\nfrom folio.interfaces import SamplingParams\n\n\ndef make_engine(batch: int = 4):\n    runner, sched = FakeModelRunner(), StaticBatchScheduler(max_batch_size=batch)\n    return LLMEngine(runner, scheduler=sched), runner, sched\n\n\ndef run(engine) -> int:\n    steps = 0\n    while engine.has_unfinished():\n        engine.step()\n        steps += 1\n    return steps",
+                  "explain": [
+                    "`run` steps until done and counts the steps."
+                  ]
+                },
+                {
+                  "title": "The worked example",
+                  "lines": [
+                    20,
+                    25
+                  ],
+                  "code": "def test_static_example_utilization():\n    engine, _, sched = make_engine()\n    for i, m in enumerate([20, 50, 200, 30]):\n        engine.add_request(f\"r{i}\", [1], SamplingParams(max_tokens=m))\n    assert run(engine) == 200  # the group lasts as long as its longest request\n    assert sched.utilization == 300 / 800",
+                  "explain": [
+                    "Requests needing 20, 50, 200 and 30 tokens take 200 steps together: 300 useful slot-steps of 800 offered, 37.5%."
+                  ]
+                },
+                {
+                  "title": "Latecomers wait",
+                  "lines": [
+                    28,
+                    36
+                  ],
+                  "code": "def test_late_arrival_waits():\n    engine, runner, _ = make_engine()\n    for i, m in enumerate([20, 50, 200, 30]):\n        engine.add_request(f\"r{i}\", [1], SamplingParams(max_tokens=m))\n    engine.step()\n    engine.add_request(\"r4\", [1], SamplingParams(max_tokens=1))\n    run(engine)\n    first_r4 = next(i for i, s in enumerate(runner.history) if s.seqs[0].request_id == \"r4\")\n    assert first_r4 + 1 == 201  # r4 starts only after the whole first group",
+                  "explain": [
+                    "A request arriving after step 1 can't join: its first token comes on step 201."
+                  ]
+                },
+                {
+                  "title": "Prefill and group order",
+                  "lines": [
+                    39,
+                    54
+                  ],
+                  "code": "def test_batch_prefill_tokens():\n    engine, runner, _ = make_engine()\n    for i, n in enumerate([3, 5, 7]):\n        engine.add_request(f\"r{i}\", list(range(n)), SamplingParams(max_tokens=2))\n    engine.step()\n    first = runner.history[0]\n    assert first.is_prefill and first.num_batched_tokens == 15 and len(first.seqs) == 3\n\n\ndef test_group_order():\n    engine, runner, _ = make_engine()\n    for i in range(8):\n        engine.add_request(f\"r{i}\", [1], SamplingParams(max_tokens=2))\n    run(engine)\n    prefills = [[s.request_id for s in sched.seqs] for sched in runner.history if sched.is_prefill]\n    assert prefills == [[\"r0\", \"r1\", \"r2\", \"r3\"], [\"r4\", \"r5\", \"r6\", \"r7\"]]",
+                  "explain": [
+                    "One prefill holds all three prompts (3 + 5 + 7 = 15 tokens); eight requests form groups r0–r3 and r4–r7."
+                  ]
+                }
+              ],
+              "full": "from folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import StaticBatchScheduler\nfrom folio.interfaces import SamplingParams\n\n\ndef make_engine(batch: int = 4):\n    runner, sched = FakeModelRunner(), StaticBatchScheduler(max_batch_size=batch)\n    return LLMEngine(runner, scheduler=sched), runner, sched\n\n\ndef run(engine) -> int:\n    steps = 0\n    while engine.has_unfinished():\n        engine.step()\n        steps += 1\n    return steps\n\n\ndef test_static_example_utilization():\n    engine, _, sched = make_engine()\n    for i, m in enumerate([20, 50, 200, 30]):\n        engine.add_request(f\"r{i}\", [1], SamplingParams(max_tokens=m))\n    assert run(engine) == 200  # the group lasts as long as its longest request\n    assert sched.utilization == 300 / 800\n\n\ndef test_late_arrival_waits():\n    engine, runner, _ = make_engine()\n    for i, m in enumerate([20, 50, 200, 30]):\n        engine.add_request(f\"r{i}\", [1], SamplingParams(max_tokens=m))\n    engine.step()\n    engine.add_request(\"r4\", [1], SamplingParams(max_tokens=1))\n    run(engine)\n    first_r4 = next(i for i, s in enumerate(runner.history) if s.seqs[0].request_id == \"r4\")\n    assert first_r4 + 1 == 201  # r4 starts only after the whole first group\n\n\ndef test_batch_prefill_tokens():\n    engine, runner, _ = make_engine()\n    for i, n in enumerate([3, 5, 7]):\n        engine.add_request(f\"r{i}\", list(range(n)), SamplingParams(max_tokens=2))\n    engine.step()\n    first = runner.history[0]\n    assert first.is_prefill and first.num_batched_tokens == 15 and len(first.seqs) == 3\n\n\ndef test_group_order():\n    engine, runner, _ = make_engine()\n    for i in range(8):\n        engine.add_request(f\"r{i}\", [1], SamplingParams(max_tokens=2))\n    run(engine)\n    prefills = [[s.request_id for s in sched.seqs] for sched in runner.history if sched.is_prefill]\n    assert prefills == [[\"r0\", \"r1\", \"r2\", \"r3\"], [\"r4\", \"r5\", \"r6\", \"r7\"]]\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/engine/test_static.py -q",
+              "explain": "Runs only today's tests.",
+              "expect": "4 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W3D2.md`: the utilization of static batching on the worked example, and what causes the waste."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   folio/engine/engine.py\n  modified:   folio/engine/scheduler.py\nUntracked files:\n  notes/b/W3D2.md\n  tests/engine/test_static.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/engine/engine.py folio/engine/scheduler.py notes/b/W3D2.md tests/engine/test_static.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(engine): add static batching with a slot-utilization metric\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w3d2-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(engine): add static batching with a slot-utilization metric (B-W3-D2)\" --body \"Adds a Scheduler protocol, StaticBatchScheduler with slot utilization, and LLMEngine(scheduler=...); the 20/50/200/30 example is 37.5% utilized.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "When does a static batch admit new requests?",
+              "a": "Only when every member of the current batch has finished."
+            },
+            {
+              "q": "Why is static batching especially bad for chat workloads?",
+              "a": "Chat output lengths vary enormously (a few tokens to hundreds). A batch lives as long as its longest member, so most slots sit idle and new users wait for the whole batch, giving high TTFT and low utilization."
+            },
+            {
+              "q": "What would break in the utilization metric if finished sequences stayed in `running` until the batch ended?",
+              "a": "They'd be scheduled for decode steps they don't need (producing extra tokens or errors), and each would be counted as a useful slot, overstating utilization."
+            },
+            {
+              "q": "Batch of 4 with max_tokens 10, 10, 10, 10. Utilization?",
+              "a": "40 useful / (4 × 10) = 100%. Static batching is only efficient when lengths are equal."
+            },
+            {
+              "label": "Interview",
+              "q": "What's wrong with static batching for LLM serving?",
+              "a": "A batch runs until its longest sequence finishes, so slots of early-finishing sequences sit idle and newly arrived requests wait for the entire batch. With highly variable output lengths this wastes most of the batch capacity and inflates time-to-first-token; continuous batching fixes both by re-forming the batch every step."
+            }
+          ]
         }
       ],
       "deps": {
@@ -3629,11 +3840,12 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W3-D3",
       "track": "B",
       "week": 3,
       "day": 3,
-      "title": "SchedulerOutput for batched prefill and decode steps",
+      "title": "Packed inputs for a batch, and a token budget",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
@@ -3641,164 +3853,315 @@
         "learn_min": 20,
         "build_min": 38
       },
-      "why": "A batch's first step processes whole prompts; every later step processes one token per sequence. Track A's runner needs to know which it is, and how many tokens are coming, to build its inputs. Today you make `SchedulerOutput` describe batched steps precisely, the way nano-vllm's scheduler does, and keep prefill and decode in separate steps.",
-      "explainer": "**Two kinds of step.**\n- **Prefill step:** each scheduled sequence contributes all of its not-yet-processed tokens (its whole prompt, or prompt + earlier output after a preemption). `num_batched_tokens` = the sum of those lengths.\n- **Decode step:** each scheduled sequence contributes exactly one token, the last one it generated. `num_batched_tokens` = number of sequences.\n\n**Why keep them separate.** Mixing a 500-token prefill with 30 one-token decodes in one forward pass is possible (Sarathi-Serve's [[chunked-prefill|chunked prefill]] does it) but complicates the runner and the attention masks. Folio, like nano-vllm, runs a step as *either* prefill *or* decode. nano-vllm's `schedule()` tries prefills first: if anything can be prefilled, that step is a prefill; otherwise everyone running decodes.\n\n**What the runner derives from it.** Given `SchedulerOutput(seqs, is_prefill, num_batched_tokens)`, Track A's runner (Week 5) builds a packed batch:\n- prefill: `input_ids` = concatenation of each sequence's prompt tokens; `positions` = 0…len−1 for each sequence;\n- decode: `input_ids` = each sequence's last token; `positions` = its current length − 1.\n\nBoth are 1-D vectors of length `num_batched_tokens`, so the runner never pads. Today you write `make_inputs(sched)` in the engine package as the reference implementation, used by tests and by the fake runner. Track A's real runner must produce exactly the same tensors.\n\n**A limit per step.** nano-vllm also caps the work per step with `max_num_batched_tokens` and `max_num_seqs`. Add both as scheduler parameters now; a static batch respects `max_num_seqs` (= its batch size) and refuses to start a group whose total prompt length exceeds `max_num_batched_tokens`. Week 5 makes the [[token-budget|token budget]] central.\n\n**Invariants to check every step:** `num_batched_tokens == len(input_ids) == len(positions)`; decode steps have exactly one token per sequence; a sequence never appears twice in one step.",
-      "eighty_twenty": {
-        "focus": [
-          "A step is either prefill (all unprocessed tokens per sequence) or decode (one token each).",
-          "num_batched_tokens = sum of tokens contributed; positions continue each sequence's own count.",
-          "make_inputs(sched) is the reference for how a SchedulerOutput becomes packed input_ids/positions."
-        ],
-        "skip": [
-          "Chunked prefill (mixing a partial prefill into a step; Stretch).",
-          "Block allocation lines in nano-vllm's schedule() (Week 6).",
-          "Preemption in the decode loop (Week 7)."
-        ]
-      },
-      "resource": {
-        "title": "nano-vllm: Scheduler.schedule",
-        "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
-        "type": "code",
-        "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/scheduler.py#L25-L73",
-        "locator": "At commit bb823b3: `scheduler.py` lines 25–73 (`schedule`): the prefill loop (lines 29–54) and the decode loop (lines 56–73).",
-        "minutes": 10,
-        "focus": [
-          "The prefill loop: admit from `waiting` while under `max_num_seqs` and `max_num_batched_tokens`.",
-          "The early return: if anything was prefilled, the whole step is a prefill step.",
-          "The decode loop: one token per running sequence."
-        ],
-        "skip": [
-          "`block_manager` calls and preemption inside the decode loop (Weeks 6–7).",
-          "The chunked-prefill special case for the first sequence."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched scheduler.py at bb823b3 and read schedule() (lines 25–73)."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/engine/inputs.py",
-            "action": "create"
-          },
-          {
-            "path": "folio/engine/scheduler.py",
-            "action": "edit",
-            "note": "max_num_seqs and max_num_batched_tokens"
-          },
-          {
-            "path": "tests/engine/test_inputs.py",
-            "action": "create"
-          }
-        ],
-        "signatures": "@dataclass\nclass StepInputs:\n    input_ids: list[int]\n    positions: list[int]\n    seq_lens: list[int]       # tokens per sequence after this step\n    query_lens: list[int]     # tokens contributed this step\n\ndef make_inputs(sched: SchedulerOutput) -> StepInputs: ...",
-        "tasks": [
-          {
-            "id": "inputs",
-            "text": "Implement `make_inputs` for prefill and decode steps (starter).",
-            "minutes": 12
-          },
-          {
-            "id": "limits",
-            "text": "Add `max_num_seqs` and `max_num_batched_tokens` to the static scheduler.",
-            "minutes": 8
-          },
-          {
-            "id": "invariants",
-            "text": "Add step invariants to `tests/engine/helpers.py` and call them from the static tests.",
-            "minutes": 6
-          },
-          {
-            "id": "tests",
-            "text": "Write the `make_inputs` tests below.",
-            "minutes": 9
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR; ask A to review the input format.",
-            "minutes": 3
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/engine/inputs.py",
-            "lang": "python",
-            "code": "\"\"\"Reference construction of packed model inputs from a SchedulerOutput.\n\nTrack A's runner must produce exactly these input_ids and positions (as tensors).\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\n\nfrom folio.interfaces import SchedulerOutput\n\n\n@dataclass\nclass StepInputs:\n    input_ids: list[int]\n    positions: list[int]\n    seq_lens: list[int]\n    query_lens: list[int]\n\n\ndef make_inputs(sched: SchedulerOutput) -> StepInputs:\n    ids, pos, seq_lens, q_lens = [], [], [], []\n    for seq in sched.seqs:\n        if sched.is_prefill:\n            toks = seq.all_token_ids              # prompt (+ output so far, after a preemption)\n            # TODO: ids += toks; pos += range(len(toks)); q_lens.append(len(toks)); seq_lens.append(len(toks))\n        else:\n            # TODO: ids.append(last token); pos.append(seq.num_tokens - 1); q_lens.append(1); seq_lens.append(seq.num_tokens)\n            ...\n    assert len(ids) == sched.num_batched_tokens\n    return StepInputs(ids, pos, seq_lens, q_lens)\n"
-          }
-        ],
-        "acceptance": [
-          "Prefill of prompts [1, 2, 3] and [4, 5] → input_ids [1, 2, 3, 4, 5], positions [0, 1, 2, 0, 1].",
-          "Decode for those sequences after one generated token each → input_ids [last1, last2], positions [3, 2].",
-          "A static group whose prompts exceed max_num_batched_tokens is split. CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_prefill_inputs",
-            "cases": "Prompts [1, 2, 3] and [4, 5]: ids [1, 2, 3, 4, 5]; positions [0, 1, 2, 0, 1]; query_lens [3, 2]."
-          },
-          {
-            "name": "test_decode_inputs",
-            "cases": "After appending 7 and 9: ids [7, 9]; positions [3, 2]; seq_lens [4, 3]."
-          },
-          {
-            "name": "test_token_budget",
-            "cases": "max_num_batched_tokens 6, prompts of 4, 3, 2 tokens: first prefill takes only the first (4 + 3 > 6); the rest wait for the next group."
-          },
-          {
-            "name": "test_step_invariants",
-            "cases": "Across a full static run: len(ids) == num_batched_tokens; decode steps have query_lens all 1."
-          }
-        ],
-        "hints": [
-          "In a decode step, the token being fed is the one generated last step, at position `num_tokens − 1`. Its K and V haven't been computed yet; that's what this step does."
-        ]
-      },
-      "git": {
-        "branch": "b/w3d3-step-inputs",
-        "commits": [
-          "feat(engine): add reference packed-input construction",
-          "feat(engine): add per-step sequence and token limits",
-          "test(engine): cover prefill/decode inputs and token budget"
-        ],
-        "pr_title": "feat(engine): packed step inputs and per-step limits (B-W3-D3)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W3-D3 · feat(engine): packed step inputs and per-step limits",
-          "body": "Add folio/engine/inputs.py and step limits.\n\n- [ ] prefill/decode inputs\n- [ ] token budget\n- [ ] step invariants\n\nMilestone: Week 3 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Define exactly which token ids and positions a batched step sends to the model, and cap how many tokens one step may hold.",
+      "before": [
+        "Static batching is merged.",
+        "Ask A to review today's input format: their runner must match it."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "What are num_batched_tokens for a prefill of prompts of lengths 10, 20, 30, and for the following decode step?",
-          "a": "Prefill: 60. Decode: 3 (one per sequence)."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why does Folio run prefill and decode in separate steps?",
-          "a": "It keeps each step's inputs and attention pattern simple (whole prompts with causal masks, or one query token per sequence), which keeps the runner and the paged-attention code manageable. Mixing them (chunked prefill) improves latency under load but is a Stretch goal."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What breaks if decode positions were taken as `num_output_tokens` instead of `num_tokens − 1`?",
-          "a": "Positions would ignore the prompt length, so RoPE rotates the new token as if it were near the start of the text. Outputs become wrong (and stop matching HF) as soon as the KV cache is used."
-        },
-        {
-          "kind": "apply",
-          "q": "Sequence with a 12-token prompt has generated 5 tokens. In the next decode step, what position does it contribute?",
-          "a": "num_tokens − 1 = 17 − 1 = 16."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w3d3-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w3d3-work'"
         }
       ],
-      "feynman": "In `notes/b/W3D3.md`, explain how a batch of three sequences becomes one flat list of token ids and positions, for a prefill step and for a decode step.",
-      "interview": [
+      "steps": [
         {
-          "q": "How do serving engines batch sequences of different lengths without padding?",
-          "a": "They pack (concatenate) all tokens of all sequences into one 1-D batch, with per-token positions and per-sequence lengths (cumulative offsets) describing where each sequence starts. Attention uses those offsets to keep sequences separate. Prefill steps contribute each sequence's prompt; decode steps contribute one token per sequence."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 7,
+          "md": "**Two kinds of step.**\n- **Prefill step:** each scheduled sequence contributes all of its not-yet-processed tokens (its whole prompt, or prompt + earlier output after a preemption). `num_batched_tokens` = the sum of those lengths.\n- **Decode step:** each scheduled sequence contributes exactly one token, the last one it generated. `num_batched_tokens` = number of sequences.\n\n**Why keep them separate.** Mixing a 500-token prefill with 30 one-token decodes in one forward pass is possible (Sarathi-Serve's [[chunked-prefill|chunked prefill]] does it) but complicates the runner and the attention masks. Folio, like nano-vllm, runs a step as *either* prefill *or* decode. nano-vllm's `schedule()` tries prefills first: if anything can be prefilled, that step is a prefill; otherwise everyone running decodes.\n\n**What the runner derives from it.** Given `SchedulerOutput(seqs, is_prefill, num_batched_tokens)`, Track A's runner (Week 5) builds a packed batch:\n- prefill: `input_ids` = concatenation of each sequence's prompt tokens; `positions` = 0…len−1 for each sequence;\n- decode: `input_ids` = each sequence's last token; `positions` = its current length − 1.\n\nBoth are 1-D vectors of length `num_batched_tokens`, so the runner never pads. Today you write `make_inputs(sched)` in the engine package as the reference implementation, used by tests and by the fake runner. Track A's real runner must produce exactly the same tensors.\n\n**A limit per step.** nano-vllm also caps the work per step with `max_num_batched_tokens` and `max_num_seqs`. Add both as scheduler parameters now; a static batch respects `max_num_seqs` (= its batch size) and refuses to start a group whose total prompt length exceeds `max_num_batched_tokens`. Week 5 makes the [[token-budget|token budget]] central.\n\n**Invariants to check every step:** `num_batched_tokens == len(input_ids) == len(positions)`; decode steps have exactly one token per sequence; a sequence never appears twice in one step."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "nano-vllm: Scheduler.schedule",
+            "author": "GeeeekExplorer (Xingkai Yu) on GitHub",
+            "type": "code",
+            "url": "https://github.com/GeeeekExplorer/nano-vllm/blob/bb823b3e06983d71485a8e1f23715ebd87d98ef8/nanovllm/engine/scheduler.py#L25-L73",
+            "minutes": 10,
+            "what": "At commit bb823b3: `scheduler.py` lines 25–73 (`schedule`): the prefill loop (lines 29–54) and the decode loop (lines 56–73).",
+            "look_for": [
+              "The prefill loop: admit from `waiting` while under `max_num_seqs` and `max_num_batched_tokens`.",
+              "The early return: if anything was prefilled, the whole step is a prefill step.",
+              "The decode loop: one token per running sequence."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 20,
+          "files": [
+            {
+              "path": "folio/engine/inputs.py",
+              "action": "create",
+              "purpose": "The contract with Track A for batched steps: all sequences' tokens back to back in one flat list.",
+              "chunks": [
+                {
+                  "title": "Imports",
+                  "lines": [
+                    1,
+                    10
+                  ],
+                  "code": "\"\"\"How a step's sequences become one flat batch of model inputs.\n\nTrack A's runner must build exactly these input ids and positions (as tensors).\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\n\nfrom folio.interfaces import SchedulerOutput",
+                  "explain": [
+                    "A plain dataclass describes the four lists."
+                  ]
+                },
+                {
+                  "title": "`StepInputs`",
+                  "lines": [
+                    13,
+                    18
+                  ],
+                  "code": "@dataclass\nclass StepInputs:\n    input_ids: list[int]  # every token processed this step, all sequences back to back\n    positions: list[int]  # each token's position in its own sequence\n    seq_lens: list[int]  # each sequence's length after this step\n    query_lens: list[int]  # tokens each sequence contributes this step",
+                  "explain": [
+                    "`input_ids` and `positions` have one entry per token processed this step.",
+                    "`seq_lens` and `query_lens` have one entry per sequence: how long it is now, and how many tokens it adds this step. Week 5's batched attention needs both."
+                  ]
+                },
+                {
+                  "title": "`make_inputs`",
+                  "lines": [
+                    21,
+                    37
+                  ],
+                  "code": "def make_inputs(sched: SchedulerOutput) -> StepInputs:\n    ids, positions, seq_lens, query_lens = [], [], [], []\n    for seq in sched.seqs:\n        if sched.is_prefill:\n            tokens = seq.all_token_ids  # the prompt (plus earlier output, after a preemption)\n            ids += tokens\n            positions += range(len(tokens))\n            query_lens.append(len(tokens))\n            seq_lens.append(len(tokens))\n        else:  # decode: only the newest token goes in; the rest is (soon) in the KV cache\n            ids.append(seq.all_token_ids[-1])\n            positions.append(seq.num_tokens - 1)\n            query_lens.append(1)\n            seq_lens.append(seq.num_tokens)\n    if len(ids) != sched.num_batched_tokens:\n        raise ValueError(f\"{len(ids)} tokens built, scheduler said {sched.num_batched_tokens}\")\n    return StepInputs(ids, positions, seq_lens, query_lens)",
+                  "explain": [
+                    "Prefill: every token of every prompt, with positions restarting at 0 for each sequence.",
+                    "Decode: one token per sequence (its newest), at position length − 1. The earlier tokens are already in the KV cache.",
+                    "A mismatch with the scheduler's count is a bug, so it raises."
+                  ]
+                }
+              ],
+              "full": "\"\"\"How a step's sequences become one flat batch of model inputs.\n\nTrack A's runner must build exactly these input ids and positions (as tensors).\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\n\nfrom folio.interfaces import SchedulerOutput\n\n\n@dataclass\nclass StepInputs:\n    input_ids: list[int]  # every token processed this step, all sequences back to back\n    positions: list[int]  # each token's position in its own sequence\n    seq_lens: list[int]  # each sequence's length after this step\n    query_lens: list[int]  # tokens each sequence contributes this step\n\n\ndef make_inputs(sched: SchedulerOutput) -> StepInputs:\n    ids, positions, seq_lens, query_lens = [], [], [], []\n    for seq in sched.seqs:\n        if sched.is_prefill:\n            tokens = seq.all_token_ids  # the prompt (plus earlier output, after a preemption)\n            ids += tokens\n            positions += range(len(tokens))\n            query_lens.append(len(tokens))\n            seq_lens.append(len(tokens))\n        else:  # decode: only the newest token goes in; the rest is (soon) in the KV cache\n            ids.append(seq.all_token_ids[-1])\n            positions.append(seq.num_tokens - 1)\n            query_lens.append(1)\n            seq_lens.append(seq.num_tokens)\n    if len(ids) != sched.num_batched_tokens:\n        raise ValueError(f\"{len(ids)} tokens built, scheduler said {sched.num_batched_tokens}\")\n    return StepInputs(ids, positions, seq_lens, query_lens)\n"
+            },
+            {
+              "path": "folio/engine/scheduler.py",
+              "action": "edit",
+              "purpose": "The static scheduler gets a token budget.",
+              "chunks": [
+                {
+                  "title": "The budget setting",
+                  "lines": [
+                    56,
+                    58
+                  ],
+                  "code": "    def __init__(self, max_batch_size: int = 4, max_num_batched_tokens: int = 4096) -> None:\n        self.max_batch_size = max_batch_size\n        self.max_num_batched_tokens = max_num_batched_tokens  # the most tokens one step may hold",
+                  "explain": [
+                    "`max_num_batched_tokens` caps the tokens in one step. Long prompts make prefill steps huge; the cap keeps any one step from taking too long."
+                  ]
+                },
+                {
+                  "title": "Group building moves into a method",
+                  "lines": [
+                    73,
+                    73
+                  ],
+                  "code": "            group = self._next_group()",
+                  "explain": [
+                    "The rule got more complex, so it gets its own method."
+                  ]
+                },
+                {
+                  "title": "`_next_group`: seats and tokens",
+                  "lines": [
+                    86,
+                    99
+                  ],
+                  "code": "    def _next_group(self) -> list[Sequence]:\n        \"\"\"Take waiting requests in order while both the seat and the token budget allow.\n\n        The first request is always taken, even if its prompt alone exceeds the budget,\n        so a long prompt can never be stuck forever.\n        \"\"\"\n        group, tokens = [], 0\n        while self.waiting and len(group) < self.max_batch_size:\n            n = self.waiting[0].num_tokens\n            if group and tokens + n > self.max_num_batched_tokens:\n                break\n            group.append(self.waiting.popleft())\n            tokens += n\n        return group",
+                  "explain": [
+                    "Take waiting requests in order while there's a seat **and** their prompts fit in the budget.",
+                    "The first request is always taken, even if its prompt alone is over budget, so a long prompt can never wait forever."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Schedulers decide which sequences run in each engine step.\"\"\"\n\nfrom __future__ import annotations\n\nfrom collections import deque\nfrom typing import Protocol\n\nfrom folio.interfaces import SchedulerOutput, Sequence, SequenceStatus\n\n\nclass Scheduler(Protocol):\n    \"\"\"What the engine needs from any scheduler.\"\"\"\n\n    def add(self, seq: Sequence) -> None: ...\n\n    def schedule(self) -> SchedulerOutput | None: ...\n\n    def finish(self, seq: Sequence) -> None: ...\n\n\nclass FIFOScheduler:\n    \"\"\"One request at a time, in arrival order. Week 3 replaces this with batching.\"\"\"\n\n    def __init__(self) -> None:\n        self.waiting: deque[Sequence] = deque()\n        self.running: list[Sequence] = []\n\n    def add(self, seq: Sequence) -> None:\n        self.waiting.append(seq)\n\n    def schedule(self) -> SchedulerOutput | None:\n        \"\"\"Decode the running sequence, or start (prefill) the next waiting one.\"\"\"\n        if self.running:\n            return SchedulerOutput(self.running[:], is_prefill=False, num_batched_tokens=1)\n        if self.waiting:\n            seq = self.waiting.popleft()\n            seq.set_status(SequenceStatus.RUNNING)\n            self.running.append(seq)\n            return SchedulerOutput([seq], is_prefill=True, num_batched_tokens=seq.num_tokens)\n        return None\n\n    def finish(self, seq: Sequence) -> None:\n        \"\"\"Forget a sequence that has finished or been aborted.\"\"\"\n        if seq in self.running:\n            self.running.remove(seq)\n        elif seq in self.waiting:\n            self.waiting.remove(seq)\n\n\nclass StaticBatchScheduler:\n    \"\"\"Run a group of up to max_batch_size requests until all of them finish, then the next group.\n\n    Tracks how many batch slots did useful work, to show how much static batching wastes.\n    \"\"\"\n\n    def __init__(self, max_batch_size: int = 4, max_num_batched_tokens: int = 4096) -> None:\n        self.max_batch_size = max_batch_size\n        self.max_num_batched_tokens = max_num_batched_tokens  # the most tokens one step may hold\n        self.waiting: deque[Sequence] = deque()\n        self.running: list[Sequence] = []\n        self.capacity_slot_steps = 0  # max_batch_size slots offered in every step\n        self.useful_slot_steps = 0  # slots that actually produced a token\n\n    def add(self, seq: Sequence) -> None:\n        self.waiting.append(seq)\n\n    def schedule(self) -> SchedulerOutput | None:\n        if self.running:  # the group is still going: one decode step for everyone left\n            out = SchedulerOutput(\n                self.running[:], is_prefill=False, num_batched_tokens=len(self.running)\n            )\n        elif self.waiting:  # start the next group with one prefill step\n            group = self._next_group()\n            for seq in group:\n                seq.set_status(SequenceStatus.RUNNING)\n            self.running = group\n            out = SchedulerOutput(\n                group[:], is_prefill=True, num_batched_tokens=sum(s.num_tokens for s in group)\n            )\n        else:\n            return None\n        self.capacity_slot_steps += self.max_batch_size\n        self.useful_slot_steps += len(out.seqs)\n        return out\n\n    def _next_group(self) -> list[Sequence]:\n        \"\"\"Take waiting requests in order while both the seat and the token budget allow.\n\n        The first request is always taken, even if its prompt alone exceeds the budget,\n        so a long prompt can never be stuck forever.\n        \"\"\"\n        group, tokens = [], 0\n        while self.waiting and len(group) < self.max_batch_size:\n            n = self.waiting[0].num_tokens\n            if group and tokens + n > self.max_num_batched_tokens:\n                break\n            group.append(self.waiting.popleft())\n            tokens += n\n        return group\n\n    def finish(self, seq: Sequence) -> None:\n        if seq in self.running:\n            self.running.remove(seq)\n        elif seq in self.waiting:\n            self.waiting.remove(seq)\n\n    @property\n    def utilization(self) -> float:\n        \"\"\"Useful slot-steps / offered slot-steps: 1.0 means no slot was ever idle.\"\"\"\n        return (\n            self.useful_slot_steps / self.capacity_slot_steps if self.capacity_slot_steps else 0.0\n        )\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 12,
+          "files": [
+            {
+              "path": "tests/engine/helpers.py",
+              "action": "edit",
+              "purpose": "You add `check_step`, rules every scheduled step must follow.",
+              "chunks": [
+                {
+                  "title": "Imports",
+                  "lines": [
+                    8,
+                    9
+                  ],
+                  "code": "from folio.engine.inputs import make_inputs\nfrom folio.interfaces import RequestOutput, SchedulerOutput, SequenceStatus",
+                  "explain": [
+                    "The inputs builder and the step type."
+                  ]
+                },
+                {
+                  "title": "`check_step`",
+                  "lines": [
+                    40,
+                    49
+                  ],
+                  "code": "def check_step(sched: SchedulerOutput) -> None:\n    \"\"\"Rules every scheduled step must follow, checked on the inputs the model would get.\"\"\"\n    inputs = make_inputs(sched)\n    assert len(inputs.input_ids) == sched.num_batched_tokens\n    if sched.is_prefill:\n        expected = [p for n in inputs.query_lens for p in range(n)]  # each prompt counts from 0\n        assert inputs.positions == expected, \"prefill positions restart at 0 for every sequence\"\n    else:\n        assert inputs.query_lens == [1] * len(sched.seqs), \"decode adds exactly one token each\"\n        assert inputs.positions == [n - 1 for n in inputs.seq_lens], \"newest token is last\"",
+                  "explain": [
+                    "Builds the inputs the model would receive and checks them: the token count matches, prefill positions restart at 0 for every sequence, and every decode step adds exactly one token per sequence at its last position."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Shared test helpers: run an engine to completion and check what must always be true.\"\"\"\n\nfrom __future__ import annotations\n\nfrom collections.abc import Callable\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.inputs import make_inputs\nfrom folio.interfaces import RequestOutput, SchedulerOutput, SequenceStatus\n\n\ndef drain(\n    engine: LLMEngine,\n    max_steps: int = 10_000,\n    on_step: Callable[[int, LLMEngine], None] | None = None,\n) -> list[RequestOutput]:\n    \"\"\"Call step() until no work is left. on_step(i, engine) runs before step i (from 0).\"\"\"\n    outputs: list[RequestOutput] = []\n    for i in range(max_steps):\n        if on_step:\n            on_step(i, engine)\n        if not engine.has_unfinished():\n            return outputs\n        outputs += engine.step()\n    raise AssertionError(f\"engine still busy after {max_steps} steps\")\n\n\ndef check_invariants(engine: LLMEngine, outputs: list[RequestOutput]) -> None:\n    \"\"\"Rules that must hold after every step.\"\"\"\n    running = [s for s in engine.seqs.values() if s.status is SequenceStatus.RUNNING]\n    assert len(running) <= 1, \"the FIFO scheduler runs one request at a time\"\n    finals = [o.request_id for o in outputs if o.finished]\n    assert len(finals) == len(set(finals)), \"a request finished twice\"\n    for rid in finals:\n        assert engine.seqs[rid].is_finished, f\"{rid} reported finished but isn't\"\n    queued = [*engine.scheduler.waiting, *engine.scheduler.running]\n    assert not any(s.is_finished for s in queued), \"a finished request is still queued\"\n\n\ndef check_step(sched: SchedulerOutput) -> None:\n    \"\"\"Rules every scheduled step must follow, checked on the inputs the model would get.\"\"\"\n    inputs = make_inputs(sched)\n    assert len(inputs.input_ids) == sched.num_batched_tokens\n    if sched.is_prefill:\n        expected = [p for n in inputs.query_lens for p in range(n)]  # each prompt counts from 0\n        assert inputs.positions == expected, \"prefill positions restart at 0 for every sequence\"\n    else:\n        assert inputs.query_lens == [1] * len(sched.seqs), \"decode adds exactly one token each\"\n        assert inputs.positions == [n - 1 for n in inputs.seq_lens], \"newest token is last\"\n"
+            },
+            {
+              "path": "tests/engine/test_inputs.py",
+              "action": "create",
+              "purpose": "The input format, the budget, and the rules checked on every step of a full run.",
+              "chunks": [
+                {
+                  "title": "A helper",
+                  "lines": [
+                    1,
+                    13
+                  ],
+                  "code": "from helpers import check_step\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.inputs import make_inputs\nfrom folio.engine.scheduler import StaticBatchScheduler\nfrom folio.interfaces import SamplingParams, SchedulerOutput, Sequence, SequenceStatus\n\n\ndef running(rid: str, prompt: list[int]) -> Sequence:\n    seq = Sequence(rid, prompt_token_ids=prompt, sampling_params=SamplingParams())\n    seq.set_status(SequenceStatus.RUNNING)\n    return seq",
+                  "explain": [
+                    "`running` makes a sequence that's already RUNNING."
+                  ]
+                },
+                {
+                  "title": "Prefill and decode inputs",
+                  "lines": [
+                    16,
+                    31
+                  ],
+                  "code": "def test_prefill_inputs():\n    a, b = running(\"a\", [1, 2, 3]), running(\"b\", [4, 5])\n    inputs = make_inputs(SchedulerOutput([a, b], is_prefill=True, num_batched_tokens=5))\n    assert inputs.input_ids == [1, 2, 3, 4, 5]\n    assert inputs.positions == [0, 1, 2, 0, 1]\n    assert inputs.query_lens == [3, 2] and inputs.seq_lens == [3, 2]\n\n\ndef test_decode_inputs():\n    a, b = running(\"a\", [1, 2, 3]), running(\"b\", [4, 5])\n    a.append_token(7)\n    b.append_token(9)\n    inputs = make_inputs(SchedulerOutput([a, b], is_prefill=False, num_batched_tokens=2))\n    assert inputs.input_ids == [7, 9]\n    assert inputs.positions == [3, 2]  # the newest token's position in its own sequence\n    assert inputs.seq_lens == [4, 3] and inputs.query_lens == [1, 1]",
+                  "explain": [
+                    "Two prompts packed back to back; then their two newest tokens at positions 3 and 2."
+                  ]
+                },
+                {
+                  "title": "The budget",
+                  "lines": [
+                    34,
+                    42
+                  ],
+                  "code": "def test_token_budget():\n    runner = FakeModelRunner()\n    engine = LLMEngine(runner, scheduler=StaticBatchScheduler(4, max_num_batched_tokens=6))\n    for i, n in enumerate([4, 3, 2]):\n        engine.add_request(f\"r{i}\", list(range(1, n + 1)), SamplingParams(max_tokens=1))\n    engine.step()\n    assert [s.request_id for s in runner.history[0].seqs] == [\"r0\"]  # 4 + 3 > 6\n    engine.step()\n    assert [s.request_id for s in runner.history[1].seqs] == [\"r1\", \"r2\"]  # 3 + 2 fits",
+                  "explain": [
+                    "Prompts of 4, 3 and 2 tokens with a budget of 6: the first group holds only the 4-token prompt, the next holds 3 + 2."
+                  ]
+                },
+                {
+                  "title": "Checking every step",
+                  "lines": [
+                    45,
+                    60
+                  ],
+                  "code": "class CheckingRunner(FakeModelRunner):\n    \"\"\"Checks every step's inputs before producing tokens, exactly as the model would see them.\"\"\"\n\n    def execute(self, sched):\n        check_step(sched)\n        return super().execute(sched)\n\n\ndef test_step_invariants():\n    runner = CheckingRunner()\n    engine = LLMEngine(runner, scheduler=StaticBatchScheduler(4))\n    for i, m in enumerate([3, 5, 2, 4, 6, 1]):\n        engine.add_request(f\"r{i}\", list(range(1, i + 3)), SamplingParams(max_tokens=m))\n    while engine.has_unfinished():\n        engine.step()\n    assert len(runner.history) == 5 + 6  # group 1 lasts 5 steps, group 2 lasts 6",
+                  "explain": [
+                    "A runner that runs `check_step` on each step **before** producing tokens, when the sequences are exactly as the model would see them.",
+                    "The last line checks the step count: the first group lasts 5 steps, the second 6."
+                  ]
+                }
+              ],
+              "full": "from helpers import check_step\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.inputs import make_inputs\nfrom folio.engine.scheduler import StaticBatchScheduler\nfrom folio.interfaces import SamplingParams, SchedulerOutput, Sequence, SequenceStatus\n\n\ndef running(rid: str, prompt: list[int]) -> Sequence:\n    seq = Sequence(rid, prompt_token_ids=prompt, sampling_params=SamplingParams())\n    seq.set_status(SequenceStatus.RUNNING)\n    return seq\n\n\ndef test_prefill_inputs():\n    a, b = running(\"a\", [1, 2, 3]), running(\"b\", [4, 5])\n    inputs = make_inputs(SchedulerOutput([a, b], is_prefill=True, num_batched_tokens=5))\n    assert inputs.input_ids == [1, 2, 3, 4, 5]\n    assert inputs.positions == [0, 1, 2, 0, 1]\n    assert inputs.query_lens == [3, 2] and inputs.seq_lens == [3, 2]\n\n\ndef test_decode_inputs():\n    a, b = running(\"a\", [1, 2, 3]), running(\"b\", [4, 5])\n    a.append_token(7)\n    b.append_token(9)\n    inputs = make_inputs(SchedulerOutput([a, b], is_prefill=False, num_batched_tokens=2))\n    assert inputs.input_ids == [7, 9]\n    assert inputs.positions == [3, 2]  # the newest token's position in its own sequence\n    assert inputs.seq_lens == [4, 3] and inputs.query_lens == [1, 1]\n\n\ndef test_token_budget():\n    runner = FakeModelRunner()\n    engine = LLMEngine(runner, scheduler=StaticBatchScheduler(4, max_num_batched_tokens=6))\n    for i, n in enumerate([4, 3, 2]):\n        engine.add_request(f\"r{i}\", list(range(1, n + 1)), SamplingParams(max_tokens=1))\n    engine.step()\n    assert [s.request_id for s in runner.history[0].seqs] == [\"r0\"]  # 4 + 3 > 6\n    engine.step()\n    assert [s.request_id for s in runner.history[1].seqs] == [\"r1\", \"r2\"]  # 3 + 2 fits\n\n\nclass CheckingRunner(FakeModelRunner):\n    \"\"\"Checks every step's inputs before producing tokens, exactly as the model would see them.\"\"\"\n\n    def execute(self, sched):\n        check_step(sched)\n        return super().execute(sched)\n\n\ndef test_step_invariants():\n    runner = CheckingRunner()\n    engine = LLMEngine(runner, scheduler=StaticBatchScheduler(4))\n    for i, m in enumerate([3, 5, 2, 4, 6, 1]):\n        engine.add_request(f\"r{i}\", list(range(1, i + 3)), SamplingParams(max_tokens=m))\n    while engine.has_unfinished():\n        engine.step()\n    assert len(runner.history) == 5 + 6  # group 1 lasts 5 steps, group 2 lasts 6\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/engine/test_inputs.py -q",
+              "explain": "Runs only today's tests.",
+              "expect": "4 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W3D3.md`: write out `input_ids` and `positions` for a prefill of prompts [5, 6, 7] and [8, 9], then the next decode step."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   folio/engine/scheduler.py\n  modified:   tests/engine/helpers.py\nUntracked files:\n  folio/engine/inputs.py\n  notes/b/W3D3.md\n  tests/engine/test_inputs.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/engine/scheduler.py tests/engine/helpers.py folio/engine/inputs.py notes/b/W3D3.md tests/engine/test_inputs.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(engine): build packed step inputs and cap tokens per step\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w3d3-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(engine): build packed step inputs and cap tokens per step (B-W3-D3)\" --body \"Adds make_inputs/StepInputs (the packed batch format for Track A), a token budget for the static scheduler, and per-step invariant checks.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "What are num_batched_tokens for a prefill of prompts of lengths 10, 20, 30, and for the following decode step?",
+              "a": "Prefill: 60. Decode: 3 (one per sequence)."
+            },
+            {
+              "q": "Why does Folio run prefill and decode in separate steps?",
+              "a": "It keeps each step's inputs and attention pattern simple (whole prompts with causal masks, or one query token per sequence), which keeps the runner and the paged-attention code manageable. Mixing them (chunked prefill) improves latency under load but is a Stretch goal."
+            },
+            {
+              "q": "What breaks if decode positions were taken as `num_output_tokens` instead of `num_tokens − 1`?",
+              "a": "Positions would ignore the prompt length, so RoPE rotates the new token as if it were near the start of the text. Outputs become wrong (and stop matching HF) as soon as the KV cache is used."
+            },
+            {
+              "q": "Sequence with a 12-token prompt has generated 5 tokens. In the next decode step, what position does it contribute?",
+              "a": "num_tokens − 1 = 17 − 1 = 16."
+            },
+            {
+              "label": "Interview",
+              "q": "How do serving engines batch sequences of different lengths without padding?",
+              "a": "They pack (concatenate) all tokens of all sequences into one 1-D batch, with per-token positions and per-sequence lengths (cumulative offsets) describing where each sequence starts. Attention uses those offsets to keep sequences separate. Prefill steps contribute each sequence's prompt; decode steps contribute one token per sequence."
+            }
+          ]
         }
       ],
       "deps": {
@@ -3817,11 +4180,12 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W3-D4",
       "track": "B",
       "week": 3,
       "day": 4,
-      "title": "Incremental detokenization for streaming",
+      "title": "Streaming real text without broken characters",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
@@ -3829,163 +4193,338 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "Streaming means sending text after every token, but a single token doesn't always decode to valid text. Qwen splits \" 🚀\" into three tokens, and each one alone decodes to \"&#xFFFD;\". Today you build the detokenizer that streams exactly the right text: nothing broken, nothing missing.",
-      "explainer": "**The problem, with real ids.** Qwen2.5's tokenizer is byte-level BPE: tokens are sequences of *bytes*, not characters. An emoji is 4 bytes in UTF-8, and BPE may split them across tokens. For `\"Folio 🚀 serves 多用户\"`:\n\n| ids | decoded one at a time |\n|---|---|\n| 37, 72167 | `F`, `olio` |\n| 11162, 248, 222 | &#xFFFD; &#xFFFD; &#xFFFD; (each shows the replacement character; the space + 🚀's 4 bytes, split over 3 tokens) |\n| 17045 | ` serves` |\n| 40666, 248 | &#xFFFD; &#xFFFD; (the space + 多 split over 2 tokens) |\n| 20002 | `用户` |\n\nDecoding token by token and concatenating would stream \"F olio &#xFFFD;&#xFFFD;&#xFFFD;  serves &#xFFFD;&#xFFFD;用户\": garbage. (&#xFFFD;, U+FFFD, is what the decoder emits for incomplete byte sequences.)\n\n**The fix: decode windows, emit the new suffix.** Keep two offsets into the output ids:\n- `prefix_offset`: start of a small window of already-emitted tokens (for context);\n- `read_offset`: end of what's been emitted.\n\nAfter appending a token:\n\n```\nprefix_text = decode(ids[prefix_offset:read_offset])\nnew_text    = decode(ids[prefix_offset:])\nif new_text ends with \"\\ufffd\":       # bytes still incomplete: wait for more tokens\n    return \"\"\ndelta = new_text[len(prefix_text):]\nprefix_offset, read_offset = read_offset, len(ids)\nreturn delta\n```\n\nFor the 🚀 tokens: after 11162 and 248 the window still ends in U+FFFD (&#xFFFD;), so nothing is emitted. After 222 the bytes complete and the delta is ` 🚀`. Decoding a small window instead of the whole output each time keeps the cost constant per token. vLLM's detokenizer uses this prefix/read-offset scheme.\n\n**Invariant:** joining every delta must equal `decode(all output ids)`, and no delta may contain `\\ufffd` unless the model really produced invalid bytes at the end.\n\n**Where it plugs in.** `LLMEngine` gets an `IncrementalDetokenizer` per sequence. `RequestOutput.delta_text` is what it returns, and Track B's stop-string checker (W2-D4) consumes those deltas.",
-      "eighty_twenty": {
-        "focus": [
-          "Byte-level tokens can split one character across several tokens.",
-          "Decode a window and emit only the new suffix; wait while it ends in U+FFFD.",
-          "Joined deltas must equal decoding everything at once."
-        ],
-        "skip": [
-          "Unicode normalization forms.",
-          "SentencePiece-specific space handling (Qwen uses byte-level BPE).",
-          "Special-token decoding options beyond skip_special_tokens."
-        ]
-      },
-      "resource": {
-        "title": "Let's build the GPT Tokenizer",
-        "author": "Andrej Karpathy (YouTube)",
-        "type": "video",
-        "url": "https://www.youtube.com/watch?v=zduSFxRajkE",
-        "locator": "00:42:47–00:48:21: chapter \"decoding tokens to strings\". Stop at \"encoding strings to tokens\".",
-        "minutes": 6,
-        "focus": [
-          "Why decoding arbitrary token sequences can produce invalid UTF-8.",
-          "`errors=\"replace\"` and where the replacement character &#xFFFD; comes from.",
-          "That tokens are byte strings, not characters."
-        ],
-        "skip": [
-          "The encoding chapter that follows (not needed for streaming)."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Chapter list from the video's description (fetched from youtube.com); video length 133 min."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "folio/engine/detok.py",
-            "action": "create"
-          },
-          {
-            "path": "folio/engine/engine.py",
-            "action": "edit",
-            "note": "use IncrementalDetokenizer per sequence"
-          },
-          {
-            "path": "tests/engine/test_detok.py",
-            "action": "create"
-          }
-        ],
-        "signatures": "class IncrementalDetokenizer:\n    def __init__(self, tokenizer, prompt_ids: list[int] | None = None, window: int = 5) -> None: ...\n    def add(self, token_id: int) -> str:\n        \"\"\"Append one generated token; return the newly completed text (possibly empty).\"\"\"",
-        "tasks": [
-          {
-            "id": "detok",
-            "text": "Implement `IncrementalDetokenizer.add` with prefix/read offsets (starter).",
-            "minutes": 12
-          },
-          {
-            "id": "tests",
-            "text": "Write the tests with the real Qwen tokenizer (tokenizer files only, no weights) on the explainer's sentence.",
-            "minutes": 12
-          },
-          {
-            "id": "engine",
-            "text": "Use it in `LLMEngine` when a tokenizer is supplied (keep the placeholder otherwise).",
-            "minutes": 8
-          },
-          {
-            "id": "eos",
-            "text": "Make sure EOS tokens produce no text (`skip_special_tokens=True`).",
-            "minutes": 4
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR.",
-            "minutes": 4
-          }
-        ],
-        "starter": [
-          {
-            "path": "folio/engine/detok.py",
-            "lang": "python",
-            "code": "\"\"\"Stream text token by token without emitting broken characters.\"\"\"\n\nfrom __future__ import annotations\n\nREPLACEMENT = \"\\ufffd\"\n\n\nclass IncrementalDetokenizer:\n    def __init__(self, tokenizer, prompt_ids: list[int] | None = None, window: int = 5) -> None:\n        self.tok = tokenizer\n        self.ids: list[int] = list(prompt_ids[-window:]) if prompt_ids else []   # a little context\n        self.prefix_offset = 0\n        self.read_offset = len(self.ids)\n\n    def _decode(self, ids: list[int]) -> str:\n        return self.tok.decode(ids, skip_special_tokens=True)\n\n    def add(self, token_id: int) -> str:\n        self.ids.append(token_id)\n        prefix_text = self._decode(self.ids[self.prefix_offset:self.read_offset])\n        new_text = self._decode(self.ids[self.prefix_offset:])\n        # TODO: if new_text ends with REPLACEMENT -> return \"\"\n        # TODO: delta = new_text[len(prefix_text):]; advance offsets; return delta\n        raise NotImplementedError\n"
-          }
-        ],
-        "acceptance": [
-          "Feeding the ids of `Folio 🚀 serves 多用户` one by one emits deltas whose join equals the original text, and no delta contains &#xFFFD;.",
-          "The three 🚀 tokens emit `\"\"`, `\"\"`, `\" 🚀\"`.",
-          "Engine outputs carry clean deltas when a tokenizer is given. CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_emoji_waits_for_complete_bytes",
-            "cases": "ids 11162, 248, 222 → deltas \"\", \"\", \" 🚀\"."
-          },
-          {
-            "name": "test_join_equals_full_decode",
-            "cases": "ids [37, 72167, 11162, 248, 222, 17045, 40666, 248, 20002] → \"\".join(deltas) == \"Folio 🚀 serves 多用户\"; no delta contains \\ufffd."
-          },
-          {
-            "name": "test_eos_emits_nothing",
-            "cases": "Appending 151645 returns \"\"."
-          },
-          {
-            "name": "test_prompt_context",
-            "cases": "With prompt ids for \"Hello\", the first output token \" world\" (1879) returns \" world\" including its leading space."
-          }
-        ],
-        "hints": [
-          "Load only the tokenizer: `AutoTokenizer.from_pretrained(\"Qwen/Qwen2.5-0.5B-Instruct\")` downloads ~10 MB, no weights. On CI, mark these tests `model` or vendor a cached tokenizer.json.",
-          "If spaces vanish at the start of deltas, you're decoding single tokens without the context window. The leading-space token only renders right after a preceding token."
-        ]
-      },
-      "git": {
-        "branch": "b/w3d4-incremental-detok",
-        "commits": [
-          "feat(engine): add incremental detokenizer for streaming",
-          "test(engine): stream emoji and CJK text correctly"
-        ],
-        "pr_title": "feat(engine): incremental detokenization (B-W3-D4)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W3-D4 · feat(engine): incremental detokenization",
-          "body": "Add folio/engine/detok.py and use it in the engine.\n\n- [ ] emoji/CJK stream cleanly\n- [ ] joined deltas == full decode\n\nMilestone: Week 3 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Turn generated tokens into text one token at a time, waiting when a character spans several tokens, and use it in the engine.",
+      "before": [
+        "Packed inputs are merged.",
+        "The tokenizer files are downloaded (`bash scripts/download_data.sh`)."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "How many Qwen2.5 tokens does \" 🚀\" take in the explainer's sentence, and what do they decode to individually?",
-          "a": "Three (11162, 248, 222); each decodes to the replacement character \"&#xFFFD;\" on its own."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why decode a small window instead of the whole output every time?",
-          "a": "Decoding the whole output each step costs time proportional to its length, so streaming gets slower as answers grow. A fixed window keeps per-token work constant while still giving the context needed for correct spacing and multi-token characters."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What breaks in the stop-string checker if deltas can contain partial-character garbage?",
-          "a": "Its text no longer equals the real output, so stop strings containing those characters aren't found, and garbage characters are streamed to the user."
-        },
-        {
-          "kind": "apply",
-          "q": "Ids 40666, 248, 20002 arrive one at a time. What are the deltas?",
-          "a": "\"\" (incomplete bytes), \" 多\", \"用户\"."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w3d4-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w3d4-work'"
         }
       ],
-      "feynman": "In `notes/b/W3D4.md`, explain why streaming token-by-token text is harder than it looks, using the 🚀 example.",
-      "interview": [
+      "steps": [
         {
-          "q": "How do you stream text from a byte-level BPE model without emitting broken characters?",
-          "a": "Keep a small window of recent token ids and two offsets. After each new token, decode the window with and without the new tokens and emit only the newly added suffix, but hold it back while the decoded text ends in the Unicode replacement character, which means a multi-byte character is incomplete. Concatenated deltas then equal the full decode."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 7,
+          "md": "**The problem, with real ids.** Qwen2.5's tokenizer is byte-level BPE: tokens are sequences of *bytes*, not characters. An emoji is 4 bytes in UTF-8, and BPE may split them across tokens. For `\"Folio 🚀 serves 多用户\"`:\n\n| ids | decoded one at a time |\n|---|---|\n| 37, 72167 | `F`, `olio` |\n| 11162, 248, 222 | &#xFFFD; &#xFFFD; &#xFFFD; (each shows the replacement character; the space + 🚀's 4 bytes, split over 3 tokens) |\n| 17045 | ` serves` |\n| 40666, 248 | &#xFFFD; &#xFFFD; (the space + 多 split over 2 tokens) |\n| 20002 | `用户` |\n\nDecoding token by token and concatenating would stream \"F olio &#xFFFD;&#xFFFD;&#xFFFD;  serves &#xFFFD;&#xFFFD;用户\": garbage. (&#xFFFD;, U+FFFD, is what the decoder emits for incomplete byte sequences.)\n\n**The fix: decode windows, emit the new suffix.** Keep two offsets into the output ids:\n- `prefix_offset`: start of a small window of already-emitted tokens (for context);\n- `read_offset`: end of what's been emitted.\n\nAfter appending a token:\n\n```\nprefix_text = decode(ids[prefix_offset:read_offset])\nnew_text    = decode(ids[prefix_offset:])\nif new_text ends with \"\\ufffd\":       # bytes still incomplete: wait for more tokens\n    return \"\"\ndelta = new_text[len(prefix_text):]\nprefix_offset, read_offset = read_offset, len(ids)\nreturn delta\n```\n\nFor the 🚀 tokens: after 11162 and 248 the window still ends in U+FFFD (&#xFFFD;), so nothing is emitted. After 222 the bytes complete and the delta is ` 🚀`. Decoding a small window instead of the whole output each time keeps the cost constant per token. vLLM's detokenizer uses this prefix/read-offset scheme.\n\n**Invariant:** joining every delta must equal `decode(all output ids)`, and no delta may contain `\\ufffd` unless the model really produced invalid bytes at the end.\n\n**Where it plugs in.** `LLMEngine` gets an `IncrementalDetokenizer` per sequence. `RequestOutput.delta_text` is what it returns, and Track B's stop-string checker (W2-D4) consumes those deltas."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 6,
+          "resource": {
+            "title": "Let's build the GPT Tokenizer",
+            "author": "Andrej Karpathy (YouTube)",
+            "type": "video",
+            "url": "https://www.youtube.com/watch?v=zduSFxRajkE",
+            "minutes": 6,
+            "what": "00:42:47–00:48:21: chapter \"decoding tokens to strings\". Stop at \"encoding strings to tokens\".",
+            "look_for": [
+              "Why decoding arbitrary token sequences can produce invalid UTF-8.",
+              "`errors=\"replace\"` and where the replacement character &#xFFFD; comes from.",
+              "That tokens are byte strings, not characters."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 20,
+          "files": [
+            {
+              "path": "folio/engine/detok.py",
+              "action": "create",
+              "purpose": "One `IncrementalDetokenizer` per request.",
+              "chunks": [
+                {
+                  "title": "The replacement character",
+                  "lines": [
+                    1,
+                    5
+                  ],
+                  "code": "\"\"\"Stream text token by token without ever sending half a character.\"\"\"\n\nfrom __future__ import annotations\n\nREPLACEMENT = \"�\"  # what decode() shows for bytes that aren't a complete character yet",
+                  "explain": [
+                    "Decoding the first byte of a 4-byte emoji gives `\\ufffd` (shown as �): \"not a complete character yet\"."
+                  ]
+                },
+                {
+                  "title": "The setup",
+                  "lines": [
+                    8,
+                    20
+                  ],
+                  "code": "class IncrementalDetokenizer:\n    \"\"\"Turns one request's tokens into text deltas.\n\n    Some characters (emoji, Chinese) span several tokens. Decoding a partial character gives\n    the replacement mark, so we wait until the character is complete. Decoding a few tokens of\n    context, not just the newest one, also keeps leading spaces right.\n    \"\"\"\n\n    def __init__(self, tokenizer, prompt_ids: list[int] | None = None, window: int = 5) -> None:\n        self.tok = tokenizer\n        self.ids: list[int] = list(prompt_ids[-window:]) if prompt_ids else []  # some context\n        self.prefix_offset = 0  # start of the context already turned into text\n        self.read_offset = len(self.ids)  # end of the text already returned",
+                  "explain": [
+                    "Keeps the last few prompt tokens as context: some tokenizers decode a token differently depending on what's before it (spaces especially).",
+                    "Two positions in the token list: `prefix_offset` (start of the text window) and `read_offset` (end of what's been returned)."
+                  ]
+                },
+                {
+                  "title": "Decoding",
+                  "lines": [
+                    22,
+                    23
+                  ],
+                  "code": "    def _decode(self, ids: list[int]) -> str:\n        return self.tok.decode(ids, skip_special_tokens=True)",
+                  "explain": [
+                    "`skip_special_tokens=True` drops markers like `<|im_end|>`, so they never reach the user."
+                  ]
+                },
+                {
+                  "title": "`add`: one token in, new text out",
+                  "lines": [
+                    25,
+                    35
+                  ],
+                  "code": "    def add(self, token_id: int) -> str:\n        \"\"\"Append one generated token; return the newly completed text (possibly empty).\"\"\"\n        self.ids.append(token_id)\n        prefix_text = self._decode(self.ids[self.prefix_offset : self.read_offset])\n        new_text = self._decode(self.ids[self.prefix_offset :])\n        if new_text.endswith(REPLACEMENT):\n            return \"\"  # a character is still incomplete: wait for more tokens\n        delta = new_text[len(prefix_text) :]\n        self.prefix_offset = self.read_offset\n        self.read_offset = len(self.ids)\n        return delta",
+                  "explain": [
+                    "Decode the window without and with the new token. If the result ends with �, a character is still incomplete: return nothing and wait.",
+                    "Otherwise the new text is everything after the old text, and both offsets move forward.",
+                    "For the rocket emoji (three tokens), the first two calls return \"\" and the third returns \" 🚀\"."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Stream text token by token without ever sending half a character.\"\"\"\n\nfrom __future__ import annotations\n\nREPLACEMENT = \"�\"  # what decode() shows for bytes that aren't a complete character yet\n\n\nclass IncrementalDetokenizer:\n    \"\"\"Turns one request's tokens into text deltas.\n\n    Some characters (emoji, Chinese) span several tokens. Decoding a partial character gives\n    the replacement mark, so we wait until the character is complete. Decoding a few tokens of\n    context, not just the newest one, also keeps leading spaces right.\n    \"\"\"\n\n    def __init__(self, tokenizer, prompt_ids: list[int] | None = None, window: int = 5) -> None:\n        self.tok = tokenizer\n        self.ids: list[int] = list(prompt_ids[-window:]) if prompt_ids else []  # some context\n        self.prefix_offset = 0  # start of the context already turned into text\n        self.read_offset = len(self.ids)  # end of the text already returned\n\n    def _decode(self, ids: list[int]) -> str:\n        return self.tok.decode(ids, skip_special_tokens=True)\n\n    def add(self, token_id: int) -> str:\n        \"\"\"Append one generated token; return the newly completed text (possibly empty).\"\"\"\n        self.ids.append(token_id)\n        prefix_text = self._decode(self.ids[self.prefix_offset : self.read_offset])\n        new_text = self._decode(self.ids[self.prefix_offset :])\n        if new_text.endswith(REPLACEMENT):\n            return \"\"  # a character is still incomplete: wait for more tokens\n        delta = new_text[len(prefix_text) :]\n        self.prefix_offset = self.read_offset\n        self.read_offset = len(self.ids)\n        return delta\n"
+            },
+            {
+              "path": "folio/engine/engine.py",
+              "action": "edit",
+              "purpose": "When given a tokenizer, the engine streams real text.",
+              "chunks": [
+                {
+                  "title": "Import",
+                  "lines": [
+                    8,
+                    8
+                  ],
+                  "code": "from folio.engine.detok import IncrementalDetokenizer",
+                  "explain": [
+                    "The new class."
+                  ]
+                },
+                {
+                  "title": "A tokenizer parameter",
+                  "lines": [
+                    30,
+                    30
+                  ],
+                  "code": "        tokenizer=None,",
+                  "explain": [
+                    "Optional: without one, the placeholder text from Week 2 is used, so the fake-model tests are unchanged."
+                  ]
+                },
+                {
+                  "title": "Remember it",
+                  "lines": [
+                    34,
+                    34
+                  ],
+                  "code": "        self.tokenizer = tokenizer  # if given, real text is streamed instead of placeholders",
+                  "explain": [
+                    "Stored for creating detokenizers."
+                  ]
+                },
+                {
+                  "title": "One detokenizer per request",
+                  "lines": [
+                    39,
+                    39
+                  ],
+                  "code": "        self._detoks: dict[str, IncrementalDetokenizer] = {}",
+                  "explain": [
+                    "Kept beside the stop checkers."
+                  ]
+                },
+                {
+                  "title": "Created with each request",
+                  "lines": [
+                    53,
+                    54
+                  ],
+                  "code": "        if self.tokenizer is not None:\n            self._detoks[request_id] = IncrementalDetokenizer(self.tokenizer, seq.prompt_token_ids)",
+                  "explain": [
+                    "Given the prompt ids, for context."
+                  ]
+                },
+                {
+                  "title": "Used in every step",
+                  "lines": [
+                    71,
+                    72
+                  ],
+                  "code": "            token_text = self._token_text(seq, token)\n            text, finish = checker.update(token, token_text, seq.num_output_tokens)",
+                  "explain": [
+                    "The stop checker now receives real text."
+                  ]
+                },
+                {
+                  "title": "`_token_text`",
+                  "lines": [
+                    95,
+                    97
+                  ],
+                  "code": "    def _token_text(self, seq: Sequence, token: int) -> str:\n        detok = self._detoks.get(seq.request_id)\n        return detok.add(token) if detok else self.detokenize([token])",
+                  "explain": [
+                    "Real text if there's a detokenizer, the placeholder otherwise."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Folio's engine: one step() is one forward pass.\"\"\"\n\nfrom __future__ import annotations\n\nimport time\nfrom collections.abc import Callable\n\nfrom folio.engine.detok import IncrementalDetokenizer\nfrom folio.engine.scheduler import FIFOScheduler, Scheduler\nfrom folio.engine.stop import StopChecker\nfrom folio.interfaces import ModelRunner, RequestOutput, SamplingParams, Sequence, SequenceStatus\n\nREASONS = {SequenceStatus.FINISHED_STOPPED: \"stop\", SequenceStatus.FINISHED_LENGTH: \"length\"}\n\n\ndef placeholder_detokenize(token_ids: list[int]) -> str:\n    \"\"\"Shows token ids as text until a real tokenizer is plugged in (Week 3).\"\"\"\n    return \"\".join(f\"<{i}>\" for i in token_ids)\n\n\nclass LLMEngine:\n    \"\"\"Implements the Engine protocol: add requests, then call step() until done.\"\"\"\n\n    def __init__(\n        self,\n        runner: ModelRunner,\n        detokenize: Callable[[list[int]], str] | None = None,\n        *,\n        scheduler: Scheduler | None = None,\n        tokenizer=None,\n    ) -> None:\n        self.runner = runner\n        self.detokenize = detokenize or placeholder_detokenize\n        self.tokenizer = tokenizer  # if given, real text is streamed instead of placeholders\n        self.scheduler = scheduler or FIFOScheduler()\n        self.seqs: dict[str, Sequence] = {}\n        self._aborted: list[Sequence] = []  # final outputs to report on the next step\n        self._stops: dict[str, StopChecker] = {}\n        self._detoks: dict[str, IncrementalDetokenizer] = {}\n\n    def add_request(\n        self,\n        request_id: str,\n        prompt_token_ids: list[int],\n        params: SamplingParams,\n        arrival_time: float | None = None,\n    ) -> None:\n        seq = Sequence(request_id, prompt_token_ids=list(prompt_token_ids), sampling_params=params)\n        if arrival_time is not None:\n            seq.arrival_time = arrival_time\n        self.seqs[request_id] = seq\n        self._stops[request_id] = StopChecker(params)\n        if self.tokenizer is not None:\n            self._detoks[request_id] = IncrementalDetokenizer(self.tokenizer, seq.prompt_token_ids)\n        self.scheduler.add(seq)\n\n    def step(self) -> list[RequestOutput]:\n        \"\"\"Run one forward pass and return one output per request that moved.\"\"\"\n        outputs = [self._final(seq, \"abort\") for seq in self._aborted]\n        self._aborted.clear()\n        sched = self.scheduler.schedule()\n        if sched is None:\n            return outputs\n        tokens = self.runner.execute(sched)\n        now = time.monotonic()\n        for seq, token in zip(sched.seqs, tokens, strict=True):\n            seq.append_token(token)\n            if seq.first_token_time is None:\n                seq.first_token_time = now\n            checker = self._stops[seq.request_id]\n            token_text = self._token_text(seq, token)\n            text, finish = checker.update(token, token_text, seq.num_output_tokens)\n            if finish is None:\n                outputs.append(RequestOutput(seq.request_id, [token], text, False))\n                continue\n            seq.set_status(finish)\n            seq.finish_time = now\n            self.scheduler.finish(seq)\n            outputs.append(RequestOutput(seq.request_id, [token], text, True, REASONS[finish]))\n        return outputs\n\n    def abort(self, request_id: str) -> None:\n        \"\"\"Cancel a request. Its final output arrives with the next step().\"\"\"\n        seq = self.seqs.get(request_id)\n        if seq is None or seq.is_finished:\n            return\n        seq.set_status(SequenceStatus.FINISHED_ABORTED)\n        seq.finish_time = time.monotonic()\n        self.scheduler.finish(seq)\n        self._aborted.append(seq)\n\n    def has_unfinished(self) -> bool:\n        return bool(self._aborted) or any(not s.is_finished for s in self.seqs.values())\n\n    def _token_text(self, seq: Sequence, token: int) -> str:\n        detok = self._detoks.get(seq.request_id)\n        return detok.add(token) if detok else self.detokenize([token])\n\n    def _final(self, seq: Sequence, reason: str) -> RequestOutput:\n        return RequestOutput(seq.request_id, [], \"\", finished=True, finish_reason=reason)\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 14,
+          "files": [
+            {
+              "path": "tests/engine/test_detok.py",
+              "action": "create",
+              "purpose": "Emoji, Chinese, end tokens, context, and the engine end to end, with the real tokenizer.",
+              "chunks": [
+                {
+                  "title": "Setup",
+                  "lines": [
+                    1,
+                    21
+                  ],
+                  "code": "from pathlib import Path\n\nimport pytest\n\nfrom folio.engine.detok import REPLACEMENT, IncrementalDetokenizer\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.interfaces import SamplingParams\n\nMODEL_DIR = Path(\"models/Qwen2.5-0.5B-Instruct\")\npytestmark = pytest.mark.skipif(\n    not (MODEL_DIR / \"tokenizer.json\").exists(), reason=\"tokenizer files not downloaded\"\n)\nSENTENCE = [37, 72167, 11162, 248, 222, 17045, 40666, 248, 20002]  # \"Folio 🚀 serves 多用户\"\n\n\n@pytest.fixture(scope=\"module\")\ndef tok():\n    from transformers import AutoTokenizer\n\n    return AutoTokenizer.from_pretrained(MODEL_DIR)",
+                  "explain": [
+                    "The whole file is skipped if the tokenizer files aren't downloaded (as on CI). `SENTENCE` is \"Folio 🚀 serves 多用户\" as Qwen's token ids."
+                  ]
+                },
+                {
+                  "title": "Multi-token characters",
+                  "lines": [
+                    24,
+                    33
+                  ],
+                  "code": "def test_emoji_waits_for_complete_bytes(tok):\n    detok = IncrementalDetokenizer(tok)\n    assert [detok.add(i) for i in [11162, 248, 222]] == [\"\", \"\", \" 🚀\"]\n\n\ndef test_join_equals_full_decode(tok):\n    detok = IncrementalDetokenizer(tok)\n    deltas = [detok.add(i) for i in SENTENCE]\n    assert \"\".join(deltas) == \"Folio 🚀 serves 多用户\"\n    assert not any(REPLACEMENT in d for d in deltas)",
+                  "explain": [
+                    "The emoji arrives in three tokens; nothing is sent until it's complete, and no delta ever contains �."
+                  ]
+                },
+                {
+                  "title": "End tokens and context",
+                  "lines": [
+                    36,
+                    43
+                  ],
+                  "code": "def test_eos_emits_nothing(tok):\n    detok = IncrementalDetokenizer(tok, prompt_ids=[9707])\n    assert detok.add(151645) == \"\"\n\n\ndef test_prompt_context(tok):\n    detok = IncrementalDetokenizer(tok, prompt_ids=[9707])  # \"Hello\"\n    assert detok.add(1879) == \" world\"",
+                  "explain": [
+                    "The end token produces no text; with \"Hello\" as context, token 1879 is \" world\" with its space."
+                  ]
+                },
+                {
+                  "title": "Through the engine",
+                  "lines": [
+                    46,
+                    57
+                  ],
+                  "code": "def test_engine_streams_real_text(tok):\n    class ScriptedRunner(FakeModelRunner):\n        def execute(self, sched):\n            super().execute(sched)\n            return [SENTENCE[seq.num_output_tokens] for seq in sched.seqs]\n\n    engine = LLMEngine(ScriptedRunner(), tokenizer=tok)\n    engine.add_request(\"r\", [9707], SamplingParams(max_tokens=len(SENTENCE)))\n    outputs = []\n    while engine.has_unfinished():\n        outputs += engine.step()\n    assert \"\".join(o.delta_text for o in outputs) == \"Folio 🚀 serves 多用户\"",
+                  "explain": [
+                    "A scripted runner emits the sentence's tokens; the engine's deltas join to the exact sentence."
+                  ]
+                }
+              ],
+              "full": "from pathlib import Path\n\nimport pytest\n\nfrom folio.engine.detok import REPLACEMENT, IncrementalDetokenizer\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.interfaces import SamplingParams\n\nMODEL_DIR = Path(\"models/Qwen2.5-0.5B-Instruct\")\npytestmark = pytest.mark.skipif(\n    not (MODEL_DIR / \"tokenizer.json\").exists(), reason=\"tokenizer files not downloaded\"\n)\nSENTENCE = [37, 72167, 11162, 248, 222, 17045, 40666, 248, 20002]  # \"Folio 🚀 serves 多用户\"\n\n\n@pytest.fixture(scope=\"module\")\ndef tok():\n    from transformers import AutoTokenizer\n\n    return AutoTokenizer.from_pretrained(MODEL_DIR)\n\n\ndef test_emoji_waits_for_complete_bytes(tok):\n    detok = IncrementalDetokenizer(tok)\n    assert [detok.add(i) for i in [11162, 248, 222]] == [\"\", \"\", \" 🚀\"]\n\n\ndef test_join_equals_full_decode(tok):\n    detok = IncrementalDetokenizer(tok)\n    deltas = [detok.add(i) for i in SENTENCE]\n    assert \"\".join(deltas) == \"Folio 🚀 serves 多用户\"\n    assert not any(REPLACEMENT in d for d in deltas)\n\n\ndef test_eos_emits_nothing(tok):\n    detok = IncrementalDetokenizer(tok, prompt_ids=[9707])\n    assert detok.add(151645) == \"\"\n\n\ndef test_prompt_context(tok):\n    detok = IncrementalDetokenizer(tok, prompt_ids=[9707])  # \"Hello\"\n    assert detok.add(1879) == \" world\"\n\n\ndef test_engine_streams_real_text(tok):\n    class ScriptedRunner(FakeModelRunner):\n        def execute(self, sched):\n            super().execute(sched)\n            return [SENTENCE[seq.num_output_tokens] for seq in sched.seqs]\n\n    engine = LLMEngine(ScriptedRunner(), tokenizer=tok)\n    engine.add_request(\"r\", [9707], SamplingParams(max_tokens=len(SENTENCE)))\n    outputs = []\n    while engine.has_unfinished():\n        outputs += engine.step()\n    assert \"\".join(o.delta_text for o in outputs) == \"Folio 🚀 serves 多用户\"\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/engine/test_detok.py -q",
+              "explain": "Runs only today's tests.",
+              "expect": "5 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W3D4.md`: why decoding tokens one at a time can produce broken characters, and how the offsets fix it."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   folio/engine/engine.py\nUntracked files:\n  folio/engine/detok.py\n  notes/b/W3D4.md\n  tests/engine/test_detok.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add folio/engine/engine.py folio/engine/detok.py notes/b/W3D4.md tests/engine/test_detok.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"feat(engine): stream real text with an incremental detokenizer\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w3d4-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"feat(engine): stream real text with an incremental detokenizer (B-W3-D4)\" --body \"Adds IncrementalDetokenizer (waits for complete characters, keeps context for spaces) and LLMEngine(tokenizer=...) for real text streaming.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "How many Qwen2.5 tokens does \" 🚀\" take in the explainer's sentence, and what do they decode to individually?",
+              "a": "Three (11162, 248, 222); each decodes to the replacement character \"&#xFFFD;\" on its own."
+            },
+            {
+              "q": "Why decode a small window instead of the whole output every time?",
+              "a": "Decoding the whole output each step costs time proportional to its length, so streaming gets slower as answers grow. A fixed window keeps per-token work constant while still giving the context needed for correct spacing and multi-token characters."
+            },
+            {
+              "q": "What breaks in the stop-string checker if deltas can contain partial-character garbage?",
+              "a": "Its text no longer equals the real output, so stop strings containing those characters aren't found, and garbage characters are streamed to the user."
+            },
+            {
+              "q": "Ids 40666, 248, 20002 arrive one at a time. What are the deltas?",
+              "a": "\"\" (incomplete bytes), \" 多\", \"用户\"."
+            },
+            {
+              "label": "Interview",
+              "q": "How do you stream text from a byte-level BPE model without emitting broken characters?",
+              "a": "Keep a small window of recent token ids and two offsets. After each new token, decode the window with and without the new tokens and emit only the newly added suffix, but hold it back while the decoded text ends in the Unicode replacement character, which means a multi-byte character is incomplete. Concatenated deltas then equal the full decode."
+            }
+          ]
         }
       ],
       "deps": {
@@ -4004,11 +4543,12 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W3-D5",
       "track": "B",
       "week": 3,
       "day": 5,
-      "title": "Static batching tests with fixtures, and the week's numbers",
+      "title": "Shared test fixtures, and static batching's numbers",
       "tier": "Must",
       "kind": "build",
       "status": "ready",
@@ -4016,154 +4556,249 @@
         "learn_min": 15,
         "build_min": 40
       },
-      "why": "This week's milestone is \"static batching passes tests\". Today you harden it with reusable [[pytest-fixture|pytest fixtures]] (engines, runners, workloads defined once) and record static batching's waste on a fixed 8-request workload. Next week, continuous batching must beat that number on the same fixture.",
-      "explainer": "**Fixtures: setup you request by name.** A fixture is a function marked `@pytest.fixture` that builds something tests need. A test receives it just by naming a parameter:\n\n```python\n@pytest.fixture\ndef fake_runner():\n    return FakeModelRunner()\n\ndef test_something(fake_runner):     # pytest calls fake_runner() and passes the result\n    ...\n```\n\nFixtures can request other fixtures, run cleanup after a `yield`, and be shared across files from `conftest.py`. That's exactly what a growing engine test suite needs: one definition of \"an engine with static batching and a fake runner\", reused everywhere.\n\n**The benchmark workload, fixed forever.** Define a fixture `workload_8` with 8 requests: max_tokens **[20, 50, 200, 30, 40, 10, 60, 25]**, all arriving at once, prompts of 4 tokens, batch size (max_num_seqs) 4. Every scheduler from now on is measured on it.\n\n**Static batching's numbers on it** (computed with the rules from W3-D2):\n- group 1 (20, 50, 200, 30) runs 200 steps; group 2 (40, 10, 60, 25) runs 60 steps → **260 steps in total**;\n- completion steps: 20, 50, 200, 30, 240, 210, 260, 225 → **mean 154.4**;\n- utilization: 435 useful slot-steps of 1,040 → **41.8%**.\n\n(Useful slot-steps: 20 + 50 + 200 + 30 + 40 + 10 + 60 + 25 = 435; capacity 4 × 260 = 1,040.)\n\nPin these numbers in a test. When Week 4's continuous scheduler runs the same fixture, the comparison is automatic. (For reference, continuous batching with Folio's prefill-first rule finishes in 204 steps with a mean completion of 74.0.)\n\n**Why the mean completion step matters.** It's a proxy for average latency that doesn't depend on hardware: one step ≈ one forward pass. Later, Track C turns steps into seconds with real timings.\n\n**Parametrize across schedulers.** Write the core lifecycle tests once with `@pytest.fixture(params=[\"fifo\", \"static\"])`, so every scheduler must pass every scenario. Continuous batching joins the list next week.",
-      "eighty_twenty": {
-        "focus": [
-          "Fixtures = named, reusable setup; share them via conftest.py.",
-          "workload_8 is the fixed benchmark: static = 260 steps, mean completion 154.4, 41.8% utilization.",
-          "Parametrized fixtures run every scenario against every scheduler."
-        ],
-        "skip": [
-          "Fixture scopes beyond the default (function).",
-          "autouse fixtures.",
-          "Dynamic scope and finalizers."
-        ]
-      },
-      "resource": {
-        "title": "How to use fixtures",
-        "author": "pytest documentation",
-        "type": "docs",
-        "url": "https://docs.pytest.org/en/stable/how-to/fixtures.html",
-        "locator": "Sections \"“Requesting” fixtures\" (with \"Quick example\"), \"Fixtures can request other fixtures\", \"Fixtures are reusable\" and \"A test/fixture can request more than one fixture at a time\".",
-        "minutes": 10,
-        "focus": [
-          "How a test requests a fixture by naming it as a parameter.",
-          "Fixtures requesting other fixtures (an engine fixture using a runner fixture).",
-          "Each test gets a fresh fixture value (no shared state between tests)."
-        ],
-        "skip": [
-          "Autouse, scopes, teardown and the rest of the page."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the page and listed its headings (the four sections named are the first part of an ~8,700-word page)."
-        }
-      },
-      "implementation": {
-        "files": [
-          {
-            "path": "tests/engine/conftest.py",
-            "action": "create"
-          },
-          {
-            "path": "tests/engine/test_workload8.py",
-            "action": "create"
-          }
-        ],
-        "signatures": "@pytest.fixture\ndef workload_8() -> list[tuple[str, list[int], SamplingParams]]: ...\n\n@pytest.fixture(params=[\"fifo\", \"static\"])\ndef engine(request) -> LLMEngine: ...\n\ndef run_and_measure(engine: LLMEngine, workload) -> dict:  # steps, completion_step per request, utilization",
-        "tasks": [
-          {
-            "id": "conftest",
-            "text": "Move shared setup into `tests/engine/conftest.py`: `fake_runner`, `workload_8`, and the parametrized `engine` fixture.",
-            "minutes": 10
-          },
-          {
-            "id": "measure",
-            "text": "Write `run_and_measure` returning total steps, each request's completion step and utilization.",
-            "minutes": 8
-          },
-          {
-            "id": "pin",
-            "text": "Pin static batching's numbers on workload_8 (260 / 154.375 / 0.418).",
-            "minutes": 8
-          },
-          {
-            "id": "reuse",
-            "text": "Switch last week's lifecycle tests to the parametrized `engine` fixture, so they run for FIFO and static.",
-            "minutes": 10
-          },
-          {
-            "id": "ship",
-            "text": "Run checks, commit, push, open the PR.",
-            "minutes": 4
-          }
-        ],
-        "starter": [
-          {
-            "path": "tests/engine/conftest.py",
-            "lang": "python",
-            "code": "import pytest\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import FIFOScheduler, StaticBatchScheduler\nfrom folio.interfaces import SamplingParams\n\nMAX_TOKENS_8 = [20, 50, 200, 30, 40, 10, 60, 25]\n\n\n@pytest.fixture\ndef fake_runner():\n    return FakeModelRunner()\n\n\n@pytest.fixture\ndef workload_8():\n    return [(f\"r{i}\", [1, 2, 3, 4], SamplingParams(max_tokens=m)) for i, m in enumerate(MAX_TOKENS_8)]\n\n\nSCHEDULERS = {\"fifo\": lambda: FIFOScheduler(), \"static\": lambda: StaticBatchScheduler(max_batch_size=4)}\n\n\n@pytest.fixture(params=sorted(SCHEDULERS))\ndef engine(request, fake_runner):\n    # TODO: return LLMEngine(fake_runner, scheduler=SCHEDULERS[request.param]())\n    ...\n"
-          }
-        ],
-        "acceptance": [
-          "Static batching on workload_8: 260 steps, mean completion step 154.375, utilization 435/1040 ≈ 0.418 (pinned in a test).",
-          "Lifecycle scenarios run for both FIFO and static via the parametrized fixture.",
-          "**Week 3 milestone (B): static batching passes tests.** CI green."
-        ],
-        "tests": [
-          {
-            "name": "test_static_workload8_numbers",
-            "cases": "steps 260; completion steps [20, 50, 200, 30, 240, 210, 260, 225]; mean 154.375; utilization ≈ 0.4183."
-          },
-          {
-            "name": "test_fifo_workload8_numbers",
-            "cases": "FIFO (one at a time): steps = sum(max_tokens) = 435; mean completion is much higher. Compute it in the test and record it in your notes."
-          },
-          {
-            "name": "test_lifecycle[fifo|static-...]",
-            "cases": "Every Week 2 scenario passes for both schedulers."
-          }
-        ],
-        "hints": [
-          "Record the completion step inside the drain loop: when an output has `finished=True`, store the current step count for its request id.",
-          "Fixtures defined in `tests/engine/conftest.py` are available to every test file in that folder without imports."
-        ]
-      },
-      "git": {
-        "branch": "b/w3d5-static-workload-tests",
-        "commits": [
-          "test(engine): add shared fixtures and parametrize schedulers",
-          "test(engine): pin static batching numbers on workload_8"
-        ],
-        "pr_title": "test(engine): fixtures, workload_8 and static batching numbers (B-W3-D5)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W3-D5 · test(engine): fixtures, workload_8 and static batching numbers",
-          "body": "Add tests/engine/conftest.py and test_workload8.py.\n\n- [ ] 260 / 154.375 / 0.418 pinned\n- [ ] scenarios run for fifo and static\n\nMilestone: Week 3 · Labels: track-b"
-        }
-      },
-      "check": [
+      "goal": "Move shared test setup into fixtures, pin static batching's numbers on an eight-request workload, and run every lifecycle test under both schedulers.",
+      "before": [
+        "The detokenizer is merged."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "How does a test receive a fixture's value?",
-          "a": "By naming the fixture as a parameter; pytest calls the fixture function and passes the result."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything your teammates merged since yesterday.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         },
         {
-          "kind": "why",
-          "q": "Why pin scheduler metrics on a fixed workload instead of only testing correctness?",
-          "a": "Correct schedulers can still be inefficient. A fixed workload with pinned numbers (steps, mean completion, utilization) turns performance into a regression test: any change that makes scheduling worse fails, and improvements are measured on equal terms."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What breaks if the workload fixture returned the same SamplingParams object list shared across tests and a test mutated it?",
-          "a": "Later tests would see modified requests, giving order-dependent, flaky results. Fixtures return fresh objects per test by default, which prevents this (and SamplingParams is frozen anyway)."
-        },
-        {
-          "kind": "apply",
-          "q": "Why is static batching's mean completion step (154.4) so much worse than continuous's (74.0) on workload_8?",
-          "a": "Requests r4–r7 can't start until the 200-token r2 finishes, so they all complete after step 200 even though they're short. Continuous batching starts each of them as soon as any slot frees up."
+          "title": "Create today's branch",
+          "cmd": "git switch -c b/w3d5-work",
+          "explain": "Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.",
+          "expect": "Switched to a new branch 'b/w3d5-work'"
         }
       ],
-      "feynman": "In `notes/b/W3D5.md`, explain what a fixture is and how the parametrized `engine` fixture makes every future scheduler face the same tests.",
-      "interview": [
+      "steps": [
         {
-          "q": "How do you make performance claims about a scheduler reproducible?",
-          "a": "Fix a workload (lengths, arrival times, seed) and measure hardware-independent metrics, such as total steps, mean or percentile completion step and slot utilization, in tests. Then every scheduler variant is compared on identical input, and regressions show up in CI before any GPU benchmark."
+          "key": "understand",
+          "title": "Understand the idea",
+          "minutes": 7,
+          "md": "**Fixtures: setup you request by name.** A fixture is a function marked `@pytest.fixture` that builds something tests need. A test receives it just by naming a parameter:\n\n```python\n@pytest.fixture\ndef fake_runner():\n    return FakeModelRunner()\n\ndef test_something(fake_runner):     # pytest calls fake_runner() and passes the result\n    ...\n```\n\nFixtures can request other fixtures, run cleanup after a `yield`, and be shared across files from `conftest.py`. That's exactly what a growing engine test suite needs: one definition of \"an engine with static batching and a fake runner\", reused everywhere.\n\n**The benchmark workload, fixed forever.** Define a fixture `workload_8` with 8 requests: max_tokens **[20, 50, 200, 30, 40, 10, 60, 25]**, all arriving at once, prompts of 4 tokens, batch size (max_num_seqs) 4. Every scheduler from now on is measured on it.\n\n**Static batching's numbers on it** (computed with the rules from W3-D2):\n- group 1 (20, 50, 200, 30) runs 200 steps; group 2 (40, 10, 60, 25) runs 60 steps → **260 steps in total**;\n- completion steps: 20, 50, 200, 30, 240, 210, 260, 225 → **mean 154.4**;\n- utilization: 435 useful slot-steps of 1,040 → **41.8%**.\n\n(Useful slot-steps: 20 + 50 + 200 + 30 + 40 + 10 + 60 + 25 = 435; capacity 4 × 260 = 1,040.)\n\nPin these numbers in a test. When Week 4's continuous scheduler runs the same fixture, the comparison is automatic. (For reference, continuous batching with Folio's prefill-first rule finishes in 204 steps with a mean completion of 74.0.)\n\n**Why the mean completion step matters.** It's a proxy for average latency that doesn't depend on hardware: one step ≈ one forward pass. Later, Track C turns steps into seconds with real timings.\n\n**Parametrize across schedulers.** Write the core lifecycle tests once with `@pytest.fixture(params=[\"fifo\", \"static\"])`, so every scheduler must pass every scenario. Continuous batching joins the list next week."
+        },
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "How to use fixtures",
+            "author": "pytest documentation",
+            "type": "docs",
+            "url": "https://docs.pytest.org/en/stable/how-to/fixtures.html",
+            "minutes": 10,
+            "what": "Sections \"“Requesting” fixtures\" (with \"Quick example\"), \"Fixtures can request other fixtures\", \"Fixtures are reusable\" and \"A test/fixture can request more than one fixture at a time\".",
+            "look_for": [
+              "How a test requests a fixture by naming it as a parameter.",
+              "Fixtures requesting other fixtures (an engine fixture using a runner fixture).",
+              "Each test gets a fresh fixture value (no shared state between tests)."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "code",
+          "title": "Write the code",
+          "minutes": 20,
+          "files": [
+            {
+              "path": "tests/engine/conftest.py",
+              "action": "create",
+              "purpose": "pytest loads `conftest.py` automatically; its fixtures are available to every test in the folder without importing.",
+              "chunks": [
+                {
+                  "title": "Imports and the workload",
+                  "lines": [
+                    1,
+                    10
+                  ],
+                  "code": "\"\"\"Fixtures shared by every engine test. pytest finds this file automatically.\"\"\"\n\nimport pytest\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import FIFOScheduler, StaticBatchScheduler\nfrom folio.interfaces import SamplingParams\n\nMAX_TOKENS_8 = [20, 50, 200, 30, 40, 10, 60, 25]  # eight requests of very different lengths",
+                  "explain": [
+                    "Eight requests with very different lengths: the situation where static batching wastes the most."
+                  ]
+                },
+                {
+                  "title": "The schedulers to compare",
+                  "lines": [
+                    12,
+                    15
+                  ],
+                  "code": "SCHEDULERS = {\n    \"fifo\": FIFOScheduler,\n    \"static\": lambda: StaticBatchScheduler(max_batch_size=4),\n}",
+                  "explain": [
+                    "Names mapped to functions that build a fresh scheduler."
+                  ]
+                },
+                {
+                  "title": "Fixtures",
+                  "lines": [
+                    18,
+                    38
+                  ],
+                  "code": "@pytest.fixture\ndef fake_runner() -> FakeModelRunner:\n    return FakeModelRunner()\n\n\n@pytest.fixture\ndef workload_8() -> list[tuple[str, list[int], SamplingParams]]:\n    return [\n        (f\"r{i}\", [1, 2, 3, 4], SamplingParams(max_tokens=m)) for i, m in enumerate(MAX_TOKENS_8)\n    ]\n\n\n@pytest.fixture(params=sorted(SCHEDULERS))\ndef make_scheduler(request):\n    \"\"\"Each test using this runs twice: once per scheduler.\"\"\"\n    return SCHEDULERS[request.param]\n\n\n@pytest.fixture\ndef engine(fake_runner, make_scheduler) -> LLMEngine:\n    return LLMEngine(fake_runner, scheduler=make_scheduler())",
+                  "explain": [
+                    "`workload_8` builds the eight requests.",
+                    "`params=sorted(SCHEDULERS)` makes `make_scheduler` a **parametrized fixture**: any test that uses it runs once per scheduler, automatically.",
+                    "`engine` combines the two for tests that just need an engine."
+                  ]
+                }
+              ],
+              "full": "\"\"\"Fixtures shared by every engine test. pytest finds this file automatically.\"\"\"\n\nimport pytest\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.engine.scheduler import FIFOScheduler, StaticBatchScheduler\nfrom folio.interfaces import SamplingParams\n\nMAX_TOKENS_8 = [20, 50, 200, 30, 40, 10, 60, 25]  # eight requests of very different lengths\n\nSCHEDULERS = {\n    \"fifo\": FIFOScheduler,\n    \"static\": lambda: StaticBatchScheduler(max_batch_size=4),\n}\n\n\n@pytest.fixture\ndef fake_runner() -> FakeModelRunner:\n    return FakeModelRunner()\n\n\n@pytest.fixture\ndef workload_8() -> list[tuple[str, list[int], SamplingParams]]:\n    return [\n        (f\"r{i}\", [1, 2, 3, 4], SamplingParams(max_tokens=m)) for i, m in enumerate(MAX_TOKENS_8)\n    ]\n\n\n@pytest.fixture(params=sorted(SCHEDULERS))\ndef make_scheduler(request):\n    \"\"\"Each test using this runs twice: once per scheduler.\"\"\"\n    return SCHEDULERS[request.param]\n\n\n@pytest.fixture\ndef engine(fake_runner, make_scheduler) -> LLMEngine:\n    return LLMEngine(fake_runner, scheduler=make_scheduler())\n"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "title": "Test it",
+          "minutes": 14,
+          "files": [
+            {
+              "path": "tests/engine/test_lifecycle.py",
+              "action": "edit",
+              "purpose": "Every Week 2 lifecycle scenario now runs for both schedulers.",
+              "chunks": [
+                {
+                  "title": "Using the fixture",
+                  "lines": [
+                    42,
+                    44
+                  ],
+                  "code": "def test_lifecycle(sc: Scenario, make_scheduler):\n    runner = FakeModelRunner(eos_after={\"r\": sc.eos_after} if sc.eos_after else None)\n    engine = LLMEngine(runner, scheduler=make_scheduler())",
+                  "explain": [
+                    "Asking for `make_scheduler` is all it takes: 7 scenarios × 2 schedulers = 14 test runs."
+                  ]
+                }
+              ],
+              "full": "import random\nfrom dataclasses import dataclass\n\nimport pytest\nfrom helpers import check_invariants, drain\n\nfrom folio.engine.engine import LLMEngine\nfrom folio.engine.fake_runner import FakeModelRunner\nfrom folio.interfaces import SamplingParams\nfrom folio.interfaces import SequenceStatus as S\n\n\n@dataclass\nclass Scenario:\n    name: str\n    prompt: list[int]\n    params: SamplingParams\n    eos_after: int | None = None\n    abort_at_step: int | None = None\n    expect_tokens: int = 0\n    expect_status: S = S.FINISHED_LENGTH\n    expect_reason: str = \"length\"\n\n\nABORT = {\"expect_status\": S.FINISHED_ABORTED, \"expect_reason\": \"abort\"}\nSTOP = {\"expect_status\": S.FINISHED_STOPPED, \"expect_reason\": \"stop\"}\nSCENARIOS = [\n    Scenario(\"length\", [10, 11], SamplingParams(max_tokens=3), expect_tokens=3),\n    Scenario(\"max-tokens-1\", [10], SamplingParams(max_tokens=1), expect_tokens=1),\n    Scenario(\"eos\", [10], SamplingParams(max_tokens=10), eos_after=2, expect_tokens=2, **STOP),\n    Scenario(\n        \"eos-first\", [10], SamplingParams(max_tokens=10), eos_after=1, expect_tokens=1, **STOP\n    ),\n    Scenario(\"abort-waiting\", [10], SamplingParams(), abort_at_step=0, expect_tokens=0, **ABORT),\n    Scenario(\"abort-running\", [10], SamplingParams(), abort_at_step=2, expect_tokens=2, **ABORT),\n    # The fake emits 11, 12, 13, ... and the placeholder detokenizer shows them as \"<11>\" ...\n    Scenario(\"stop-string\", [10], SamplingParams(stop=(\"<13>\",)), expect_tokens=3, **STOP),\n]\n\n\n@pytest.mark.parametrize(\"sc\", SCENARIOS, ids=lambda s: s.name)\ndef test_lifecycle(sc: Scenario, make_scheduler):\n    runner = FakeModelRunner(eos_after={\"r\": sc.eos_after} if sc.eos_after else None)\n    engine = LLMEngine(runner, scheduler=make_scheduler())\n    engine.add_request(\"r\", sc.prompt, sc.params)\n    seen = []\n\n    def on_step(i: int, eng: LLMEngine) -> None:\n        if i == sc.abort_at_step:\n            eng.abort(\"r\")\n\n    outputs = drain(engine, on_step=on_step)\n    seen += outputs\n    check_invariants(engine, seen)\n    seq = engine.seqs[\"r\"]\n    assert seq.num_output_tokens == sc.expect_tokens\n    assert seq.status is sc.expect_status\n    assert outputs[-1].finished and outputs[-1].finish_reason == sc.expect_reason\n\n\ndef test_twenty_requests():\n    rng = random.Random(0)\n    engine = LLMEngine(FakeModelRunner(vocab_size=1000))\n    order, outputs = [], []\n    for i in range(20):\n        prompt = [rng.randrange(1000) for _ in range(rng.randint(1, 50))]\n        engine.add_request(f\"r{i}\", prompt, SamplingParams(max_tokens=rng.randint(1, 20)))\n        order.append(f\"r{i}\")\n    while engine.has_unfinished():\n        outputs += engine.step()\n        check_invariants(engine, outputs)\n    for seq in engine.seqs.values():\n        assert seq.num_output_tokens == seq.sampling_params.max_tokens\n    assert [o.request_id for o in outputs if o.finished] == order\n"
+            },
+            {
+              "path": "tests/engine/test_workload8.py",
+              "action": "create",
+              "purpose": "Pins the numbers you'll compare continuous batching against next week.",
+              "chunks": [
+                {
+                  "title": "Measuring a run",
+                  "lines": [
+                    1,
+                    16
+                  ],
+                  "code": "from folio.engine.engine import LLMEngine\nfrom folio.engine.scheduler import FIFOScheduler, StaticBatchScheduler\n\n\ndef run_and_measure(engine: LLMEngine, workload) -> dict:\n    \"\"\"Run the workload; return total steps and the step on which each request finished.\"\"\"\n    for rid, prompt, params in workload:\n        engine.add_request(rid, prompt, params)\n    steps, done_at = 0, {}\n    while engine.has_unfinished():\n        steps += 1\n        for out in engine.step():\n            if out.finished:\n                done_at[out.request_id] = steps\n    completion = [done_at[rid] for rid, _, _ in workload]\n    return {\"steps\": steps, \"completion\": completion, \"mean\": sum(completion) / len(completion)}",
+                  "explain": [
+                    "Records the step on which each request finished; their average is the mean completion time, a stand-in for latency."
+                  ]
+                },
+                {
+                  "title": "Static batching",
+                  "lines": [
+                    19,
+                    25
+                  ],
+                  "code": "def test_static_workload8_numbers(fake_runner, workload_8):\n    sched = StaticBatchScheduler(max_batch_size=4)\n    result = run_and_measure(LLMEngine(fake_runner, scheduler=sched), workload_8)\n    assert result[\"steps\"] == 260  # 200 (first group's longest) + 60 (second group's)\n    assert result[\"completion\"] == [20, 50, 200, 30, 240, 210, 260, 225]\n    assert result[\"mean\"] == 154.375\n    assert round(sched.utilization, 4) == 0.4183  # 435 useful of 1,040 slot-steps",
+                  "explain": [
+                    "260 steps: the first group lasts 200 (its longest request), the second 60.",
+                    "Mean completion 154.375 steps, and only 41.8% of slots did useful work."
+                  ]
+                },
+                {
+                  "title": "One at a time",
+                  "lines": [
+                    28,
+                    31
+                  ],
+                  "code": "def test_fifo_workload8_numbers(fake_runner, workload_8):\n    result = run_and_measure(LLMEngine(fake_runner, scheduler=FIFOScheduler()), workload_8)\n    assert result[\"steps\"] == 435  # one at a time: the sum of all max_tokens\n    assert result[\"mean\"] == 274.375",
+                  "explain": [
+                    "435 steps (every token in sequence) and a mean completion of 274.375 steps: much worse."
+                  ]
+                }
+              ],
+              "full": "from folio.engine.engine import LLMEngine\nfrom folio.engine.scheduler import FIFOScheduler, StaticBatchScheduler\n\n\ndef run_and_measure(engine: LLMEngine, workload) -> dict:\n    \"\"\"Run the workload; return total steps and the step on which each request finished.\"\"\"\n    for rid, prompt, params in workload:\n        engine.add_request(rid, prompt, params)\n    steps, done_at = 0, {}\n    while engine.has_unfinished():\n        steps += 1\n        for out in engine.step():\n            if out.finished:\n                done_at[out.request_id] = steps\n    completion = [done_at[rid] for rid, _, _ in workload]\n    return {\"steps\": steps, \"completion\": completion, \"mean\": sum(completion) / len(completion)}\n\n\ndef test_static_workload8_numbers(fake_runner, workload_8):\n    sched = StaticBatchScheduler(max_batch_size=4)\n    result = run_and_measure(LLMEngine(fake_runner, scheduler=sched), workload_8)\n    assert result[\"steps\"] == 260  # 200 (first group's longest) + 60 (second group's)\n    assert result[\"completion\"] == [20, 50, 200, 30, 240, 210, 260, 225]\n    assert result[\"mean\"] == 154.375\n    assert round(sched.utilization, 4) == 0.4183  # 435 useful of 1,040 slot-steps\n\n\ndef test_fifo_workload8_numbers(fake_runner, workload_8):\n    result = run_and_measure(LLMEngine(fake_runner, scheduler=FIFOScheduler()), workload_8)\n    assert result[\"steps\"] == 435  # one at a time: the sum of all max_tokens\n    assert result[\"mean\"] == 274.375\n"
+            }
+          ],
+          "run": [
+            {
+              "title": "Run today's tests",
+              "cmd": "pytest tests/engine -q",
+              "explain": "The whole engine test folder, including both schedulers.",
+              "expect": "62 passed"
+            },
+            {
+              "title": "Run every check CI runs",
+              "cmd": "pytest -q\nruff check .\nruff format --check .",
+              "explain": "The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.",
+              "expect": "... passed\nAll checks passed!\n... files already formatted"
+            }
+          ]
+        },
+        {
+          "key": "ship",
+          "title": "Save and share your work",
+          "minutes": 6,
+          "commands": [
+            {
+              "title": "Write your notes",
+              "cmd": "",
+              "explain": "In `notes/b/W3D5.md`: static batching's numbers on workload_8, and what you expect continuous batching to improve."
+            },
+            {
+              "title": "Check what changed",
+              "cmd": "git status",
+              "explain": "Lists what you changed. New folders show as one line ending in `/`.",
+              "expect": "Changes not staged for commit:\n  modified:   tests/engine/test_lifecycle.py\nUntracked files:\n  notes/b/W3D5.md\n  tests/engine/conftest.py\n  tests/engine/test_workload8.py"
+            },
+            {
+              "title": "Stage the files",
+              "cmd": "git add tests/engine/test_lifecycle.py notes/b/W3D5.md tests/engine/conftest.py tests/engine/test_workload8.py",
+              "explain": "Tells Git which files go into the next commit."
+            },
+            {
+              "title": "Commit",
+              "cmd": "git commit -m \"test(engine): shared fixtures, workload_8 numbers, lifecycle for both schedulers\"",
+              "explain": "Saves a snapshot with a message in the team's commit style: the kind of change, the area, then what it does."
+            },
+            {
+              "title": "Push",
+              "cmd": "git push -u origin b/w3d5-work",
+              "explain": "Uploads your branch to GitHub. `-u` links it, so later pushes on this branch need only `git push`."
+            },
+            {
+              "title": "Open the pull request",
+              "cmd": "gh pr create --title \"test(engine): shared fixtures, workload_8 numbers, lifecycle for both schedulers (B-W3-D5)\" --body \"Adds engine fixtures (workload_8, parametrized make_scheduler), pins static batching (260 steps, mean 154.375, 41.8% utilization) and runs lifecycle tests for FIFO and static.\"",
+              "explain": "Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.",
+              "expect": "https://github.com/sdukea/folio/pull/<number>"
+            }
+          ],
+          "after": "When CI is green and your reviewer approves, click **Squash and merge** on the PR page."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "How does a test receive a fixture's value?",
+              "a": "By naming the fixture as a parameter; pytest calls the fixture function and passes the result."
+            },
+            {
+              "q": "Why pin scheduler metrics on a fixed workload instead of only testing correctness?",
+              "a": "Correct schedulers can still be inefficient. A fixed workload with pinned numbers (steps, mean completion, utilization) turns performance into a regression test: any change that makes scheduling worse fails, and improvements are measured on equal terms."
+            },
+            {
+              "q": "What breaks if the workload fixture returned the same SamplingParams object list shared across tests and a test mutated it?",
+              "a": "Later tests would see modified requests, giving order-dependent, flaky results. Fixtures return fresh objects per test by default, which prevents this (and SamplingParams is frozen anyway)."
+            },
+            {
+              "q": "Why is static batching's mean completion step (154.4) so much worse than continuous's (74.0) on workload_8?",
+              "a": "Requests r4–r7 can't start until the 200-token r2 finishes, so they all complete after step 200 even though they're short. Continuous batching starts each of them as soon as any slot frees up."
+            },
+            {
+              "label": "Interview",
+              "q": "How do you make performance claims about a scheduler reproducible?",
+              "a": "Fix a workload (lengths, arrival times, seed) and measure hardware-independent metrics, such as total steps, mean or percentile completion step and slot utilization, in tests. Then every scheduler variant is compared on identical input, and regressions show up in CI before any GPU benchmark."
+            }
+          ]
         }
       ],
       "deps": {
@@ -4182,11 +4817,12 @@
       }
     },
     {
+      "format": 2,
       "id": "B-W3-D6",
       "track": "B",
       "week": 3,
       "day": 6,
-      "title": "Integration: logits match HF, static batching, real model streams, tag v0.3",
+      "title": "Integration: your own model through the API, tag v0.3",
       "tier": "Must",
       "kind": "integration",
       "status": "ready",
@@ -4194,102 +4830,109 @@
         "learn_min": 10,
         "build_min": 50
       },
-      "why": "Week 3 connects tracks for the first time: Track A's model now runs behind Track B's engine, served by Track C's API. Today you make sure that path works on `main`, see each other's work, and tag v0.3.",
-      "resource": {
-        "title": "Pro Git, 3.6 Git Branching: Rebasing",
-        "author": "Scott Chacon and Ben Straub (git-scm.com)",
-        "type": "docs",
-        "url": "https://git-scm.com/book/en/v2/Git-Branching-Rebasing",
-        "locator": "Sections \"The Basic Rebase\", \"The Perils of Rebasing\" and \"Rebase vs. Merge\". Skip \"More Interesting Rebases\" and \"Rebase When You Rebase\".",
-        "minutes": 10,
-        "focus": [
-          "What `git rebase main` does to your branch's commits.",
-          "The one rule: don't rebase commits others have based work on.",
-          "Why the team uses squash-merge and linear history on main."
-        ],
-        "skip": [
-          "--onto and the other advanced examples."
-        ],
-        "verified": {
-          "date": "2026-11-29",
-          "how": "Fetched the page; it contains the sections The Basic Rebase, More Interesting Rebases, The Perils of Rebasing, Rebase When You Rebase, Rebase vs. Merge."
-        }
-      },
-      "integration": {
-        "checklist": [
-          {
-            "id": "merge",
-            "text": "Rebase your open branches on main if needed, then merge approved Week 3 PRs (squash).",
-            "minutes": 8
-          },
-          {
-            "id": "pull-test",
-            "text": "Pull main, reinstall, run `pytest -q && ruff check .`.",
-            "minutes": 5
-          },
-          {
-            "id": "own",
-            "text": "Wire your IncrementalDetokenizer into C's real-model app if it isn't yet; stream a reply with an emoji in it.",
-            "minutes": 7
-          },
-          {
-            "id": "teach",
-            "text": "Teach-back call (agenda below).",
-            "minutes": 20
-          },
-          {
-            "id": "review",
-            "text": "Review A's logits test (A-W3-D4): read the per-layer table.",
-            "minutes": 10
-          }
-        ],
-        "teach_back": [
-          "**A (6 min):** the per-layer diff table vs HF; the bug you found (or the one you'd expect); greedy output and NoCacheRunner.",
-          "**B (6 min):** batching measurements; static batching's 37.5% example and workload_8 numbers; packed step inputs; the 🚀 detokenization example.",
-          "**C (6 min):** live demo of the real model streaming through the API; the bridge's two threads; a disconnect aborting a request."
-        ],
-        "cross_review": "A reviews C's real-model entry point, B reviews A's logits test, C reviews B's static batching tests.",
-        "milestone": "**Week 3 milestone:** A's logits match HF and greedy text is sensible; B's static batching passes its tests; the real model streams through the API. C tags **v0.3**."
-      },
-      "git": {
-        "branch": "b/w3d6-week3-wrap",
-        "commits": [
-          "docs(notes): add B-W3-D6 week summary"
-        ],
-        "pr_title": "docs(notes): Week 3 summary (B-W3-D6)",
-        "reviewer": "C",
-        "ci": [
-          "ci / lint (ruff check + ruff format --check)",
-          "ci / unit tests (pytest -m \"not model and not slow\")"
-        ],
-        "issue": {
-          "title": "B-W3-D6 · docs(notes): Week 3 summary",
-          "body": "- [ ] Week PRs merged\n- [ ] main green locally\n- [ ] teach-back done\n- [ ] cross-review submitted\n\nMilestone: Week 3 · Labels: integration"
-        }
-      },
-      "check": [
+      "goal": "Merge every Week 3 PR, run everything on `main`, and demo Folio answering with its own model.",
+      "before": [
+        "Every PR from this week is approved, or nearly. Bring your notes for the teach-back."
+      ],
+      "start": [
         {
-          "kind": "recall",
-          "q": "Which three tracks' code runs when a chat request hits the real-model server?",
-          "a": "C (API, bridge), B (engine, scheduler, detokenizer, stop checks) and A (Qwen2 model and NoCacheRunner)."
-        },
-        {
-          "kind": "why",
-          "q": "Why is rebasing a shared branch dangerous, but rebasing your own feature branch fine?",
-          "a": "Rebasing rewrites commits. If others built on the old commits, their history no longer matches and they must untangle it. Your own unpublished (or solo) feature branch has no dependants, so rewriting it before merging is safe."
-        },
-        {
-          "kind": "what-breaks",
-          "q": "What would make this week's integration fail even though every track's own tests pass?",
-          "a": "Mismatched assumptions at the interfaces: e.g. the runner returning tokens in a different order than sched.seqs, the engine expecting a tokenizer method C's code doesn't pass, or C's code expecting RequestOutput fields B doesn't set. The integration run catches these."
-        },
-        {
-          "kind": "apply",
-          "q": "Why is the real-model server so slow this week, and which day fixes it?",
-          "a": "No KV cache: every token recomputes the whole sequence. A-W4-D2 to D4 add the cache; Week 5 adds batching in the real runner."
+          "title": "Get the latest code",
+          "cmd": "git switch main\ngit pull",
+          "explain": "Moves you to `main` and downloads everything merged this week.",
+          "expect": "Already up to date. (or a list of the files that changed)"
         }
       ],
-      "feynman": "In `notes/b/W3D6.md`, summarize Week 3 and describe the end-to-end path of a request in your own words.",
+      "steps": [
+        {
+          "key": "read",
+          "title": "Read",
+          "minutes": 10,
+          "resource": {
+            "title": "Pro Git, 3.6 Git Branching: Rebasing",
+            "author": "Scott Chacon and Ben Straub (git-scm.com)",
+            "type": "docs",
+            "url": "https://git-scm.com/book/en/v2/Git-Branching-Rebasing",
+            "minutes": 10,
+            "what": "Sections \"The Basic Rebase\", \"The Perils of Rebasing\" and \"Rebase vs. Merge\". Skip \"More Interesting Rebases\" and \"Rebase When You Rebase\".",
+            "look_for": [
+              "What `git rebase main` does to your branch's commits.",
+              "The one rule: don't rebase commits others have based work on.",
+              "Why the team uses squash-merge and linear history on main."
+            ],
+            "verified": "2026-11-29"
+          }
+        },
+        {
+          "key": "merge",
+          "title": "Merge the week and test it together",
+          "minutes": 20,
+          "commands": [
+            {
+              "title": "See which pull requests are still open",
+              "cmd": "gh pr list",
+              "explain": "Lists this week's open PRs. Each one needs green CI and an approval before it can merge."
+            },
+            {
+              "title": "Merge each approved pull request",
+              "cmd": "gh pr merge <number> --squash --delete-branch",
+              "explain": "Replace `<number>` with the PR's number from the list. `--squash` turns the PR into one commit on `main`; `--delete-branch` cleans up. Merge in the order the PRs depend on each other. Merge A's runner and B's detokenizer before C's real-model server."
+            },
+            {
+              "title": "Get the latest code",
+              "cmd": "git switch main\ngit pull",
+              "explain": "Downloads `main` with everyone's merged work.",
+              "expect": "Already up to date. (or a list of the files that changed)"
+            },
+            {
+              "title": "Reinstall",
+              "cmd": "uv pip install -e \".[dev]\"",
+              "explain": "Picks up any new dependencies added this week."
+            },
+            {
+              "title": "Run every test",
+              "cmd": "pytest -q\npytest -q -m model",
+              "explain": "All the fast tests, then the tests that load the real model weights. Everything must pass on `main` before the teach-back.",
+              "expect": "... passed"
+            }
+          ],
+          "md": "**Week 3 milestone:** A's model matches Hugging Face token for token; B's static batching works with pinned numbers; C's server streams the real model's answers through the OpenAI API."
+        },
+        {
+          "key": "teach",
+          "title": "Teach-back call",
+          "minutes": 20,
+          "md": "About 6 minutes each.\n\n- **A:** the full model, the layer-by-layer comparison with Hugging Face (show the table), and greedy generation matching token for token.\n- **B:** why batching works (show your table), static batching's wasted slots, the packed input format, and the detokenizer.\n- **C:** the async bridge (one owner, `to_thread`), the lifespan, the ShareGPT loader, and a live demo: your own model answering through the API."
+        },
+        {
+          "key": "review",
+          "title": "Review a teammate's work",
+          "minutes": 10,
+          "md": "A reviews C's real-model server PR, B reviews A's runner PR, C reviews B's detokenizer PR."
+        },
+        {
+          "key": "check",
+          "title": "Check yourself",
+          "minutes": 0,
+          "questions": [
+            {
+              "q": "Which three tracks' code runs when a chat request hits the real-model server?",
+              "a": "C (API, bridge), B (engine, scheduler, detokenizer, stop checks) and A (Qwen2 model and NoCacheRunner)."
+            },
+            {
+              "q": "Why is rebasing a shared branch dangerous, but rebasing your own feature branch fine?",
+              "a": "Rebasing rewrites commits. If others built on the old commits, their history no longer matches and they must untangle it. Your own unpublished (or solo) feature branch has no dependants, so rewriting it before merging is safe."
+            },
+            {
+              "q": "What would make this week's integration fail even though every track's own tests pass?",
+              "a": "Mismatched assumptions at the interfaces: e.g. the runner returning tokens in a different order than sched.seqs, the engine expecting a tokenizer method C's code doesn't pass, or C's code expecting RequestOutput fields B doesn't set. The integration run catches these."
+            },
+            {
+              "q": "Why is the real-model server so slow this week, and which day fixes it?",
+              "a": "No KV cache: every token recomputes the whole sequence. A-W4-D2 to D4 add the cache; Week 5 adds batching in the real runner."
+            }
+          ]
+        }
+      ],
       "deps": {
         "needs": [
           {

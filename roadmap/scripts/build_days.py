@@ -220,7 +220,7 @@ def build_day(repo: Path, sha: str | None, c: dict, old: dict | None) -> dict:
                 continue
             lines = text.splitlines()
             cover = set(range(1, len(lines) + 1)) if status.startswith("A") else added_lines(repo, sha, path)
-            chunks = build_chunks(path, lines, fs["chunks"], cover)
+            chunks = build_chunks(f"{did} {path}", lines, fs["chunks"], cover)
             entry = {"path": path, "action": "create" if status.startswith("A") else "edit",
                      "purpose": fs["purpose"], "chunks": chunks, "full": text}
             files_by_step.setdefault(fs.get("step", "code"), []).append(entry)
