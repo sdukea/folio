@@ -115,13 +115,26 @@ class StaticBatchScheduler:
 class ContinuousScheduler:
     """Iteration-level scheduling (Orca): a finished request's slot is refilled on the next step.
 
-    Prefill-first: when a slot is free and someone is waiting, the next step prefills the
-    newcomers only; otherwise every running request gets one decode step.
+    policy="prefill_first": when a slot is free and someone is waiting, the next step prefills
+    the newcomers; otherwise every running request gets one decode step.
+    policy="decode_first": keep decoding while requests run; admit newcomers only when nothing
+    runs, or when the first waiting request has waited max_wait_steps decode steps.
     """
 
-    def __init__(self, max_num_seqs: int = 8, max_num_batched_tokens: int = 4096) -> None:
+    def __init__(
+        self,
+        max_num_seqs: int = 8,
+        max_num_batched_tokens: int = 4096,
+        policy: str = "prefill_first",
+        max_wait_steps: int = 32,
+    ) -> None:
+        if policy not in ("prefill_first", "decode_first"):
+            raise ValueError(f"unknown policy {policy!r}")
         self.max_num_seqs = max_num_seqs  # the most requests running at once
         self.max_num_batched_tokens = max_num_batched_tokens  # the most tokens in one step
+        self.policy = policy
+        self.max_wait_steps = max_wait_steps  # decode-first never makes a newcomer wait longer
+        self._head_wait = 0  # decode steps the first waiting request has waited with a slot free
         self.waiting: deque[Sequence] = deque()
         self.running: list[Sequence] = []
         self.capacity_slot_steps = 0
@@ -132,17 +145,27 @@ class ContinuousScheduler:
 
     def schedule(self) -> SchedulerOutput | None:
         free = self.max_num_seqs - len(self.running)
-        if self.waiting and free > 0:
+        if self._should_admit(free):
             out = self._admit(free)
+            self._head_wait = 0
         elif self.running:
             out = SchedulerOutput(
                 self.running[:], is_prefill=False, num_batched_tokens=len(self.running)
             )
+            if self.waiting and free > 0:
+                self._head_wait += 1  # someone could have started this step but didn't
         else:
             return None
         self.capacity_slot_steps += self.max_num_seqs
         self.useful_slot_steps += len(out.seqs)
         return out
+
+    def _should_admit(self, free: int) -> bool:
+        if not self.waiting or free <= 0:
+            return False
+        if self.policy == "prefill_first" or not self.running:
+            return True
+        return self._head_wait >= self.max_wait_steps  # decode-first, but no starvation
 
     def _admit(self, free: int) -> SchedulerOutput:
         """Prefill as many waiting requests as the free slots and the token budget allow."""

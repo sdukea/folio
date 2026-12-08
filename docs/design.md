@@ -99,3 +99,18 @@ decode step (25 ms) becomes a two-second freeze in the middle of a reply. The to
 splits the two prompts into separate steps, but prefill-first runs those steps back to back,
 so the freeze barely shrinks. Interleaving decode steps between prefills (decode-first, next)
 or splitting a long prompt into chunks (chunked prefill) are the ways out.
+
+### Prefill-first vs decode-first
+
+`scripts/compare_policies.py`: six long replies stream while a 100-token newcomer arrives
+every 12 steps (fake timings: decode 25 ms per step, prefill 2 ms per prompt token).
+
+| Policy | Newcomer TTFT (mean) | Stalls in long replies | Longest gap |
+|---|---|---|---|
+| Prefill-first | 201 ms | 174 | 225 ms |
+| Decode-first (max wait 10 steps) | 2,120 ms | 162 | 225 ms |
+
+Decode-first makes newcomers wait ten times longer and saves only a few stalls: slots free up
+one at a time, so it can rarely group several newcomers into one prefill, and every newcomer
+still needs its own 200 ms prefill. **Folio keeps prefill-first as the default.** Shrinking the
+stalls themselves needs chunked prefill: splitting a long prompt across several steps.
