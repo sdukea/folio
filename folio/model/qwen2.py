@@ -1,0 +1,80 @@
+"""Folio's own Qwen2 forward pass (no KV cache yet)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import torch
+from torch import nn
+
+from folio.model.attention import Qwen2Attention
+from folio.model.config import ModelConfig
+from folio.model.layers import RMSNorm
+from folio.model.loader import load_weights
+from folio.model.mlp import Qwen2MLP
+from folio.model.rope import RotaryCache
+
+
+class Qwen2DecoderLayer(nn.Module):
+    """One of the 24 identical layers: attention, then the MLP, each with a residual add."""
+
+    def __init__(self, cfg: ModelConfig) -> None:
+        super().__init__()
+        self.input_layernorm = RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
+        self.self_attn = Qwen2Attention(cfg)
+        self.post_attention_layernorm = RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
+        self.mlp = Qwen2MLP(cfg)
+
+    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+        h = x + self.self_attn(self.input_layernorm(x), cos, sin)
+        return h + self.mlp(self.post_attention_layernorm(h))
+
+
+class Qwen2Model(nn.Module):
+    """Embedding table, 24 layers and the final norm. Attribute names match the checkpoint."""
+
+    def __init__(self, cfg: ModelConfig, max_positions: int) -> None:
+        super().__init__()
+        self.embed_tokens = nn.Embedding(cfg.vocab_size, cfg.hidden_size)
+        self.layers = nn.ModuleList(Qwen2DecoderLayer(cfg) for _ in range(cfg.num_hidden_layers))
+        self.norm = RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
+        rope = RotaryCache(cfg.head_dim, cfg.rope_theta, max_positions)
+        # Buffers move with model.to(device). persistent=False keeps them out of state_dict(),
+        # because they're computed, not loaded from the checkpoint.
+        self.register_buffer("rope_cos", rope.cos, persistent=False)
+        self.register_buffer("rope_sin", rope.sin, persistent=False)
+
+    def forward(self, input_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+        """input_ids, positions: int64 [T] -> hidden states [T, hidden], after the final norm."""
+        if positions.max().item() >= self.rope_cos.shape[0]:
+            raise ValueError("position beyond max_positions")
+        x = self.embed_tokens(input_ids)
+        cos, sin = self.rope_cos[positions], self.rope_sin[positions]  # looked up once per pass
+        for layer in self.layers:
+            x = layer(x, cos, sin)
+        return self.norm(x)
+
+
+class Qwen2ForCausalLM(nn.Module):
+    """The model plus the output step that turns hidden states into scores for every token."""
+
+    def __init__(self, cfg: ModelConfig, max_positions: int = 4096) -> None:
+        super().__init__()
+        self.cfg = cfg
+        self.model = Qwen2Model(cfg, max_positions)
+
+    def forward(self, input_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+        """-> logits [T, vocab]. The output layer reuses the embedding table (tied weights)."""
+        hidden = self.model(input_ids, positions)
+        return hidden @ self.model.embed_tokens.weight.T
+
+    @classmethod
+    def from_pretrained(
+        cls, model_dir: str | Path, dtype: torch.dtype = torch.float32, device: str = "cpu"
+    ) -> Qwen2ForCausalLM:
+        """Build the model from config.json and load model.safetensors into it."""
+        cfg = ModelConfig.from_json(Path(model_dir) / "config.json")
+        model = cls(cfg)
+        # strict=True: every checkpoint tensor must find a parameter and vice versa.
+        model.load_state_dict(load_weights(model_dir), strict=True)
+        return model.to(device=device, dtype=dtype).eval()
