@@ -53,3 +53,17 @@ Don't start a run and walk away: watch it, so you know what the numbers actually
 
 Write down anything odd next to the result. Brendan Gregg's *active benchmarking* is the idea:
 measure, and at the same time find out *why* the number is what it is.
+
+## Official runs
+
+Official numbers come from `notebooks/colab_benchmark.py` on a Colab (or Kaggle) T4:
+
+1. Tag the commit to measure (`git tag v0.6 && git push origin v0.6`) and set `COMMIT` to it.
+2. Convert and open: `jupytext --to ipynb notebooks/colab_benchmark.py`, upload to Colab, choose
+   **Runtime → Change runtime type → T4 GPU**.
+3. Edit the parameters cell only (server flags, rates, number of requests, repeats, tag) and run
+   every cell. The notebook refuses to run on anything but a T4.
+4. Results are copied to Drive after each repeat. If Colab disconnects, run the notebook again:
+   `--skip-existing` reuses every rate whose results file already exists.
+5. Copy the `results/` folder from Drive into the repository on a branch, check the files name
+   `Tesla T4` in `environment.device_name` and a clean `config.git_commit`, and open a PR.

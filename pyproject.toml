@@ -36,6 +36,9 @@ extend-exclude = ["roadmap"]  # the roadmap site's own tooling, not project code
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 
+[tool.ruff.lint.per-file-ignores]
+"notebooks/*.py" = ["E402"]  # notebook cells import where they are used
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
