@@ -62,6 +62,19 @@ class PagedKVPool:
         self.k[layer].view(-1, heads, head_dim)[slot_mapping] = k.to(self.k.dtype)
         self.v[layer].view(-1, heads, head_dim)[slot_mapping] = v.to(self.v.dtype)
 
+    def gather(
+        self, layer: int, block_table: torch.Tensor, seq_len: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """One sequence's keys and values ([seq_len, Hkv, d]) in token order.
+
+        block_table: int64 [n_blocks]. Indexing with it copies those blocks out in table order;
+        the last block is only partly used, so the result is trimmed to seq_len tokens.
+        """
+        _, _, _, heads, head_dim = self.k.shape
+        k = self.k[layer][block_table].reshape(-1, heads, head_dim)[:seq_len]
+        v = self.v[layer][block_table].reshape(-1, heads, head_dim)[:seq_len]
+        return k, v
+
 
 def slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]:
     """Where each position of a sequence lives in the pool, given the sequence's block table."""
