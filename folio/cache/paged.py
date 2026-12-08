@@ -41,6 +41,27 @@ class PagedKVPool:
     def bytes(self) -> int:
         return self.bytes_per_block * self.num_blocks
 
+    def write(
+        self,
+        layer: int,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        slot_mapping: torch.Tensor,
+        check: bool = False,
+    ) -> None:
+        """Scatter keys and values ([T, Hkv, d]) of one layer into their slots (int64 [T])."""
+        _, num_blocks, block_size, heads, head_dim = self.k.shape
+        if check:  # off by default: these checks cost time on every layer of every step
+            if slot_mapping.dtype != torch.int64:
+                raise TypeError("slot_mapping must be int64")
+            if slot_mapping.unique().numel() != slot_mapping.numel():
+                raise ValueError("two tokens were given the same slot")
+            if int(slot_mapping.min()) < 0 or int(slot_mapping.max()) >= num_blocks * block_size:
+                raise ValueError("slot out of range")
+        # View this layer's blocks as one long row of slots, then assign by index (no copy).
+        self.k[layer].view(-1, heads, head_dim)[slot_mapping] = k.to(self.k.dtype)
+        self.v[layer].view(-1, heads, head_dim)[slot_mapping] = v.to(self.v.dtype)
+
 
 def slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]:
     """Where each position of a sequence lives in the pool, given the sequence's block table."""
