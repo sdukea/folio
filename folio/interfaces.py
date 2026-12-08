@@ -11,6 +11,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
+import torch
+
 
 @dataclass(frozen=True)
 class SamplingParams:
@@ -142,6 +144,16 @@ class RequestOutput:
     delta_text: str
     finished: bool
     finish_reason: str | None = None  # "stop" | "length" | "abort" | None while running
+
+
+@dataclass
+class AttnMetadata:
+    """How one packed batch is laid out, for Track A's batched attention (Week 5)."""
+
+    is_prefill: bool
+    seq_lens: torch.Tensor  # int32 [num_seqs]: each sequence's length after this step
+    query_lens: torch.Tensor  # int32 [num_seqs]: tokens each sequence adds this step
+    cu_query_lens: torch.Tensor  # int32 [num_seqs + 1]: where each sequence starts in the row
 
 
 @runtime_checkable
