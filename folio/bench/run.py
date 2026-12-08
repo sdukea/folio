@@ -14,6 +14,7 @@ import httpx
 
 from folio.bench.arrivals import arrival_times
 from folio.bench.datasets import length_stats, load_sharegpt, sample
+from folio.bench.env import git_commit
 from folio.bench.loadgen import run_concurrent, run_with_arrivals
 from folio.bench.results import write_results
 from folio.bench.traces import burstgpt_workload
@@ -33,6 +34,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--synthetic", action="store_true", help="fixed prompts instead of ShareGPT")
     ap.add_argument("--trace", choices=["poisson", "burstgpt"], default="poisson")
     ap.add_argument("--warmup", type=int, default=3, help="requests sent first and not recorded")
+    ap.add_argument("--repeats", type=int, default=1, help="run N times: <name>-r1.json, ...")
     ap.add_argument("--out-dir", default="results")
     return ap.parse_args(argv)
 
@@ -59,12 +61,17 @@ def run(args: argparse.Namespace, transport=None) -> Path:
         times = arrival_times(len(payloads), args.rate, seed=args.seed, burstiness=args.burstiness)
     if args.warmup:  # wake the server up: the first requests pay one-off costs
         asyncio.run(run_concurrent(args.base_url, payloads[: args.warmup], 1, transport))
-    records, duration = asyncio.run(
-        run_with_arrivals(args.base_url, payloads, times, transport=transport)
-    )
     config = {k: v for k, v in vars(args).items() if k != "out_dir"}
     config["server"] = fetch_server_config(args.base_url, transport)
-    return write_results(args.name, config, records, duration, workload, out_dir=args.out_dir)
+    config["git_commit"] = git_commit()  # the exact code that produced these numbers
+    paths = []
+    for r in range(1, args.repeats + 1):  # same workload and arrival times every repeat
+        records, duration = asyncio.run(
+            run_with_arrivals(args.base_url, payloads, times, transport=transport)
+        )
+        name = args.name if args.repeats == 1 else f"{args.name}-r{r}"
+        paths.append(write_results(name, config, records, duration, workload, args.out_dir))
+    return paths[-1]
 
 
 def fetch_server_config(base_url: str, transport=None) -> dict:

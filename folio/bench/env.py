@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import platform
 import socket
+import subprocess
 
 import torch
 import transformers
@@ -41,3 +42,20 @@ def environment() -> dict[str, str | int | None]:
 
 if __name__ == "__main__":
     print(json.dumps(environment(), indent=2))
+
+
+def git_commit() -> str | None:
+    """The commit being benchmarked, with "-dirty" if files have uncommitted changes.
+
+    None outside a git repository, so results can still be written (e.g. from a copied folder).
+    """
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5, check=True
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain"], capture_output=True, text=True, timeout=5, check=True
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return head + ("-dirty" if status.strip() else "")
