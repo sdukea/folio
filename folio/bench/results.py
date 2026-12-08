@@ -9,6 +9,7 @@ from pathlib import Path
 
 from folio.bench.env import environment
 from folio.bench.metrics import RequestRecord, summarize
+from folio.bench.slo import slo_attainment
 
 SCHEMA = "folio.results/v1"
 
@@ -21,9 +22,17 @@ def write_results(
     workload: dict | None = None,
     out_dir: str | Path = "results",
     memory: dict | None = None,
+    slo: tuple[float, float] | None = None,
 ) -> Path:
     """Write results/<name>.json (small, committed) and results/raw/<name>.json (every request)."""
     out_dir = Path(out_dir)
+    summary = summarize(records, duration_s)
+    if slo is not None:  # (TTFT limit, TPOT limit) in seconds
+        summary["slo"] = {
+            "ttft_s": slo[0],
+            "tpot_s": slo[1],
+            "attainment": slo_attainment(records, *slo),
+        }
     doc = {
         "schema": SCHEMA,
         "name": name,
@@ -31,7 +40,7 @@ def write_results(
         "config": config,  # how the server was started: needed to interpret the numbers
         "environment": environment(),  # which machine produced them
         "workload": workload or {},
-        "summary": summarize(records, duration_s),
+        "summary": summary,
         "memory": memory or {},  # the server's memory during the run, if it reports it
     }
     (out_dir / "raw").mkdir(parents=True, exist_ok=True)
