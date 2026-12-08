@@ -5,7 +5,12 @@ from __future__ import annotations
 import torch
 
 from folio.cache.contiguous import ContiguousKVCache
+from folio.cache.paged import PagedKVPool
+from folio.cache.paged_store import PagedCacheStore, slot_mapping
 from folio.cache.store import SeqCacheStore
+from folio.engine.block_allocator import BlockAllocator
+from folio.engine.block_table import BlockTable
+from folio.engine.blocks import BLOCK_SIZE
 from folio.interfaces import SchedulerOutput, Sequence
 from folio.model.batch import build_packed_batch
 from folio.model.qwen2 import Qwen2ForCausalLM
@@ -98,4 +103,63 @@ class BatchedRunner:
 
     def free(self, seq: Sequence) -> None:
         self.store.free(seq.request_id)
+        self.sampler.free(seq.request_id)
+
+
+class PagedRunner:
+    """BatchedRunner's one forward pass per step, with every sequence's KV in one paged pool.
+
+    Until B's block manager drives it (Week 7), the runner hands out blocks itself, from a
+    BlockAllocator; seed shuffles the free list so tests use scattered blocks.
+    """
+
+    def __init__(
+        self,
+        model: Qwen2ForCausalLM,
+        num_blocks: int = 256,
+        block_size: int = BLOCK_SIZE,
+        sampler: Sampler | None = None,
+        seed: int | None = None,
+    ) -> None:
+        self.model = model
+        self.sampler = sampler or Sampler()
+        weight = model.model.embed_tokens.weight
+        self.device = weight.device
+        c = model.cfg
+        self.pool = PagedKVPool(
+            c.num_hidden_layers, num_blocks, block_size, c.num_key_value_heads, c.head_dim,
+            weight.dtype, weight.device,
+        )  # fmt: skip
+        self.store = PagedCacheStore(self.pool)
+        self.allocator = BlockAllocator(num_blocks, seed=seed)
+        self.tables: dict[str, BlockTable] = {}
+        self.block_size = block_size
+
+    @torch.no_grad()
+    def execute(self, sched: SchedulerOutput) -> list[int]:
+        for seq in sched.seqs:  # make room for this step's tokens: a new block every 16 tokens
+            table = self.tables.setdefault(seq.request_id, BlockTable(self.block_size))
+            table.ensure_capacity(seq.num_tokens, self.allocator)
+            seq.block_table = list(table.blocks)
+        batch = build_packed_batch(sched, self.device)
+        slots = slot_mapping(
+            [s.block_table for s in sched.seqs],
+            batch.positions.tolist(),
+            batch.meta.query_lens.tolist(),
+            self.block_size,
+        )
+        batch.meta.slot_mapping = torch.tensor(slots, dtype=torch.int64, device=self.device)
+        self.store.block_tables = {
+            s.request_id: torch.tensor(s.block_table, dtype=torch.int64, device=self.device)
+            for s in sched.seqs
+        }
+        request_ids = [s.request_id for s in sched.seqs]
+        logits = self.model.forward_packed(batch, self.store, request_ids)
+        return self.sampler.sample(logits, [s.sampling_params for s in sched.seqs], request_ids)
+
+    def free(self, seq: Sequence) -> None:
+        table = self.tables.pop(seq.request_id, None)
+        if table is not None:
+            table.release(self.allocator)  # the blocks go back to the pool for the next request
+        seq.block_table = []
         self.sampler.free(seq.request_id)

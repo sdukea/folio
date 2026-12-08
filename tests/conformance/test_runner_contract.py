@@ -12,7 +12,7 @@ from folio.interfaces import ModelRunner, SamplingParams, SchedulerOutput, Seque
 from folio.model.config import tiny_config
 from folio.model.loader import random_weights
 from folio.model.qwen2 import Qwen2ForCausalLM
-from folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner
+from folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner, PagedRunner
 
 VOCAB = tiny_config().vocab_size
 
@@ -28,6 +28,7 @@ RUNNERS: dict[str, Callable[[], ModelRunner]] = {
     "nocache": lambda: NoCacheRunner(tiny_model()),
     "cached": lambda: CachedRunner(tiny_model()),
     "batched": lambda: BatchedRunner(tiny_model()),
+    "paged": lambda: PagedRunner(tiny_model(), num_blocks=64, seed=0),
 }
 
 

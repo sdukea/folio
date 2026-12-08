@@ -19,12 +19,17 @@ from folio.engine.scheduler import (
 from folio.model.config import tiny_config
 from folio.model.loader import random_weights
 from folio.model.qwen2 import Qwen2ForCausalLM
-from folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner
+from folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner, PagedRunner
 from folio.server.app import create_app
 from folio.server.bridge import AsyncEngine
 from folio.server.chat import ChatRenderer, PlainRenderer
 
-RUNNERS = {"nocache": NoCacheRunner, "cached": CachedRunner, "batched": BatchedRunner}
+RUNNERS = {
+    "nocache": NoCacheRunner,
+    "cached": CachedRunner,
+    "batched": BatchedRunner,
+    "paged": PagedRunner,
+}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
