@@ -110,3 +110,62 @@ class StaticBatchScheduler:
         return (
             self.useful_slot_steps / self.capacity_slot_steps if self.capacity_slot_steps else 0.0
         )
+
+
+class ContinuousScheduler:
+    """Iteration-level scheduling (Orca): a finished request's slot is refilled on the next step.
+
+    Prefill-first: when a slot is free and someone is waiting, the next step prefills the
+    newcomers only; otherwise every running request gets one decode step.
+    """
+
+    def __init__(self, max_num_seqs: int = 8, max_num_batched_tokens: int = 4096) -> None:
+        self.max_num_seqs = max_num_seqs  # the most requests running at once
+        self.max_num_batched_tokens = max_num_batched_tokens  # the most tokens in one step
+        self.waiting: deque[Sequence] = deque()
+        self.running: list[Sequence] = []
+        self.capacity_slot_steps = 0
+        self.useful_slot_steps = 0
+
+    def add(self, seq: Sequence) -> None:
+        self.waiting.append(seq)
+
+    def schedule(self) -> SchedulerOutput | None:
+        free = self.max_num_seqs - len(self.running)
+        if self.waiting and free > 0:
+            out = self._admit(free)
+        elif self.running:
+            out = SchedulerOutput(
+                self.running[:], is_prefill=False, num_batched_tokens=len(self.running)
+            )
+        else:
+            return None
+        self.capacity_slot_steps += self.max_num_seqs
+        self.useful_slot_steps += len(out.seqs)
+        return out
+
+    def _admit(self, free: int) -> SchedulerOutput:
+        """Prefill as many waiting requests as the free slots and the token budget allow."""
+        admitted, tokens = [], 0
+        while self.waiting and len(admitted) < free:
+            n = self.waiting[0].num_tokens
+            if admitted and tokens + n > self.max_num_batched_tokens:
+                break  # the first one always fits, so a long prompt can't wait forever
+            seq = self.waiting.popleft()
+            seq.set_status(SequenceStatus.RUNNING)
+            admitted.append(seq)
+            tokens += n
+        self.running += admitted
+        return SchedulerOutput(admitted, is_prefill=True, num_batched_tokens=tokens)
+
+    def finish(self, seq: Sequence) -> None:
+        if seq in self.running:
+            self.running.remove(seq)
+        elif seq in self.waiting:
+            self.waiting.remove(seq)
+
+    @property
+    def utilization(self) -> float:
+        return (
+            self.useful_slot_steps / self.capacity_slot_steps if self.capacity_slot_steps else 0.0
+        )
