@@ -16,11 +16,13 @@ from folio.engine.scheduler import (
     Scheduler,
     StaticBatchScheduler,
 )
+from folio.model.config import tiny_config
+from folio.model.loader import random_weights
 from folio.model.qwen2 import Qwen2ForCausalLM
 from folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner
 from folio.server.app import create_app
 from folio.server.bridge import AsyncEngine
-from folio.server.chat import ChatRenderer
+from folio.server.chat import ChatRenderer, PlainRenderer
 
 RUNNERS = {"nocache": NoCacheRunner, "cached": CachedRunner, "batched": BatchedRunner}
 
@@ -33,6 +35,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--scheduler", default="continuous", choices=["fifo", "static", "continuous"])
     ap.add_argument("--max-num-seqs", type=int, default=8, help="requests running at once")
     ap.add_argument("--max-num-batched-tokens", type=int, default=4096, help="tokens per step")
+    ap.add_argument("--tiny", action="store_true", help="tiny random model: for CI smoke tests")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
     return ap.parse_args(argv)
@@ -73,9 +76,33 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
     )
 
 
+class CharTokenizer:
+    """A stand-in tokenizer for the tiny model: one token per character, no files needed."""
+
+    def encode(self, text: str) -> list[int]:
+        return [ord(c) % 256 for c in text]
+
+    def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+        return "".join(chr(97 + i % 26) for i in ids)
+
+
+def build_tiny_app(args: argparse.Namespace) -> FastAPI:
+    """The whole real stack with a tiny random model: fast enough for CI, no downloads."""
+    model = Qwen2ForCausalLM(tiny_config(), max_positions=4096)
+    model.load_state_dict(random_weights(tiny_config()), strict=True)
+    tokenizer = CharTokenizer()
+    runner = BatchedRunner(model.eval())
+    engine = LLMEngine(runner, scheduler=make_scheduler(args), tokenizer=tokenizer)
+    config = {**server_config(args), "model": "tiny-random", "runner": "batched"}
+    return create_app(
+        AsyncEngine(engine, tokenizer), renderer=PlainRenderer(), server_config=config
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    uvicorn.run(build_real_app(args), host=args.host, port=args.port)
+    app = build_tiny_app(args) if args.tiny else build_real_app(args)
+    uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
