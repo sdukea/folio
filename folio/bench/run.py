@@ -35,6 +35,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--synthetic", action="store_true", help="fixed prompts instead of ShareGPT")
     ap.add_argument("--trace", choices=["poisson", "burstgpt"], default="poisson")
     ap.add_argument("--warmup", type=int, default=3, help="requests sent first and not recorded")
+    ap.add_argument("--ttft-slo", type=float, help="TTFT limit (s) for SLO attainment")
+    ap.add_argument("--tpot-slo", type=float, help="TPOT limit (s) for SLO attainment")
     ap.add_argument("--repeats", type=int, default=1, help="run N times: <name>-r1.json, ...")
     ap.add_argument("--out-dir", default="results")
     return ap.parse_args(argv)
@@ -65,6 +67,7 @@ def run(args: argparse.Namespace, transport=None) -> Path:
     config = {k: v for k, v in vars(args).items() if k != "out_dir"}
     config["server"] = fetch_server_config(args.base_url, transport)
     config["git_commit"] = git_commit()  # the exact code that produced these numbers
+    slo = (args.ttft_slo, args.tpot_slo) if args.ttft_slo and args.tpot_slo else None
     paths = []
     for r in range(1, args.repeats + 1):  # same workload and arrival times every repeat
         server_memory(args.base_url, transport, reset=True)  # peaks count from here
@@ -73,7 +76,9 @@ def run(args: argparse.Namespace, transport=None) -> Path:
         )
         memory = server_memory(args.base_url, transport)
         name = args.name if args.repeats == 1 else f"{args.name}-r{r}"
-        paths.append(write_results(name, config, records, duration, workload, args.out_dir, memory))
+        paths.append(
+            write_results(name, config, records, duration, workload, args.out_dir, memory, slo)
+        )
     if args.repeats == 1:
         return paths[0]
     return aggregate_repeats(paths, args.name, args.out_dir)  # mean and 95% CI of the repeats

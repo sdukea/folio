@@ -15,6 +15,7 @@ import httpx
 
 from folio.bench import run as bench_run
 from folio.bench.results import read_results
+from folio.bench.slo import goodput_from_sweep
 
 
 async def wait_idle(
@@ -52,6 +53,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--ttft-p99-limit", type=float, default=30.0, help="stop once p99 TTFT (s) passes this"
     )
     ap.add_argument("--max-fail-rate", type=float, default=0.05, help="stop once this share fails")
+    ap.add_argument("--ttft-slo", type=float, help="TTFT limit (s); with --tpot-slo: goodput")
+    ap.add_argument("--tpot-slo", type=float, help="TPOT limit (s)")
+    ap.add_argument("--slo-goal", type=float, default=0.9, help="share of requests that must pass")
     ap.add_argument(
         "--skip-existing", action="store_true", help="reuse rates whose results file exists"
     )
@@ -63,6 +67,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def run(args: argparse.Namespace, transport=None) -> Path:
     out = Path(args.out_root) / f"sweep-{args.tag}"
     index = {"tag": args.tag, "rates": [], "files": [], "stopped": None}
+    slo = bool(args.ttft_slo and args.tpot_slo)
     for rate in [float(r) for r in args.rates.split(",")]:
         existing = out / f"rate-{rate:g}.json"
         if args.skip_existing and existing.exists():  # resuming after a disconnect
@@ -82,6 +87,7 @@ def run(args: argparse.Namespace, transport=None) -> Path:
                 "--out-dir", str(out),
             ]
             + (["--synthetic"] if args.synthetic else [])
+            + (["--ttft-slo", str(args.ttft_slo), "--tpot-slo", str(args.tpot_slo)] if slo else [])
         )  # fmt: skip
         summary = read_results(bench_run.run(run_args, transport))["summary"]
         index["rates"].append(rate)
@@ -94,6 +100,15 @@ def run(args: argparse.Namespace, transport=None) -> Path:
         if p99 is not None and p99 > args.ttft_p99_limit:
             index["stopped"] = {"rate": rate, "reason": "ttft_p99"}
             break
+    if slo:
+        points = [
+            (rate, read_results(out / f)["summary"]["slo"]["attainment"])
+            for rate, f in zip(index["rates"], index["files"], strict=True)
+        ]
+        index["attainment"] = [a for _, a in points]
+        index["goodput"] = goodput_from_sweep(points, args.slo_goal)
+        # Every rate passed: the real goodput is higher than anything tested.
+        index["goodput_lower_bound"] = all(a >= args.slo_goal for _, a in points)
     out.mkdir(parents=True, exist_ok=True)
     (out / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     return out
