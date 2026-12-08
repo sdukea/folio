@@ -194,7 +194,11 @@ def build_day(repo: Path, sha: str | None, c: dict, old: dict | None) -> dict:
         day["start"] = c["start"]
     steps = day["steps"]
     if c.get("understand"):
-        steps.append({"key": "understand", "title": "Understand the idea", "minutes": c["understand_min"], "md": c["understand"]})
+        md = c["understand"]
+        if md == "reuse":
+            md = old["explainer"] if old.get("format") != 2 else next(
+                st["md"] for st in old["steps"] if st["key"] == "understand")
+        steps.append({"key": "understand", "title": "Understand the idea", "minutes": c["understand_min"], "md": md})
     if c.get("read"):
         read = reuse_read(old) if c["read"] == "reuse" else c["read"]
         if c.get("read_minutes"):
