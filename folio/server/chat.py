@@ -9,7 +9,7 @@ from typing import Protocol
 
 from folio.interfaces import EngineClient, SamplingParams
 from folio.server.schemas import ChatMessage
-from folio.server.sse import sse_event
+from folio.server.sse import sse_event, usage_chunk
 
 DEFAULT_SYSTEM = "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
 
@@ -43,7 +43,14 @@ class ChatRenderer:
 
 
 async def chat_stream(
-    engine: EngineClient, request_id: str, model: str, prompt: str, params: SamplingParams
+    engine: EngineClient,
+    request_id: str,
+    model: str,
+    prompt: str,
+    params: SamplingParams,
+    *,
+    prompt_tokens: int = 0,
+    include_usage: bool = False,
 ) -> AsyncIterator[bytes]:
     """OpenAI's chat stream: a role chunk, content chunks, an empty final chunk, then [DONE]."""
     created = int(time.time())
@@ -60,9 +67,10 @@ async def chat_stream(
         )
 
     yield chunk({"role": "assistant"})
-    reason = None
+    reason, completion_tokens = None, 0
     try:
         async for out in engine.generate(request_id, prompt, params):
+            completion_tokens += len(out.new_token_ids)
             if out.delta_text:
                 yield chunk({"content": out.delta_text})
             reason = out.finish_reason
@@ -70,4 +78,15 @@ async def chat_stream(
         await engine.abort(request_id)  # the client disconnected
         raise
     yield chunk({}, reason)
+    if include_usage:
+        yield sse_event(
+            usage_chunk(
+                request_id,
+                created,
+                model,
+                "chat.completion.chunk",
+                prompt_tokens,
+                completion_tokens,
+            )
+        )
     yield sse_event("[DONE]")

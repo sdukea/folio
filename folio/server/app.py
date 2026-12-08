@@ -72,8 +72,17 @@ def create_app(
         request_id = f"cmpl-{uuid.uuid4().hex[:12]}"
         params = req.to_sampling_params()
         if req.stream:
+            stream = completion_stream(
+                app.state.engine,
+                request_id,
+                req.model,
+                req.prompt,
+                params,
+                prompt_tokens=app.state.count_tokens(req.prompt),
+                include_usage=bool(req.stream_options and req.stream_options.include_usage),
+            )
             return StreamingResponse(
-                completion_stream(app.state.engine, request_id, req.model, req.prompt, params),
+                stream,
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache"},
             )
@@ -93,8 +102,17 @@ def create_app(
         params = req.to_sampling_params()
         prompt = app.state.renderer.render(req.messages)
         if req.stream:
+            stream = chat_stream(
+                app.state.engine,
+                request_id,
+                req.model,
+                prompt,
+                params,
+                prompt_tokens=app.state.count_tokens(prompt),
+                include_usage=bool(req.stream_options and req.stream_options.include_usage),
+            )
             return StreamingResponse(
-                chat_stream(app.state.engine, request_id, req.model, prompt, params),
+                stream,
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache"},
             )
