@@ -17,12 +17,12 @@ from folio.engine.scheduler import (
     StaticBatchScheduler,
 )
 from folio.model.qwen2 import Qwen2ForCausalLM
-from folio.model.runner import CachedRunner, NoCacheRunner
+from folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner
 from folio.server.app import create_app
 from folio.server.bridge import AsyncEngine
 from folio.server.chat import ChatRenderer
 
-RUNNERS = {"nocache": NoCacheRunner, "cached": CachedRunner}
+RUNNERS = {"nocache": NoCacheRunner, "cached": CachedRunner, "batched": BatchedRunner}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

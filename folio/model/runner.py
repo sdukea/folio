@@ -5,7 +5,9 @@ from __future__ import annotations
 import torch
 
 from folio.cache.contiguous import ContiguousKVCache
+from folio.cache.store import SeqCacheStore
 from folio.interfaces import SchedulerOutput, Sequence
+from folio.model.batch import build_packed_batch
 from folio.model.qwen2 import Qwen2ForCausalLM
 from folio.model.sampler import Sampler
 
@@ -71,4 +73,29 @@ class CachedRunner:
     def free(self, seq: Sequence) -> None:
         """Called by the engine when a request ends: give its memory back."""
         self.caches.pop(seq.request_id, None)
+        self.sampler.free(seq.request_id)
+
+
+class BatchedRunner:
+    """One forward pass per engine step, for every scheduled sequence at once (packed)."""
+
+    def __init__(self, model: Qwen2ForCausalLM, sampler: Sampler | None = None) -> None:
+        self.model = model
+        self.sampler = sampler or Sampler()
+        weight = model.model.embed_tokens.weight
+        self.device = weight.device
+        self.store = SeqCacheStore(model.cfg, dtype=weight.dtype, device=weight.device)
+
+    @torch.no_grad()
+    def execute(self, sched: SchedulerOutput) -> list[int]:
+        request_ids = [s.request_id for s in sched.seqs]
+        if sched.is_prefill:  # newcomers get a cache sized for their prompt plus every new token
+            for seq in sched.seqs:
+                self.store.add(seq.request_id, seq.num_tokens + seq.sampling_params.max_tokens)
+        batch = build_packed_batch(sched, self.device)
+        logits = self.model.forward_packed(batch, self.store, request_ids)
+        return self.sampler.sample(logits, [s.sampling_params for s in sched.seqs], request_ids)
+
+    def free(self, seq: Sequence) -> None:
+        self.store.free(seq.request_id)
         self.sampler.free(seq.request_id)
