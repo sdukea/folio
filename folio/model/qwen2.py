@@ -44,14 +44,27 @@ class Qwen2Model(nn.Module):
         self.register_buffer("rope_cos", rope.cos, persistent=False)
         self.register_buffer("rope_sin", rope.sin, persistent=False)
 
-    def forward(self, input_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
-        """input_ids, positions: int64 [T] -> hidden states [T, hidden], after the final norm."""
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        capture: list[torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """input_ids, positions: int64 [T] -> hidden states [T, hidden], after the final norm.
+
+        If `capture` is a list, the embedding output and every layer's output are appended
+        to it, for comparing with Hugging Face layer by layer.
+        """
         if positions.max().item() >= self.rope_cos.shape[0]:
             raise ValueError("position beyond max_positions")
         x = self.embed_tokens(input_ids)
         cos, sin = self.rope_cos[positions], self.rope_sin[positions]  # looked up once per pass
+        if capture is not None:
+            capture.append(x)
         for layer in self.layers:
             x = layer(x, cos, sin)
+            if capture is not None:
+                capture.append(x)
         return self.norm(x)
 
 
@@ -63,9 +76,14 @@ class Qwen2ForCausalLM(nn.Module):
         self.cfg = cfg
         self.model = Qwen2Model(cfg, max_positions)
 
-    def forward(self, input_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        capture: list[torch.Tensor] | None = None,
+    ) -> torch.Tensor:
         """-> logits [T, vocab]. The output layer reuses the embedding table (tied weights)."""
-        hidden = self.model(input_ids, positions)
+        hidden = self.model(input_ids, positions, capture)
         return hidden @ self.model.embed_tokens.weight.T
 
     @classmethod
