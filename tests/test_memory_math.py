@@ -2,7 +2,15 @@
 
 import pytest
 
-from folio.utils.memory import FP16, INT4, INT8, blocks_for_budget, head_dim, kv_bytes_per_token
+from folio.utils.memory import (
+    FP16,
+    INT4,
+    INT8,
+    blocks_for_budget,
+    bytes_per_decode_step,
+    head_dim,
+    kv_bytes_per_token,
+)
 
 # The fields we need, copied from models/Qwen2.5-0.5B-Instruct/config.json.
 # Tests never read files or the network, so they run the same everywhere.
@@ -46,3 +54,8 @@ def test_blocks_for_budget():
     assert blocks_for_budget(KV_BUDGET_2GIB, kv_bytes_per_token(QWEN, FP16)) == 4_531
     assert blocks_for_budget(KV_BUDGET_2GIB, 6_336) == 8_788
     assert blocks_for_budget(KV_BUDGET_2GIB, 3_264) == 17_060
+
+
+def test_bytes_per_decode_step():
+    weights = 988_065_536  # 494,032,768 parameters x 2 bytes
+    assert bytes_per_decode_step(weights, 512, 12_288) == weights + 6_291_456 == 994_356_992
