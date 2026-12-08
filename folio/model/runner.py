@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import torch
 
-from folio.interfaces import SchedulerOutput
+from folio.cache.contiguous import ContiguousKVCache
+from folio.interfaces import SchedulerOutput, Sequence
 from folio.model.qwen2 import Qwen2ForCausalLM
+from folio.model.sampler import Sampler
 
 
 class NoCacheRunner:
@@ -24,3 +26,49 @@ class NoCacheRunner:
             logits = self.model(ids, torch.arange(len(ids), device=self.device))
             tokens.append(int(logits[-1].argmax()))
         return tokens
+
+
+class CachedRunner:
+    """One contiguous KV cache per request; one sequence per forward pass (batching: Week 5)."""
+
+    def __init__(self, model: Qwen2ForCausalLM, sampler: Sampler | None = None) -> None:
+        self.model = model
+        self.sampler = sampler or Sampler()
+        self.caches: dict[str, ContiguousKVCache] = {}
+        weight = model.model.embed_tokens.weight
+        self.device, self.dtype = weight.device, weight.dtype
+
+    @torch.no_grad()
+    def execute(self, sched: SchedulerOutput) -> list[int]:
+        tokens = []
+        for seq in sched.seqs:
+            if sched.is_prefill:  # a new request: make its cache and process the whole prompt
+                cache = self._new_cache(seq)
+                ids = torch.tensor(seq.all_token_ids, device=self.device)
+                positions = torch.arange(len(ids), device=self.device)
+            else:  # decode: only the newest token; everything before it is in the cache
+                cache = self.caches[seq.request_id]
+                ids = torch.tensor([seq.all_token_ids[-1]], device=self.device)
+                positions = torch.tensor([seq.num_tokens - 1], device=self.device)
+            logits = self.model(ids, positions, cache=cache, last_only=True)
+            tokens += self.sampler.sample(logits, [seq.sampling_params], [seq.request_id])
+        return tokens
+
+    def _new_cache(self, seq: Sequence) -> ContiguousKVCache:
+        cfg = self.model.cfg
+        max_len = seq.num_tokens + seq.sampling_params.max_tokens  # reserve the worst case
+        cache = ContiguousKVCache(
+            cfg.num_hidden_layers,
+            max_len,
+            cfg.num_key_value_heads,
+            cfg.head_dim,
+            dtype=self.dtype,
+            device=self.device,
+        )
+        self.caches[seq.request_id] = cache
+        return cache
+
+    def free(self, seq: Sequence) -> None:
+        """Called by the engine when a request ends: give its memory back."""
+        self.caches.pop(seq.request_id, None)
+        self.sampler.free(seq.request_id)
