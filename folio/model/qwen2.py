@@ -7,6 +7,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from folio.cache.contiguous import ContiguousKVCache
 from folio.model.attention import Qwen2Attention
 from folio.model.config import ModelConfig
 from folio.model.layers import RMSNorm
@@ -25,8 +26,17 @@ class Qwen2DecoderLayer(nn.Module):
         self.post_attention_layernorm = RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
         self.mlp = Qwen2MLP(cfg)
 
-    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        h = x + self.self_attn(self.input_layernorm(x), cos, sin)
+    def forward(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        cache: ContiguousKVCache | None = None,
+        layer_idx: int = 0,
+        positions: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        attn = self.self_attn(self.input_layernorm(x), cos, sin, cache, layer_idx, positions)
+        h = x + attn
         return h + self.mlp(self.post_attention_layernorm(h))
 
 
@@ -49,6 +59,7 @@ class Qwen2Model(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         capture: list[torch.Tensor] | None = None,
+        cache: ContiguousKVCache | None = None,
     ) -> torch.Tensor:
         """input_ids, positions: int64 [T] -> hidden states [T, hidden], after the final norm.
 
@@ -61,8 +72,8 @@ class Qwen2Model(nn.Module):
         cos, sin = self.rope_cos[positions], self.rope_sin[positions]  # looked up once per pass
         if capture is not None:
             capture.append(x)
-        for layer in self.layers:
-            x = layer(x, cos, sin)
+        for i, layer in enumerate(self.layers):
+            x = layer(x, cos, sin, cache, i, positions)
             if capture is not None:
                 capture.append(x)
         return self.norm(x)
@@ -81,9 +92,17 @@ class Qwen2ForCausalLM(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         capture: list[torch.Tensor] | None = None,
+        cache: ContiguousKVCache | None = None,
+        last_only: bool = False,
     ) -> torch.Tensor:
-        """-> logits [T, vocab]. The output layer reuses the embedding table (tied weights)."""
-        hidden = self.model(input_ids, positions, capture)
+        """-> logits [T, vocab]. The output layer reuses the embedding table (tied weights).
+
+        last_only=True scores only the last position, all generation needs, which skips most
+        of the work of the 151,936-wide output layer.
+        """
+        hidden = self.model(input_ids, positions, capture, cache)
+        if last_only:
+            hidden = hidden[-1:]
         return hidden @ self.model.embed_tokens.weight.T
 
     @classmethod
