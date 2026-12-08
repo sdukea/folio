@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import numpy as np
+
 
 @dataclass
 class RequestRecord:
@@ -51,4 +53,30 @@ def aggregate(records: list[RequestRecord], duration_s: float) -> dict[str, floa
         "failed": len(records) - len(ok),
         "output_tokens_per_s": tokens / duration_s if duration_s > 0 else 0.0,
         "requests_per_s": len(ok) / duration_s if duration_s > 0 else 0.0,
+    }
+
+
+def pct(values: list[float]) -> dict[str, float | None]:
+    """Mean and the 50th, 90th and 99th percentiles (linear interpolation, numpy's default)."""
+    if not values:
+        return {"mean": None, "p50": None, "p90": None, "p99": None}
+    a = np.asarray(values, dtype=float)
+    return {
+        "mean": float(a.mean()),
+        "p50": float(np.percentile(a, 50)),
+        "p90": float(np.percentile(a, 90)),
+        "p99": float(np.percentile(a, 99)),
+    }
+
+
+def summarize(records: list[RequestRecord], duration_s: float) -> dict:
+    """Run totals plus the distribution of every latency metric (seconds)."""
+    ok = [r for r in records if r.ok]
+    return {
+        **aggregate(records, duration_s),
+        "duration_s": duration_s,
+        "ttft_s": pct([x for r in ok if (x := ttft(r)) is not None]),
+        "tpot_s": pct([x for r in ok if (x := tpot(r)) is not None]),
+        "e2e_s": pct([x for r in ok if (x := e2e(r)) is not None]),
+        "itl_s": pct([gap for r in ok for gap in itls(r)]),  # over every gap, not per request
     }
