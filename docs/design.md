@@ -42,3 +42,21 @@ keeps only one or two users happy.
 14.4 ms goes into reading all 494 M weights. If one step produces a token for every user at
 once, the weights are read once for the whole batch, so ten users cost little more than one.
 That is what the engine is built to do, starting with static batching in Week 3.
+
+### Why batch
+
+`scripts/batch_scaling.py` times one decode step (one new token for every sequence, with a
+32-token KV cache) as the batch grows. Apple laptop GPU (MPS), FP16:
+
+| Sequences per step | Step time | Tokens/s | Step time vs 1 sequence |
+|---|---|---|---|
+| 1 | 14.2 ms | 70 | 1.00× |
+| 2 | 18.9 ms | 106 | 1.33× |
+| 4 | 19.1 ms | 209 | 1.34× |
+| 8 | 19.5 ms | 409 | 1.37× |
+| 16 | 23.5 ms | 681 | 1.65× |
+
+Sixteen sequences cost only 1.65× the time of one, so throughput rises almost 10×. A decode
+step is dominated by reading the weights from memory, and that read is shared by the whole
+batch. On the CPU (float32) the step time triples from 1 to 16 sequences, but throughput
+still rises 5× (24 → 125 tokens/s).
