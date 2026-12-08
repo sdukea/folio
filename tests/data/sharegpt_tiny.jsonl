@@ -1,0 +1,5 @@
+{"id": "a1", "prompt": "What is the capital of France?", "prompt_len": 8, "output_len": 12}
+{"id": "b2", "prompt": "Write a haiku about autumn leaves.", "prompt_len": 9, "output_len": 20}
+{"id": "c3", "prompt": "Explain recursion to a ten-year-old.", "prompt_len": 10, "output_len": 85}
+{"id": "d4", "prompt": "List three uses for baking soda.", "prompt_len": 8, "output_len": 40}
+{"id": "e5", "prompt": "Translate 'good morning' into Spanish.", "prompt_len": 10, "output_len": 6}
