@@ -52,7 +52,7 @@ def test_real_model_stream():
         pytest.skip("weights not downloaded")
     from fastapi.testclient import TestClient
 
-    from folio.server.__main__ import build_real_app
+    from folio.server.__main__ import build_real_app, parse_args
 
     body = {
         "model": "folio",
@@ -60,7 +60,7 @@ def test_real_model_stream():
         "max_tokens": 8,
         "stream": True,
     }
-    with TestClient(build_real_app(str(MODEL_DIR))) as http:
+    with TestClient(build_real_app(parse_args(["--model", str(MODEL_DIR)]))) as http:
         with http.stream("POST", "/v1/chat/completions", json=body) as r:
             lines = [line for line in r.iter_lines() if line.startswith("data: {")]
     chunks = [json.loads(line.removeprefix("data: ")) for line in lines]
