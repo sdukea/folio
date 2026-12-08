@@ -85,6 +85,7 @@ class Sequence:
     block_table: list[int] = field(default_factory=list)  # physical KV block ids (Week 6)
     arrival_time: float = field(default_factory=time.monotonic)
     first_token_time: float | None = None
+    token_times: list[float] = field(default_factory=list)  # when each output token was made
     finish_time: float | None = None
     num_preemptions: int = 0
     ttft_slo_s: float | None = None  # latency targets used by Week 9's scheduling policies

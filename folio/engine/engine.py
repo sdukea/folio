@@ -68,6 +68,7 @@ class LLMEngine:
         now = self.clock()
         for seq, token in zip(sched.seqs, tokens, strict=True):
             seq.append_token(token)
+            seq.token_times.append(now)
             if seq.first_token_time is None:
                 seq.first_token_time = now
             checker = self._stops[seq.request_id]

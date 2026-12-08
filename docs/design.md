@@ -83,3 +83,19 @@ time, not total steps.
 
 The real scheduler matches the simulator (`folio/engine/sim.py`) step for step on workload_8
 and on 50 random workloads.
+
+### Prefill stalls running requests
+
+`scripts/measure_stalls.py`: four requests are decoding (25 ms per step) when long prompts
+arrive; prefill costs 2 ms per prompt token (fake timings, prefill-first scheduling).
+
+| Token budget | Newcomers | Longest gap for a running request |
+|---|---|---|
+| 4,096 | one 1,000-token prompt | 2,025 ms |
+| 512 | two 400-token prompts | 1,625 ms |
+
+A prefill step processes only the newcomers, so every running request waits for it: one
+decode step (25 ms) becomes a two-second freeze in the middle of a reply. The token budget
+splits the two prompts into separate steps, but prefill-first runs those steps back to back,
+so the freeze barely shrinks. Interleaving decode steps between prefills (decode-first, next)
+or splitting a long prompt into chunks (chunked prefill) are the ways out.
