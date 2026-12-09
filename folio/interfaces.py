@@ -90,7 +90,7 @@ class Sequence:
     finish_time: float | None = None
     num_preemptions: int = 0
     recomputed_tokens: int = 0  # tokens prefilled again because a preemption dropped their KV
-    ttft_slo_s: float | None = None  # latency targets used by Week 9's scheduling policies
+    ttft_slo_s: float | None = None  # latency targets, for SLO attainment (C-W6-D5, B-W8-D2)
     tpot_slo_s: float | None = None
 
     @property
