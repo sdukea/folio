@@ -12,6 +12,7 @@ SERVER_FLAGS = "--device cuda --runner batched --scheduler continuous --max-num-
 RATES = "0.5,1,2,4"
 N, REPEATS, TAG = 200, 3, "continuous-t4"
 DRIVE_DIR = "/content/drive/MyDrive/folio-results"
+PROGRESSION = False  # True: the five-variant progression (cell 10), about 1.5 hours on a T4
 MEMCAP = False  # True: also run the memory-cap experiment (cell 8), about 1 hour on a T4
 MEMCAP_CAPS, MEMCAP_TOKENS = ["1.5GiB", "2GiB", "3GiB"], (512, 512)  # (prompt, output)
 
@@ -128,7 +129,39 @@ if MEMCAP:
             if DRIVE_DIR:
                 shutil.copytree("results", DRIVE_DIR, dirs_exist_ok=True)
 
-# %% 9. Copy everything one last time
+# %% 10. Progression: each stage of the project, same workload, 3 repeats each
+PROGRESSION_FLAGS = {  # variant -> server flags; the results land in results/progression-t4/
+    "nocache": "--runner nocache --scheduler fifo",
+    "cached": "--runner cached --scheduler fifo",
+    "static": "--runner batched --scheduler static --max-num-seqs 16",
+    "continuous": "--runner batched --scheduler continuous --max-num-seqs 16",
+    "paged": "--runner paged --memory 2GiB --max-num-seqs 16",
+}
+if PROGRESSION:
+    for variant, flags in PROGRESSION_FLAGS.items():
+        with open(f"results/server-{variant}.log", "w") as plog:
+            srv = subprocess.Popen(
+                [sys.executable, "-m", "folio.server", "--device", "cuda", *flags.split()],
+                stdout=plog,
+                stderr=plog,
+            )
+            for _ in range(180):
+                try:
+                    urllib.request.urlopen("http://localhost:8000/health", timeout=2)
+                    break
+                except OSError:
+                    time.sleep(1)
+            print(sh(
+                f"{sys.executable} -m folio.bench.run --name {variant} --n {N} --rate 1"
+                " --repeats 3 --out-dir results/progression-t4"
+            ))  # fmt: skip
+            srv.terminate()
+            srv.wait()
+        if DRIVE_DIR:
+            shutil.copytree("results", DRIVE_DIR, dirs_exist_ok=True)
+    print(sh(f"{sys.executable} -m folio.bench.table --readme README.md"))
+
+# %% 11. Copy everything one last time
 if DRIVE_DIR:
     shutil.copytree("results", DRIVE_DIR, dirs_exist_ok=True)
 print("done: commit results/ from Drive (or the Kaggle output) on a branch and open a PR")
