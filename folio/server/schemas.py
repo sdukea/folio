@@ -36,6 +36,7 @@ class CompletionRequest(BaseModel):
     stream_options: StreamOptions | None = None
     seed: int | None = None
     n: int = Field(1, ge=1, le=1)  # Folio returns one choice per request
+    ignore_eos: bool = False  # not in OpenAI's API; vLLM accepts the same extra field
 
     def to_sampling_params(self) -> SamplingParams:
         return SamplingParams(
@@ -44,6 +45,7 @@ class CompletionRequest(BaseModel):
             max_tokens=self.max_tokens,
             stop=normalize_stop(self.stop),
             seed=self.seed,
+            ignore_eos=self.ignore_eos,
         )
 
 
@@ -86,6 +88,7 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
     stream_options: StreamOptions | None = None
     seed: int | None = None
+    ignore_eos: bool = False
 
     def to_sampling_params(self) -> SamplingParams:
         return SamplingParams(
@@ -94,6 +97,7 @@ class ChatCompletionRequest(BaseModel):
             max_tokens=self.max_tokens or 256,
             stop=normalize_stop(self.stop),
             seed=self.seed,
+            ignore_eos=self.ignore_eos,
         )
 
 
