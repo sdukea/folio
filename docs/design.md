@@ -159,3 +159,16 @@ ones come from the T4.
 `folio.decode_sdpa` adds another ~12%: 288 tiny attention calls per step instead of 24.
 Together, the per-sequence decode loop (2 + 3 + SDPA) is about 47% of the step, more than the
 weights. **The fix (A-W7-D4):** one batched decode attention per layer.
+
+### The fix: batched decode attention
+
+Each layer now gathers every sequence's blocks with one indexing operation (block tables
+padded to the longest, padding hidden by the attention mask) and calls SDPA once with
+`enable_gqa=True`, which shares each KV head with its 7 query heads without copying.
+
+**Measured** (same setup, median decode step over 30 steps, 3 repeats, mean ± 95% CI):
+114.8 ± 2.7 ms → **72.7 ± 2.6 ms, 37% faster**. The intervals don't overlap. The paged
+token-match tests (tiny model, and real Qwen against Hugging Face) still pass.
+
+**Left as is:** the linear layers (essential work) and the Python that builds each step's
+inputs (`folio.prepare_inputs`, not in the top 25 rows).

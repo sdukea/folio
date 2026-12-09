@@ -7,7 +7,7 @@ from torch.profiler import record_function
 
 from folio.cache.contiguous import ContiguousKVCache
 from folio.cache.paged import PagedKVPool
-from folio.cache.paged_store import PagedCacheStore, slot_mapping
+from folio.cache.paged_store import PagedCacheStore, padded_tables, slot_mapping
 from folio.cache.store import SeqCacheStore
 from folio.engine.block_allocator import BlockAllocator
 from folio.engine.block_table import BlockTable
@@ -174,6 +174,9 @@ class PagedRunner:
             s.request_id: torch.tensor(s.block_table, dtype=torch.int64, device=self.device)
             for s in sched.seqs
         }
+        if not sched.is_prefill:  # decode reads every sequence's blocks in one go
+            tables = padded_tables([s.block_table for s in sched.seqs])
+            self.store.batch_tables = torch.tensor(tables, dtype=torch.int64, device=self.device)
         return batch
 
     def preempt(self, seq: Sequence) -> None:

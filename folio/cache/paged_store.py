@@ -12,6 +12,7 @@ class PagedCacheStore:
     def __init__(self, pool: PagedKVPool) -> None:
         self.pool = pool
         self.block_tables: dict[str, torch.Tensor] = {}  # set by the runner before each step
+        self.batch_tables: torch.Tensor | None = None  # [N, max blocks], padded with block 0
 
     def write(
         self,
@@ -26,6 +27,24 @@ class PagedCacheStore:
 
     def read(self, layer: int, request_id: str, end: int) -> tuple[torch.Tensor, torch.Tensor]:
         return self.pool.gather(layer, self.block_tables[request_id], end)
+
+    def read_batch(self, layer: int, max_len: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Every scheduled sequence's keys and values at once: [N, max_len, Hkv, d] each.
+
+        One indexing operation per layer instead of one per sequence. Shorter sequences are
+        padded with whatever block 0 holds; the attention mask must hide those positions.
+        """
+        _, _, _, heads, head_dim = self.pool.k.shape
+        n = self.batch_tables.shape[0]
+        k = self.pool.k[layer][self.batch_tables].reshape(n, -1, heads, head_dim)[:, :max_len]
+        v = self.pool.v[layer][self.batch_tables].reshape(n, -1, heads, head_dim)[:, :max_len]
+        return k, v
+
+
+def padded_tables(tables: list[list[int]]) -> list[list[int]]:
+    """Make every block table as long as the longest by adding block 0 (masked out later)."""
+    width = max(len(t) for t in tables)
+    return [t + [0] * (width - len(t)) for t in tables]
 
 
 def slot_mapping(
