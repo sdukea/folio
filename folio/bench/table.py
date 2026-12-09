@@ -45,15 +45,15 @@ def results_table(entries: list[tuple[str, str]]) -> str:
     return "\n".join(lines)
 
 
-def update_readme(readme: str | Path, table: str) -> None:
+def update_readme(readme: str | Path, table: str, start: str = START, end: str = END) -> None:
     """Replace whatever is between the two markers with the new table."""
     path = Path(readme)
     text = path.read_text()
-    if START not in text or END not in text:
-        raise ValueError(f"{readme} has no {START} ... {END} markers")
+    if start not in text or end not in text:
+        raise ValueError(f"{readme} has no {start} ... {end} markers")
     new = re.sub(
-        re.escape(START) + ".*?" + re.escape(END),
-        lambda _: f"{START}\n{table}\n{END}",
+        re.escape(start) + ".*?" + re.escape(end),
+        lambda _: f"{start}\n{table}\n{end}",
         text,
         flags=re.DOTALL,
     )

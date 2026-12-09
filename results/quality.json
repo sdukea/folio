@@ -1,0 +1,51 @@
+{
+  "schema": "folio.quality/v1",
+  "device": "Apple laptop CPU, float32 weights, informal",
+  "text": "WikiText-2 test",
+  "tokens_scored": 1792,
+  "window": 512,
+  "kv_budget_bytes": 1073741824,
+  "tokens_per_user": 1024,
+  "rows": [
+    {
+      "kv_dtype": "fp16",
+      "calibrated": false,
+      "perplexity": 17.757674892158782,
+      "change_pct": 0.0,
+      "bytes_per_token": 12288,
+      "users": 85
+    },
+    {
+      "kv_dtype": "int8",
+      "calibrated": false,
+      "perplexity": 18.450953277559343,
+      "change_pct": 3.904105631006294,
+      "bytes_per_token": 6336,
+      "users": 165
+    },
+    {
+      "kv_dtype": "int8",
+      "calibrated": true,
+      "perplexity": 17.775933151711875,
+      "change_pct": 0.10281897638049209,
+      "bytes_per_token": 6336,
+      "users": 165
+    },
+    {
+      "kv_dtype": "int4",
+      "calibrated": false,
+      "perplexity": 51.30961858122827,
+      "change_pct": 188.94333798106052,
+      "bytes_per_token": 3456,
+      "users": 303
+    },
+    {
+      "kv_dtype": "int4",
+      "calibrated": true,
+      "perplexity": 19.832655340053414,
+      "change_pct": 11.684978244594824,
+      "bytes_per_token": 3456,
+      "users": 303
+    }
+  ]
+}
