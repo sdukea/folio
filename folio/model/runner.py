@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import torch
+from torch.profiler import record_function
 
 from folio.cache.contiguous import ContiguousKVCache
 from folio.cache.paged import PagedKVPool
@@ -150,6 +151,17 @@ class PagedRunner:
                     f"{seq.request_id} has {seq.num_tokens} tokens but its block table covers "
                     f"{len(seq.block_table) * self.block_size}: the block manager must allocate"
                 )
+        with record_function("folio.prepare_inputs"):
+            batch = self._prepare(sched)
+        request_ids = [s.request_id for s in sched.seqs]
+        with record_function("folio.forward"):
+            logits = self.model.forward_packed(batch, self.store, request_ids)
+        with record_function("folio.sample"):
+            params = [s.sampling_params for s in sched.seqs]
+            return self.sampler.sample(logits, params, request_ids)
+
+    def _prepare(self, sched: SchedulerOutput):
+        """The packed batch, plus the slot mapping and block tables the paged store needs."""
         batch = build_packed_batch(sched, self.device)
         slots = slot_mapping(
             [s.block_table for s in sched.seqs],
@@ -162,9 +174,7 @@ class PagedRunner:
             s.request_id: torch.tensor(s.block_table, dtype=torch.int64, device=self.device)
             for s in sched.seqs
         }
-        request_ids = [s.request_id for s in sched.seqs]
-        logits = self.model.forward_packed(batch, self.store, request_ids)
-        return self.sampler.sample(logits, [s.sampling_params for s in sched.seqs], request_ids)
+        return batch
 
     def free(self, seq: Sequence) -> None:
         """A request ended. Its blocks go back by whoever owns them; sampler state goes here."""
