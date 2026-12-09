@@ -7,11 +7,13 @@ from folio.bench.metrics import RequestRecord
 from folio.bench.plots import (
     build_from_spec,
     draw_memory,
+    energy_chart,
     latency_vs_rate_chart,
     memory_chart,
     progression_chart,
 )
 from folio.bench.results import write_results
+from folio.bench.stats import aggregate_repeats
 
 
 def fake_results(folder, name: str, scale: float) -> str:
@@ -96,3 +98,32 @@ def test_memory_chart_zero_baseline(tmp_path):
     assert [t.get_text() for t in ax.get_xticklabels()] == ["2GiB", "3GiB"]
     assert len(ax.containers) == 2  # one group of bars per mode
     plt.close(fig)
+
+
+def fake_energy_agg(folder, name: str, joules: float) -> str:
+    """An aggregate of two repeats that measured energy, as run.py --energy --repeats 2 writes."""
+    paths = []
+    for r in (1, 2):
+        records = [RequestRecord(f"r{i}", 0.0, [0.1, 0.5], output_tokens=20) for i in range(4)]
+        energy = {"energy_j": joules, "avg_power_w": joules / 2, "idle_w": 10.0,
+                  "net_energy_j": joules - 20, "tokens_per_j": 80 / joules,
+                  "net_tokens_per_j": 80 / (joules - 20)}  # fmt: skip
+        paths.append(write_results(f"{name}-r{r}", {"rate": 1.0}, records, 2.0,
+                                   out_dir=folder, energy=energy))  # fmt: skip
+    return str(aggregate_repeats(paths, name, folder))
+
+
+def test_energy_chart_files(tmp_path):
+    entries = [
+        ("1 req/s", "fp16", fake_energy_agg(tmp_path, "fp16-rate1", 100.0)),
+        ("1 req/s", "int8", fake_energy_agg(tmp_path, "int8-rate1", 80.0)),
+        ("2 req/s", "fp16", fake_energy_agg(tmp_path, "fp16-rate2", 60.0)),
+    ]
+    out = energy_chart(entries, tmp_path / "energy", note="T4")
+    assert out.with_suffix(".png").exists() and out.with_suffix(".svg").exists()
+
+
+def test_energy_chart_needs_energy(tmp_path):
+    plain = fake_results(tmp_path, "plain", 1.0)  # measured without --energy
+    with pytest.raises(KeyError):
+        energy_chart([("1 req/s", "fp16", plain)], tmp_path / "e")

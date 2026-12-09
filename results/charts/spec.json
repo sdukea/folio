@@ -81,6 +81,53 @@
       "kind": "policies",
       "out": "results/charts/policies",
       "source": "results/policies-sim.json"
+    },
+    {
+      "kind": "energy",
+      "out": "results/charts/energy",
+      "note": "Qwen2.5-0.5B-Instruct, T4, paged runner, 2 GiB cache. Joules from NVML, idle included; 3 repeats.",
+      "entries": [
+        [
+          "0.5 req/s",
+          "fp16",
+          "results/energy-t4/fp16-rate0.5-agg.json"
+        ],
+        [
+          "0.5 req/s",
+          "int8",
+          "results/energy-t4/int8-rate0.5-agg.json"
+        ],
+        [
+          "1 req/s",
+          "fp16",
+          "results/energy-t4/fp16-rate1-agg.json"
+        ],
+        [
+          "1 req/s",
+          "int8",
+          "results/energy-t4/int8-rate1-agg.json"
+        ],
+        [
+          "2 req/s",
+          "fp16",
+          "results/energy-t4/fp16-rate2-agg.json"
+        ],
+        [
+          "2 req/s",
+          "int8",
+          "results/energy-t4/int8-rate2-agg.json"
+        ],
+        [
+          "4 req/s",
+          "fp16",
+          "results/energy-t4/fp16-rate4-agg.json"
+        ],
+        [
+          "4 req/s",
+          "int8",
+          "results/energy-t4/int8-rate4-agg.json"
+        ]
+      ]
     }
   ]
 }

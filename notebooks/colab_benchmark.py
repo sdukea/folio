@@ -15,6 +15,7 @@ DRIVE_DIR = "/content/drive/MyDrive/folio-results"
 PROGRESSION = False  # True: the five-variant progression (cell 10), about 1.5 hours on a T4
 POLICIES = False  # True: FCFS vs SJF sweeps (cell 11), about 1 hour on a T4
 MEMCAP = False  # True: also run the memory-cap experiment (cell 8), about 1 hour on a T4
+ENERGY = False  # True: GPU energy, FP16 vs INT8 KV at four loads (cell 12), about 1 hour
 MEMCAP_CAPS, MEMCAP_TOKENS = ["1.5GiB", "2GiB", "3GiB"], (512, 512)  # (prompt, output)
 
 # %% 1. Check the GPU: official runs need a T4
@@ -187,7 +188,32 @@ if POLICIES:
         " sjf=results/sweep-sjf-t4 --out results/policies-t4.json"
     ))  # fmt: skip
 
-# %% 12. Copy everything one last time
+# %% 12. Energy: tokens per joule with an FP16 and an INT8 KV cache, at four loads
+if ENERGY:
+    print(sh(f"{sys.executable} -m pip install -q nvidia-ml-py"))  # the [energy] extra
+    for variant, kv in (("fp16", "auto"), ("int8", "int8")):
+        flags = f"--device cuda --runner paged --memory 2GiB --kv-dtype {kv}"
+        with open(f"results/server-energy-{variant}.log", "w") as elog:
+            srv = subprocess.Popen(
+                [sys.executable, "-m", "folio.server", *flags.split()], stdout=elog, stderr=elog
+            )
+            for _ in range(180):
+                try:
+                    urllib.request.urlopen("http://localhost:8000/health", timeout=2)
+                    break
+                except OSError:
+                    time.sleep(1)
+            for rate in ("0.5", "1", "2", "4"):
+                print(sh(
+                    f"{sys.executable} -m folio.bench.run --name {variant}-rate{rate} --n {N}"
+                    f" --rate {rate} --repeats 3 --energy --out-dir results/energy-t4"
+                ))  # fmt: skip
+            srv.terminate()
+            srv.wait()
+        if DRIVE_DIR:
+            shutil.copytree("results", DRIVE_DIR, dirs_exist_ok=True)
+
+# %% 13. Copy everything one last time
 if DRIVE_DIR:
     shutil.copytree("results", DRIVE_DIR, dirs_exist_ok=True)
 print("done: commit results/ from Drive (or the Kaggle output) on a branch and open a PR")
