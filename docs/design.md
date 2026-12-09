@@ -220,3 +220,64 @@ token-match tests (tiny model, and real Qwen against Hugging Face) still pass.
 
 **Left as is:** the linear layers (essential work) and the Python that builds each step's
 inputs (`folio.prepare_inputs`, not in the top 25 rows).
+
+## KV quantization (Track A)
+
+### What is stored
+
+| Pool | Codes per token and head | Scales | Bytes per token (Qwen) |
+|---|---|---|---|
+| `PagedKVPool` (FP16) | 64 × 2 B | none | 12,288 |
+| `Int8PagedKVPool` | 64 × 1 B, codes −127..127 | one FP16 per token and head | 6,336 (1.94× fewer) |
+| `Int4PagedKVPool` | 32 B, two codes −7..7 per byte | one FP16 per 32 values | 3,456 (3.56× fewer) |
+
+Quantization is symmetric absmax: `scale = max |x| / levels`, `code = round(x / scale)`. The
+scale is rounded to FP16 *before* the codes are computed, so writer and reader use the same
+number. The pool quantizes on `write` and dequantizes on `gather`; attention never sees codes.
+INT4 packs codes as `code + 8` (1..15) into nibbles: `byte = low | high << 4`.
+
+### The finding: Qwen's keys have outlier channels
+
+Plain INT8 raised perplexity by 3.9%, far more than 8-bit rounding should. A one-off
+experiment that quantized only keys or only values (2 windows of 256 tokens) put **all of the
+loss in the keys**: values alone were free. A few key channels in every layer are 30–40× larger
+than the median channel, so they set the scale for the whole head and every other channel
+is rounded to a handful of codes. INT4, with only 7 levels each side, collapsed (+189%).
+
+### The fix: calibrated per-channel key scales
+
+`scripts/calibrate_kv.py` runs 1,024 tokens of WikiText-2 *train* through the model and
+records each key channel's largest |value| per layer and KV head (`folio/quality/calibrate.py`).
+The pool divides keys by those numbers before quantizing and multiplies them back after
+dequantizing, so every channel uses the full code range. The scales are fixed (13 KB,
+`results/kv-calibration.pt`) and loaded with `--kv-calibration`; nothing is computed per request.
+
+| KV cache | Perplexity change vs unquantized |
+|---|---:|
+| INT8 | +3.9% → **+0.1%** with calibrated keys |
+| INT4 | +189% → **+11.7%** with calibrated keys |
+
+(The quality table in the README: 1,792 tokens of WikiText-2 *test*, laptop CPU, informal.)
+
+### Alternatives we rejected
+
+- **Per-channel key scales computed online (as in KIVI).** KIVI quantizes keys per channel
+  over groups of tokens and keeps the newest tokens in full precision until a group fills. That
+  needs a full-precision buffer and scales per token group; Folio's pool writes each token once,
+  into a fixed block layout. Offline smoothing gets most of the benefit with no layout change.
+- **Calibrating on the test text.** It would flatter the numbers: the scales come from the
+  train split, and the quality table is measured on the test split.
+- **INT4 groups of 64** (one scale per head). In our experiments (2 windows of 256 tokens)
+  they were close to groups of 32 when calibrated on 1,024 tokens, but fell behind with a short
+  120-token calibration text (perplexity 25.8 vs 22.1). Groups of 32 cost 96 B more per token
+  and are less sensitive to the calibration text, so we kept them.
+- **Keeping values in FP16 and quantizing only keys** (values were free in INT8). It saves
+  only half the bytes, and the point of the cache is users per GiB.
+
+### What it does not buy
+
+Speed. `gather` expands codes back to float before attention, so a quantized step does
+extra work and we claim no speed-up (we did not measure one). The win is
+capacity: under the same 1 GiB of KV, 165 users (INT8) or 303 (INT4) instead of 85, with
+1,024-token requests. Dequantizing inside attention is on the backlog
+([future-work.md](future-work.md)).
