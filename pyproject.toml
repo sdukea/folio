@@ -9,7 +9,7 @@ description = "Memory-aware LLM inference engine for edge hardware"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "torch>=2.4",
+    "torch>=2.5",  # 2.5 added SDPA's enable_gqa
     "transformers==5.25.1",
     "safetensors",
     "tokenizers",

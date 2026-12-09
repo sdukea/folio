@@ -132,6 +132,8 @@ class Qwen2Attention(nn.Module):
         layer_idx: int,
     ) -> torch.Tensor:
         """Each sequence's one query attends to that sequence's whole cache. q: [N, Hq, d]."""
+        if hasattr(store, "read_batch"):  # the paged store: all sequences in one call
+            return self._decode_batched(q, meta, store, layer_idx)
         outs = []
         for i, rid in enumerate(request_ids):
             length = int(meta.seq_lens[i])
@@ -144,6 +146,31 @@ class Qwen2Attention(nn.Module):
             with record_function("folio.decode_sdpa"):
                 outs.append(self._sdpa(q[i : i + 1], k, v, see_all))
         return torch.cat(outs)
+
+    def _decode_batched(
+        self, q: torch.Tensor, meta: AttnMetadata, store, layer_idx: int
+    ) -> torch.Tensor:
+        """Decode attention for the whole batch: one gather and one SDPA call per layer.
+
+        Sequences have different lengths, so keys are padded to the longest and a mask hides
+        the padding. enable_gqa lets SDPA share each KV head with its 7 query heads, so the
+        repeat_kv copy is gone. A-W7-D3's profile found these two costs (~35% of a step).
+        """
+        seq_lens = meta.seq_lens.to(q.device)
+        max_len = int(seq_lens.max())
+        with record_function("folio.kv_read"):
+            k, v = store.read_batch(layer_idx, max_len)  # [N, S, Hkv, d]
+        positions = torch.arange(max_len, device=q.device)
+        allowed = positions[None, :] < seq_lens[:, None]  # [N, S]: True for real keys
+        with record_function("folio.decode_sdpa"):
+            out = F.scaled_dot_product_attention(
+                q.unsqueeze(2),  # [N, Hq, 1, d]: one query per sequence
+                k.transpose(1, 2),  # [N, Hkv, S, d]
+                v.transpose(1, 2),
+                attn_mask=allowed[:, None, None, :],  # broadcast over heads and the query
+                enable_gqa=True,
+            )
+        return out.squeeze(2)  # [N, Hq, d]
 
     @staticmethod
     def _positions(meta: AttnMetadata, device: torch.device) -> torch.Tensor:
