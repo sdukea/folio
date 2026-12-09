@@ -298,7 +298,7 @@ DAYS += [
             "docs/design.md": {"purpose": "You record the comparison and the decision.", "chunks": [
                 ("### Prefill-first vs decode-first", None, "The write-up", [
                     "Decode-first made newcomers wait 10× longer and saved only 12 stalls out of 174, because slots free up one at a time and each newcomer still needs its own prefill.",
-                    "The decision: keep prefill-first. The real fix for stalls is chunked prefill, which goes in the design document in Week 9."]),
+                    "The decision: keep prefill-first. The real fix for stalls is chunked prefill, which is designed in B-W8-D3 (docs/future-work.md)."]),
             ]},
         },
         "test_run": [run_tests("tests/engine", "149 passed", "Every engine test, now also under decode-first."),

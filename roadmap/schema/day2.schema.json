@@ -9,7 +9,7 @@
     "format": { "const": 2 },
     "id": { "type": "string", "pattern": "^[ABC]-W([1-9]|10)-D[1-6]$" },
     "track": { "enum": ["A", "B", "C"] },
-    "week": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "week": { "type": "integer", "minimum": 1, "maximum": 8 },
     "day": { "type": "integer", "minimum": 1, "maximum": 6 },
     "title": { "type": "string", "minLength": 5 },
     "tier": { "enum": ["Must", "Should", "Stretch"] },
@@ -55,9 +55,9 @@
     "file": {
       "type": "object", "required": ["path", "action", "purpose", "chunks", "full"], "additionalProperties": false,
       "properties": {
-        "path": { "type": "string" }, "action": { "enum": ["create", "edit"] },
+        "path": { "type": "string" }, "action": { "enum": ["create", "edit", "generate"] },
         "purpose": { "type": "string" }, "chunks": { "type": "array", "items": { "$ref": "#/$defs/chunk" } },
-        "full": { "type": "string" }
+        "full": { "type": "string" }, "generated_by": { "type": "string" }
       }
     },
     "resource": {

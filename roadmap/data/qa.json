@@ -130,11 +130,10 @@
       ],
       "days": [
         "B-W7-D1",
-        "C-W8-D5",
-        "A-W12-D2"
+        "A-W8-D3"
       ],
       "q": "Under Folio's 2 GiB cap, how much memory is left for the KV cache, and how many 1,024-token requests fit at FP16, INT8 and INT4?",
-      "a": "2 GiB = 2,147,483,648 B. Subtract the FP16 weights (494,032,768 params × 2 = 988,065,536 B) and the 256 MiB activation reserve (268,435,456 B): 890,982,656 B for KV. Blocks of 16 tokens cost 196,608 B (FP16), 101,376 B (INT8) and 52,224 B (INT4), giving 4,531 / 8,788 / 17,060 blocks. A 1,024-token request needs 64 blocks, so about 70, 137 and 266 requests fit."
+      "a": "2 GiB = 2,147,483,648 B. Subtract the FP16 weights (494,032,768 params × 2 = 988,065,536 B) and the 256 MiB activation reserve (268,435,456 B): 890,982,656 B for KV. Blocks of 16 tokens cost 196,608 B (FP16), 101,376 B (INT8) and 55,296 B (INT4 with a scale per 32 values), giving 4,531 / 8,788 / 16,112 blocks. A 1,024-token request needs 64 blocks, so about 70, 137 and 251 requests fit."
     },
     {
       "id": "numbers-shape",
@@ -291,7 +290,8 @@
         "C"
       ],
       "days": [
-        "C-W9-D1"
+        "A-W3-D1",
+        "C-W8-D5"
       ],
       "q": "Explain what happens inside a decoder-only transformer when it generates a token.",
       "a": "The new token is embedded and passes through each block: normalized, projected to Q/K/V (K and V appended to the cache), attention over all cached keys and values, residual add, then an MLP with another residual. After the last block, a final norm and the output projection give logits over the vocabulary, from which the next token is sampled. Prefill does the same for all prompt tokens at once."
@@ -483,7 +483,7 @@
         "C"
       ],
       "days": [
-        "C-W9-D2"
+        "B-W5-D1"
       ],
       "q": "Your latency chart has a p99 inter-token latency spike. How would you explain it?",
       "a": "Correlate the slow tokens with engine step logs: in our case they coincide with prefill steps for long prompts, which stall all decoding sequences for the step's duration (or with preemption recompute). Mitigations are chunked prefill or token budgets that cap prefill size per step, at some cost to TTFT."
@@ -627,7 +627,8 @@
         "B"
       ],
       "days": [
-        "B-W9-D1"
+        "A-W6-D4",
+        "B-W6-D3"
       ],
       "q": "How does PagedAttention work, and how does your implementation differ?",
       "a": "KV memory is split into fixed-size blocks; each sequence has a block table mapping logical blocks to physical ones, so memory is allocated on demand without fragmentation. vLLM's kernel reads blocks directly during attention. Ours writes new K/V by slot mapping and gathers each sequence's blocks into a contiguous tensor before standard attention: exactly equal outputs, simpler code, extra memory traffic."
@@ -639,7 +640,7 @@
         "B"
       ],
       "days": [
-        "B-W12-D4"
+        "B-W8-D3"
       ],
       "q": "How does prefix caching work in a paged KV cache?",
       "a": "Each full block is identified by a hash of its tokens chained with the previous block's hash; a table maps hashes to physical blocks with reference counts. New requests reuse blocks whose hashes match their prompt's prefix; blocks whose count drops to zero stay cached and are evicted LRU only when memory is needed. Shared blocks are read-only and partial blocks are never shared."
@@ -736,10 +737,10 @@
         "B"
       ],
       "days": [
-        "B-W9-D4"
+        "B-W7-D5"
       ],
       "q": "Why recompute instead of swapping KV to CPU on preemption?",
-      "a": "For a 0.5B model with prompts of a few hundred tokens on a T4, re-running the prefill is cheap (milliseconds), while swapping needs pinned CPU buffers, PCIe transfers and extra bookkeeping. vLLM's ablation (§7.3) also shows recompute is competitive for small blocks. The cost is wasted compute, which we measure as preemptions per 1,000 tokens."
+      "a": "For a 0.5B model with prompts of a few hundred tokens, re-running the prefill is cheap, while swapping needs pinned CPU buffers, transfers both ways and extra bookkeeping. vLLM's ablation (§7.3) also shows recompute is competitive for small blocks. The cost is wasted compute, which Folio measures as the share of processed tokens that were recomputed: 23% when the pool is a third too small (laptop, informal)."
     },
     {
       "id": "b-w10-d1",
@@ -748,10 +749,10 @@
         "B"
       ],
       "days": [
-        "B-W10-D1"
+        "B-W8-D1"
       ],
       "q": "What scheduling policy should an LLM server use?",
-      "a": "It depends on the goal: FCFS is fair in arrival order but suffers convoy effects from long prompts; shortest-prompt-first minimizes average TTFT but can starve long requests, so it needs aging. Output length is unknown, so true SJF isn't possible without prediction. We simulated both on a real trace, then measured SLO attainment on the engine."
+      "a": "It depends on the goal. FCFS is fair in arrival order but suffers head-of-line blocking from long prompts; shortest-prompt-first minimizes average TTFT but can starve long requests, so it needs aging. Output length is unknown, so true SJF isn't possible without prediction. Folio keeps FCFS as the default and offers SJF as a flag: in a simulation on the real scheduler it raised TTFT-SLO attainment from 0.27 to 0.71 at 3 requests/s, but doubled the long prompts' p99."
     },
     {
       "id": "b-w10-d3",
@@ -760,34 +761,10 @@
         "B"
       ],
       "days": [
-        "B-W10-D3"
+        "B-W8-D1"
       ],
       "q": "How do you prevent starvation in a shortest-job-first scheduler?",
-      "a": "Aging: priority improves with waiting time (here prompt length minus α times wait, implemented as a fixed heap key prompt_len + α·arrival), plus a hard maximum-wait bound that sends any request waiting too long to the front. α trades mean latency for fairness and was tuned in a simulator; a test proves a long request is admitted within the bound under a continuous stream of short ones."
-    },
-    {
-      "id": "b-w11-d3",
-      "topic": "Scheduling",
-      "tracks": [
-        "B"
-      ],
-      "days": [
-        "B-W11-D3"
-      ],
-      "q": "How did you tune your scheduler's batching parameters?",
-      "a": "Swept max running sequences and the per-step token budget under a fixed memory cap on the target GPU with a real-trace workload, plotted throughput and tail latency heatmaps and a throughput-vs-TTFT-p99 Pareto front, and chose the default from the Pareto set that met our SLOs, following Sarathi-Serve's reasoning that the token budget should come from the latency target."
-    },
-    {
-      "id": "b-w12-d2",
-      "topic": "Scheduling",
-      "tracks": [
-        "B"
-      ],
-      "days": [
-        "B-W12-D2"
-      ],
-      "q": "How would you schedule for latency SLOs?",
-      "a": "Least-slack-first: compute each waiting request's slack (deadline minus now minus estimated prefill), admit the most urgent first, and deprioritize requests that will miss anyway so they don't drag others down. The ordering reduces to a fixed key, so a heap works. We compared goodput at 90% attainment against FCFS and shortest-prompt-first around capacity."
+      "a": "Aging: priority = prompt tokens − aging × seconds waited, lower first, so a waiting request's priority keeps improving. With aging 100, a 2,000-token prompt that has waited 19.5 s ranks with a 50-token newcomer. A test sends a 10-token request every second and checks that a 300-token prompt starts within 30 s with aging, and never without. Preempted sequences always go first."
     },
     {
       "id": "b-w12-d3",
@@ -796,10 +773,10 @@
         "B"
       ],
       "days": [
-        "B-W12-D3"
+        "B-W8-D3"
       ],
       "q": "How do you prevent long prompts from stalling streaming users?",
-      "a": "Chunked prefill with stall-free batching (Sarathi-Serve): split prefills into chunks and build each step from all ongoing decodes plus a prefill chunk that fills a token budget. Decodes never wait for a whole prefill, bounding inter-token latency; we verified chunked prefill gives the same logits and measured ITL p99 falling with a modest TTFT cost."
+      "a": "Chunked prefill with stall-free batching (Sarathi-Serve): split prefills into chunks and build each step from all ongoing decodes plus a prefill chunk that fills a token budget, so decodes never wait for a whole prefill. Folio has it designed, not built (docs/future-work.md): with 256-token chunks the longest gap should drop from about 2,025 ms to about 540 ms, and the first test checks that a prompt prefilled in two steps gives the same logits as in one."
     },
     {
       "id": "b-w8-d1",
@@ -862,40 +839,17 @@
       "a": "Compute perplexity on a standard corpus (WikiText-2) with a sliding window so every scored token has ample context, once with full-precision K/V and once with K/V quantized exactly as the cache stores them (quantize→dequantize before attention), holding everything else fixed. Report the relative increase alongside agreement metrics; INT8 per-token-per-head typically stays within about a percent."
     },
     {
-      "id": "a-w10-d2",
-      "topic": "Quantization",
-      "tracks": [
-        "A"
-      ],
-      "days": [
-        "A-W10-D2"
-      ],
-      "q": "How would you decide which layers to keep in higher precision?",
-      "a": "Measure per-layer sensitivity directly: quantize one layer at a time and record the quality change (perplexity), alongside the attention-output error. Keep the few most sensitive layers in FP16 and quantize the rest, then verify the combined result, since errors can compound. Report the quality recovered per extra byte of memory."
-    },
-    {
-      "id": "a-w10-d3",
-      "topic": "Quantization",
-      "tracks": [
-        "A"
-      ],
-      "days": [
-        "A-W10-D3"
-      ],
-      "q": "How did you find the overhead of your INT8 cache?",
-      "a": "Labelled each phase of the decode step with torch.profiler.record_function, profiled steady-state steps with a wait/warmup/active schedule on the target GPU, and compared FP16 vs INT8 per-label CUDA time and kernel counts in the exported trace. The extra cost was concentrated in dequantization and was launch-bound (many small kernels per layer), which pointed to fusing and vectorizing as the fix."
-    },
-    {
       "id": "a-w10-d4",
       "topic": "Quantization",
       "tracks": [
         "A"
       ],
       "days": [
-        "A-W10-D4"
+        "A-W7-D3",
+        "A-W7-D4"
       ],
       "q": "How did you optimize your decode path?",
-      "a": "Profile first, then change one thing at a time while asserting identical outputs: batched the paged gather into a single index per layer, fused INT8 dequantization into it, removed implicit CPU-GPU syncs and per-step allocations (preallocated buffers). Each change was re-profiled on the T4 with a before/after table; the main win came from cutting kernel launches."
+      "a": "Profile first, then change one thing: torch.profiler on steady-state decode steps found the top hotspot, decode attention run one sequence at a time; it was replaced with batched decode attention, with tests asserting identical outputs and a before/after measurement of the step."
     },
     {
       "id": "a-w12-d1",
@@ -904,22 +858,10 @@
         "A"
       ],
       "days": [
-        "A-W12-D1"
+        "A-W8-D2"
       ],
       "q": "How do you store 4-bit values in PyTorch?",
-      "a": "There's no 4-bit dtype, so offset signed codes into unsigned nibbles and pack two per uint8 (low nibble for even positions, high for odd) with shifts and masks; unpack with the inverse and subtract the offset. Exhaustive tests over all code pairs prove exactness. Scales stay in FP16 alongside."
-    },
-    {
-      "id": "a-w12-d4",
-      "topic": "Quantization",
-      "tracks": [
-        "A"
-      ],
-      "days": [
-        "A-W12-D4"
-      ],
-      "q": "Can a KV cache use different precisions for different tokens?",
-      "a": "Yes: we stored each KV block at a chosen precision in separate FP16 and INT8 sub-pools, with block-table entries carrying precision, and gathered blocks in position order with per-block dequantization. Tests showed exact equality with single-precision runners and with a per-position fake-quantization map. A policy hook (e.g. keep attention-sink tokens in FP16, go INT8 under memory pressure) chooses the precision."
+      "a": "There's no 4-bit dtype, so offset the signed codes (−8…7) into unsigned nibbles and pack two per uint8: byte = low | high << 4, even positions in the low nibble. Unpack with & 0x0F and >> 4, then subtract the offset. Tests check the round trip and the byte layout; scales (one per 32 values) stay in FP16 alongside."
     },
     {
       "id": "c-w2-d1",
@@ -1012,10 +954,11 @@
         "A"
       ],
       "days": [
-        "A-W9-D2"
+        "C-W3-D5",
+        "C-W8-D5"
       ],
       "q": "How does a synchronous GPU engine coexist with an async web server?",
-      "a": "One background loop task owns the engine: it applies queued commands (add/abort) between steps and runs each step in a worker thread via asyncio.to_thread, so the event loop stays free for HTTP traffic. Outputs are routed to per-request async queues that the streaming handlers consume. Only one step runs at a time, so the engine needs no locks."
+      "a": "One background asyncio task owns the engine: it applies queued commands (add, abort) between steps and runs each step in a worker thread via asyncio.to_thread, so the event loop stays free for HTTP traffic. Outputs are routed to per-request async queues that the streaming handlers consume. Only one step runs at a time, so the engine needs no locks."
     },
     {
       "id": "b-w8-d2",
@@ -1064,30 +1007,6 @@
       ],
       "q": "How did you make your API robust for real clients?",
       "a": "Every failure mode maps to a standard status and one consistent error body (OpenAI's shape): validation and context-length errors as 400, overload as 429 with Retry-After, unexpected errors as 500 with logged details. Finish reasons come from one mapping, stop sequences are validated, and tests check that the official SDK raises the right exception class for each case."
-    },
-    {
-      "id": "c-w12-d3",
-      "topic": "Serving",
-      "tracks": [
-        "C"
-      ],
-      "days": [
-        "C-W12-D3"
-      ],
-      "q": "How would you monitor an LLM server in production?",
-      "a": "Expose Prometheus metrics: counters for requests by outcome, tokens and preemptions; gauges for running/waiting requests and KV-cache utilization; histograms for TTFT, inter-token latency and step duration. Updates must be cheap enough not to perturb the engine loop; dashboards and alerts then build on the scraped data."
-    },
-    {
-      "id": "b-w12-d1",
-      "topic": "Serving",
-      "tracks": [
-        "B"
-      ],
-      "days": [
-        "B-W12-D1"
-      ],
-      "q": "How could an LLM server degrade gracefully under memory pressure?",
-      "a": "Instead of refusing or preempting, store new KV blocks at lower precision (INT8 at half the bytes) when cache utilization crosses a high-water mark, switching back below a low-water mark (hysteresis), keeping attention-sink blocks in full precision and accounting memory in bytes. We compared refusals, preemptions and SLO attainment against fixed FP16 in an overload test and estimated the quality cost from the INT8 share."
     },
     {
       "id": "c-w4-d1",
@@ -1204,7 +1123,8 @@
         "B"
       ],
       "days": [
-        "B-W9-D2"
+        "C-W6-D1",
+        "C-W6-D3"
       ],
       "q": "How do you know your benchmark numbers are right?",
       "a": "Understand and verify the pipeline: seeded arrival processes, raw per-token timestamps recorded by the client, metrics computed afterwards with documented definitions, percentiles per run and confidence intervals across repeats. Spot-check by recomputing metrics by hand from raw records, and pin those checks as tests."
@@ -1228,8 +1148,7 @@
         "all"
       ],
       "days": [
-        "C-W6-D5",
-        "C-W11-D5"
+        "C-W6-D5"
       ],
       "q": "Attainment is 93% at 2.0 req/s and 85% at 2.5 req/s. What's the goodput at a 90% goal?",
       "a": "Interpolate linearly: 2.0 + 0.5 × (0.93 − 0.90) / (0.93 − 0.85) ≈ 2.19 req/s. Goodput is the highest request rate at which at least 90% of requests meet their latency SLOs (DistServe's definition)."
@@ -1241,10 +1160,10 @@
         "C"
       ],
       "days": [
-        "C-W10-D1"
+        "C-W8-D1"
       ],
       "q": "How do you measure the energy efficiency of LLM inference?",
-      "a": "Read the GPU's cumulative energy counter via NVML (Volta and newer) around a steady-state measurement window, synchronizing GPU work at the boundaries; report tokens per joule (output tokens ÷ energy) and joules per request, alongside average power, window length and hardware, and handle idle power explicitly. Whole-run totals mix warmup and drain and aren't representative."
+      "a": "Read the GPU's cumulative energy counter through NVML (Volta and newer; the T4 has it) before and after each run: the difference is the run's energy, with no sampling. Report tokens per joule (output tokens ÷ energy) and average power, measure idle power once with the server up and no requests, and report net tokens per joule with idle subtracted. Label it GPU-only energy, with the hardware and repeats."
     },
     {
       "id": "c-w10-d3",
@@ -1253,10 +1172,10 @@
         "C"
       ],
       "days": [
-        "C-W10-D3"
+        "C-W8-D1"
       ],
       "q": "How do you handle idle power when reporting inference energy?",
-      "a": "Report both: gross energy over a steady-state window (what the operator pays, the headline) and active energy with a carefully measured idle baseline subtracted (better for comparing configurations). Idle is measured with the model loaded after the GPU settles, repeated, and runs are sanity-checked against idle and the board power limit."
+      "a": "Report both: total energy (what the electricity bill sees) and net energy with idle power × duration subtracted (fairer for comparing configurations that run for different times). Idle is measured once per run command, with the server up and no load, over 5 s. Noise can make net energy come out negative, so it's clamped at 0 and net tokens per joule is reported as missing instead of a nonsense number."
     },
     {
       "id": "c-w10-d4",
@@ -1265,22 +1184,10 @@
         "C"
       ],
       "days": [
-        "C-W10-D4"
+        "C-W8-D2"
       ],
       "q": "Does KV-cache quantization save energy?",
-      "a": "It depends on the comparison: at matched concurrency the per-token energy is similar (dequantization work vs halved KV traffic), but at capacity under a fixed memory cap INT8 serves about twice as many concurrent requests, and larger batches amortize the GPU's fixed power, so tokens per joule rises. We measured both on a T4 with steady-state windows, idle baselines and confidence intervals."
-    },
-    {
-      "id": "c-w10-d5",
-      "topic": "Energy",
-      "tracks": [
-        "C"
-      ],
-      "days": [
-        "C-W10-D5"
-      ],
-      "q": "How does memory capacity affect energy efficiency?",
-      "a": "Decode steps have large fixed costs (reading all weights, baseline power), so tokens per joule rises with the number of simultaneous requests until the GPU saturates. Under a fixed memory cap, the KV cache limits concurrency; halving KV bytes with INT8 roughly doubles the users that fit, so the efficiency curve continues past where FP16's stops. We measured this on a T4 with steady-state energy windows."
+      "a": "Nobody should guess. At the same load an INT8 cache reads half the KV bytes but adds dequantization work; under a fixed memory cap it fits about twice the users, and bigger batches spread the GPU's fixed power over more tokens. Folio's notebook cell 12 measures FP16 vs INT8 at four loads with three repeats on the T4; the README reports the result only once it's measured."
     },
     {
       "id": "tokens-per-joule-calc",
@@ -1290,7 +1197,7 @@
         "all"
       ],
       "days": [
-        "C-W10-D1"
+        "C-W8-D1"
       ],
       "q": "A run generates 600 tokens/s at an average 60 W. What's its tokens per joule, and why does it rise with more concurrent users?",
       "a": "600 / 60 = 10 tokens per joule (equivalently, tokens in the window ÷ joules in the window). It rises with concurrency because each decode step reads all the weights and pays the GPU's baseline power regardless of batch size; more users per step share those fixed costs."
@@ -1338,34 +1245,11 @@
         "C"
       ],
       "days": [
-        "C-W9-D3"
+        "C-W6-D3",
+        "C-W6-D4"
       ],
       "q": "How do you know your benchmark results are reproducible?",
-      "a": "We audited it: reran an official benchmark on a fresh GPU runtime at the same commit with the same seeds and checked each headline metric against the original 95% confidence interval, then reran at the latest code to separate code effects from noise. Results files record seeds, commit and environment, and the protocol was adjusted where variance was under-reported."
-    },
-    {
-      "id": "c-w11-d1",
-      "topic": "Experiments",
-      "tracks": [
-        "C"
-      ],
-      "days": [
-        "C-W11-D1"
-      ],
-      "q": "How did you run large experiment grids reliably?",
-      "a": "Experiments are YAML files (fixed settings, axes, which axes need a server restart), loaded with safe_load and schema-validated, expanded into a deterministic plan grouped by server configuration with interleaved repeats, and executed resumably (deterministic output paths, a manifest, skip-existing) with a dry-run that estimates GPU time first."
-    },
-    {
-      "id": "c-w11-d3",
-      "topic": "Experiments",
-      "tracks": [
-        "C"
-      ],
-      "days": [
-        "C-W11-D3"
-      ],
-      "q": "How did you keep GPU measurements comparable across many runs?",
-      "a": "One commit for all runs; warmup before each server group; GPU temperature and SM clock recorded at measurement-window bounds to flag thermal throttling; repeats interleaved across configurations; energy sanity checks; and a manifest recording which session and GPU produced each run, with failures rerun automatically by resumable paths."
+      "a": "Every results file records the git commit, the machine, the seeds and the server's configuration; runs follow a written protocol with warmup, 3 repeats and 95% confidence intervals. Rerunning a configuration should land inside those intervals; if it doesn't, the protocol under-reports variance and needs more repeats or a longer run."
     },
     {
       "id": "b-w10-d2",
@@ -1374,10 +1258,10 @@
         "B"
       ],
       "days": [
-        "B-W10-D2"
+        "B-W8-D1"
       ],
       "q": "How did you make scheduling policies comparable?",
-      "a": "Narrowed the policy to one decision (waiting-queue order) behind a small Protocol, kept safety rules (memory checks, preemption, budgets) in the shared scheduler, and proved the refactor preserved behaviour by comparing a seeded run's outputs and step log against a golden file from before the change. The policy name is recorded in every results file."
+      "a": "Narrow the policy to one decision, the order of the waiting queue, behind a small object; memory checks, preemption and the head-of-line rule stay in the shared scheduler. FCFS is the identity, so default behaviour is unchanged and every earlier scheduler test still passes. The policy (and aging) is recorded in the server's configuration, which every results file includes."
     },
     {
       "id": "b-w10-d4",
@@ -1386,34 +1270,10 @@
         "B"
       ],
       "days": [
-        "B-W10-D4"
+        "B-W8-D2"
       ],
       "q": "How did you evaluate scheduling policies?",
-      "a": "On the target GPU with identical limits, seeds and a real-trace workload, sweeping request rate with repeats, and measuring TTFT SLO attainment (DistServe's metric) with confidence intervals, plus attainment by prompt-length bucket to see who pays; we also validated a discrete-event simulator against the measurements."
-    },
-    {
-      "id": "b-w11-d4",
-      "topic": "Experiments",
-      "tracks": [
-        "B"
-      ],
-      "days": [
-        "B-W11-D4"
-      ],
-      "q": "How did you check your scheduler was fair?",
-      "a": "Beyond percentiles: queueing delay by prompt-length decile per policy, the worst waits reconstructed from per-step engine logs to explain each, a check that no request exceeded the aging policy's wait bound, counts of repeatedly preempted requests, and Jain's fairness index over per-token latency."
-    },
-    {
-      "id": "c-w12-d1",
-      "topic": "Experiments",
-      "tracks": [
-        "C"
-      ],
-      "days": [
-        "C-W12-D1"
-      ],
-      "q": "How did you check your results generalize across workloads?",
-      "a": "We added a second real conversation dataset (LMSYS-Chat-1M, gated, accepted by each developer), processed it identically to ShareGPT (same template, filters and seeded sampling), compared length distributions, and reran key benchmarks on it to see which conclusions held."
+      "a": "First in simulation: the real engine, scheduler and policies in virtual time, with a cost model for step durations, on a seeded mixed workload (80% short, 20% long prompts), measuring TTFT-SLO attainment (DistServe's metric) across request rates and the long prompts' p99 to see who pays. Then the same comparison on the T4 (notebook cell 11) in the same results format."
     },
     {
       "id": "c-w8-d3",
@@ -1428,40 +1288,17 @@
       "a": "Charts are generated only by script from a declarative spec that references committed results files; the spec is schema-validated and CI checks its inputs exist. A manually triggered workflow regenerates every chart from a clean checkout and uploads them, run before each release, so nothing depends on local files or hand edits."
     },
     {
-      "id": "a-w10-d5",
-      "topic": "Experiments",
-      "tracks": [
-        "A"
-      ],
-      "days": [
-        "A-W10-D5"
-      ],
-      "q": "How do you pass results between parts of a team's pipeline reliably?",
-      "a": "Through generated files with an explicit, versioned JSON Schema (types, required keys, enums for join keys, sanity bounds), validated both when written and in CI, with tests that the join keys match the other team's files. No hand-copied numbers."
-    },
-    {
-      "id": "a-w9-d3",
-      "topic": "Testing",
-      "tracks": [
-        "A"
-      ],
-      "days": [
-        "A-W9-D3"
-      ],
-      "q": "How did you test your paged KV cache?",
-      "a": "Example tests for known cases plus property-based tests with Hypothesis: for any sequence length and any valid block table, write-then-gather round-trips exactly (or within quantization for INT8), sequences with disjoint tables never interfere, and attention over the paged gather equals attention over a contiguous cache. Hypothesis shrinks failures to minimal cases, which we keep as regression examples."
-    },
-    {
       "id": "b-w9-d3",
       "topic": "Testing",
       "tracks": [
         "B"
       ],
       "days": [
-        "B-W9-D3"
+        "B-W5-D5",
+        "B-W7-D4"
       ],
       "q": "How did you test the scheduler's correctness?",
-      "a": "With a Hypothesis rule-based state machine: rules for adding requests (some too large), stepping, aborting (including finished ids) and advancing a fake clock past timeouts, on a tiny pool so preemption happens constantly; after every rule we check block conservation, no sharing, table coverage, queue membership, one final output per request and the allocator's own check. Failures shrink to a handful of steps."
+      "a": "Two kinds of test. Invariants under 100 seeded random workloads on a small pool, so preemption happens constantly: after every step blocks are conserved, never shared, never above the cap, and every request finishes exactly once. And equivalence: batched results equal sequential results on the real model."
     },
     {
       "id": "b-w2-d5",
@@ -1578,10 +1415,11 @@
         "A"
       ],
       "days": [
-        "A-W9-D1"
+        "A-W7-D1",
+        "B-W7-D3"
       ],
       "q": "Walk me through what happens in one engine step.",
-      "a": "Expire timeouts and apply aborts; the scheduler first extends running sequences (allocating a block when a sequence crosses a 16-token boundary, preempting the newest if memory runs out), then admits waiting requests while KV blocks and the token budget allow; the runner gets the batch with block tables and slot mappings, runs one forward pass, writes new K/V into the paged pool, samples tokens; the engine appends tokens, checks stop conditions, frees finished sequences' blocks and emits outputs."
+      "a": "Pending adds and aborts are applied between steps. The scheduler orders the waiting queue by its policy, extends running sequences (allocating a block when one crosses a 16-token boundary, preempting the newest if memory runs out), then admits waiting requests while blocks and the token budget allow. The runner gets the batch with block tables and slot mappings, runs one forward pass, writes new K/V into the paged pool and samples; the engine appends tokens, checks stop conditions, frees finished sequences' blocks and emits outputs."
     },
     {
       "id": "c-w9-d4",
@@ -1590,7 +1428,7 @@
         "C"
       ],
       "days": [
-        "C-W9-D4"
+        "C-W8-D5"
       ],
       "q": "Why did you make the API OpenAI-compatible?",
       "a": "It lets existing clients, SDKs and benchmarking tools work unchanged, so the system can be evaluated and demoed with standard tooling. Tests use the official SDK to check streaming, usage and error classes. The cost is matching details (error bodies, finish reasons, usage chunks), which we pinned with tests."
@@ -1602,10 +1440,10 @@
         "A"
       ],
       "days": [
-        "A-W13-D2"
+        "A-W8-D4"
       ],
       "q": "Walk me through your model and cache design.",
-      "a": "A from-scratch Qwen2.5 forward pass (RMSNorm, RoPE, GQA, SwiGLU) verified against Hugging Face; packed ragged batches; a paged KV pool with 16-token blocks addressed by block tables and slot mappings; gather-then-attend for exactness and simplicity; INT8 (and INT4) per-token-per-head quantization with FP16 scales, quantized on write and dequantized on read, with measured quality and speed costs; rejected alternatives (fused kernel, per-channel keys, swap) documented with reasons."
+      "a": "A from-scratch Qwen2.5 forward pass (RMSNorm, RoPE, GQA, SwiGLU) verified against Hugging Face; packed ragged batches; a paged KV pool with 16-token blocks addressed by block tables and slot mappings; gather-then-attend for exactness and simplicity; INT8 per token and head, and INT4 in groups of 32 packed two per byte, with FP16 scales, quantized on write and dequantized on read; per-channel key scales calibrated offline to tame outlier channels (+3.9% → +0.1% perplexity for INT8). Rejected alternatives (a fused kernel, swapping) are documented with reasons."
     },
     {
       "id": "b-w13-d2",
@@ -1614,10 +1452,10 @@
         "B"
       ],
       "days": [
-        "B-W13-D2"
+        "B-W8-D4"
       ],
       "q": "Walk me through your scheduler's design.",
-      "a": "An engine loop with iteration-level batching; separate prefill and decode steps; a pluggable waiting-queue policy (FCFS, shortest-prompt-first with aging); a block manager enforcing a byte budget derived from the memory cap, admitting by free blocks and preempting the newest sequence by recompute; bounded queues, timeouts and 429 backpressure for overload; per-step logs for analysis. Rejected alternatives (swap, unbounded queues, max-length reservation) are documented with evidence."
+      "a": "An engine loop with iteration-level (continuous) batching; prefill-first steps within a token budget; a pluggable waiting-queue policy (FCFS by default, shortest-prompt-first with aging as a flag); a block manager with a pool sized from the memory cap, admitting by free blocks and preempting the newest sequence by recompute; requests that can never fit get 400, a full queue gets 429. Rejected alternatives (swapping, max-length reservation, SJF without aging) are documented with evidence."
     },
     {
       "id": "research-question",
@@ -1626,11 +1464,10 @@
         "all"
       ],
       "days": [
-        "C-W8-D5",
-        "C-W11-D4"
+        "C-W8-D3"
       ],
       "q": "What is Folio's research question, and what is its minimum version?",
-      "a": "FP16 vs INT8 (vs INT4) KV cache under a fixed memory cap: users served vs latency vs energy vs quality. The minimum version, kept even if Week 10–11 items are cut: FP16 vs INT8 KV cache under a fixed memory cap, users served vs latency vs perplexity."
+      "a": "Under a fixed memory cap, how do FP16, INT8 and INT4 KV caches trade users served against latency, quality and energy? The minimum version, kept whatever else is cut: FP16 vs INT8 under the cap, users served vs latency vs perplexity. v1.0 answers it with INT4 too: 4,531 / 8,788 / 16,112 blocks in 2 GiB, for +0.1% and +11.7% perplexity with calibrated keys."
     },
     {
       "id": "why-not-hf",
@@ -1639,8 +1476,7 @@
         "all"
       ],
       "days": [
-        "A-W3-D1",
-        "A-W9-D4"
+        "A-W3-D1"
       ],
       "q": "Why write the model from scratch instead of wrapping Hugging Face's implementation?",
       "a": "Folio needs control over the forward pass: packed ragged batches, writing K/V into a paged pool by slot mapping, and quantize-on-write / dequantize-on-read, which a wrapped HF model doesn't expose cleanly. Writing it also forces the team to understand every layer. HF remains the reference: logit-match and token-match tests prove the reimplementation is correct."

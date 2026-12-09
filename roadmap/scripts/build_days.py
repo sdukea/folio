@@ -218,6 +218,11 @@ def build_day(repo: Path, sha: str | None, c: dict, old: dict | None) -> dict:
             raise SystemExit(f"{did}: content files {sorted(spec_paths)} != commit files {sorted(commit_paths)}")
         for status, path in files:
             fs = c["files"][path]
+            if fs.get("generated"):  # binary or machine-written (charts, calibration): show the command
+                entry = {"path": path, "action": "generate", "purpose": fs["purpose"], "chunks": [], "full": "",
+                         "generated_by": fs["generated"]}
+                files_by_step.setdefault(fs.get("step", "code"), []).append(entry)
+                continue
             text = git(repo, "show", f"{sha}:{path}")
             if fs.get("hidden"):  # created by a command on the page (e.g. empty __init__.py files)
                 if text.strip():

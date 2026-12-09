@@ -533,7 +533,7 @@ DAYS += [
                     "`field(default_factory=list)` gives **each** sequence its own new empty list. Writing `= []` would make every sequence share one list, a classic Python bug (and dataclasses refuse it).",
                     "`block_table` will hold which memory blocks store this sequence's KV cache (Week 6).",
                     "`arrival_time` is stamped automatically when the sequence is created; `first_token_time` and `finish_time` are filled in by the engine. Track C computes TTFT and latency from these.",
-                    "`num_preemptions` counts how often it was paused for memory; the two SLO fields are latency targets used in Week 9."]),
+                    "`num_preemptions` counts how often it was paused for memory; the two SLO fields are latency targets used for SLO attainment (C-W6-D5, B-W8-D2)."]),
                 ("@property", None, "`num_tokens`", ["The current length: prompt plus everything generated so far. The KV cache grows with it."]),
             ]},
             "tests/test_interfaces.py": {"step": "test", "purpose": "You add three tests for `Sequence`, and import it at the top.", "chunks": [
@@ -577,8 +577,8 @@ DAYS += [
                 "`label()` defines a small function; `$1`, `$2`, `$3` are its three arguments.",
                 "`gh label create ... --force` creates the label, or updates it if it already exists.",
                 "The colors are hex codes. Each track has a label so the board can be filtered by track."]),
-            ("for w in $(seq 1 10)", None, "Ten weekly milestones", [
-                "`seq 1 10` counts from 1 to 10. Each issue goes into its week's milestone, so GitHub shows a progress bar per week.",
+            ("for w in $(seq 1 8)", None, "Eight weekly milestones", [
+                "`seq 1 8` counts from 1 to 8. Each issue goes into its week's milestone, so GitHub shows a progress bar per week.",
                 "`gh api` calls GitHub's REST API directly. `>/dev/null 2>&1` hides its output, and `|| true` ignores the error when a milestone already exists."]),
             ("# main: changes only", None, "Branch protection for main", [
                 "`-X PUT` sends the settings; `--input -` reads them from the text that follows (a \"here-document\" between `<<'JSON'` and `JSON`).",
@@ -592,7 +592,7 @@ DAYS += [
              "explain": "`chmod +x` marks the file as a program. This changes the real repo's settings, so run it once.",
              "expect": "... (one line per label)\nGitHub setup done for sdukea/folio"},
             {"title": "Check the labels and milestones", "cmd": "gh label list\ngh api repos/sdukea/folio/milestones --jq length",
-             "explain": "You should see your seven labels, and 10 milestones.", "expect": "track-a ... track-b ... integration ...\n10"},
+             "explain": "You should see your seven labels, and 8 milestones.", "expect": "track-a ... track-b ... integration ...\n8"},
             {"title": "Prove main is protected", "cmd": "git switch -c scratch\ngit commit --allow-empty -m \"test: should be rejected\"\ngit push origin HEAD:main",
              "explain": "Try to push straight to `main`. GitHub must refuse. Then clean up with `git switch -` and `git branch -D scratch`.",
              "expect": "! [remote rejected] HEAD -> main (protected branch hook declined)"},
@@ -600,7 +600,7 @@ DAYS += [
              "explain": "On GitHub: **Projects → New project → Board**. Name the columns Backlog, This Week, In Progress, In Review and Done, then link it to the repo. Add this week's remaining issues."},
         ],
         "notes": "what each branch-protection setting prevents, in one line each.",
-        "pr_body": "Adds scripts/setup_github.sh: seven labels, ten weekly milestones and branch protection for main (code-owner review, lint and unit-test checks, linear history). Already run once.",
+        "pr_body": "Adds scripts/setup_github.sh: seven labels, eight weekly milestones and branch protection for main (code-owner review, lint and unit-test checks, linear history). Already run once.",
         "after": "This PR is the first one that needs an approval and green checks before it can merge: the rules you just turned on.",
         "check": "reuse",
     },

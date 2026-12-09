@@ -4,7 +4,7 @@
   "use strict";
 
   const TRACKS = ["A", "B", "C"];
-  const WEEKS = 13, DAYS_PER_WEEK = 6, TOTAL_DAYS = WEEKS * DAYS_PER_WEEK;
+  const WEEKS = 8, DAYS_PER_WEEK = 6, TOTAL_DAYS = WEEKS * DAYS_PER_WEEK;
   const TRACK_VAR = { A: "var(--ta)", B: "var(--tb)", C: "var(--tc)" };
   const STORE_KEY = "folio-roadmap-v1";
   const app = document.getElementById("app");
@@ -80,20 +80,7 @@
   /* ---------------- day checklist model ---------------- */
   function dayItems(day) {
     if (day.status !== "ready") return [];
-    if (day.format === 2) return day.steps.map((st) => ({ key: `step:${st.key}`, grp: "", text: st.title, min: st.minutes }));
-    const items = [];
-    if (day.kind === "integration") {
-      items.push({ key: "learn:resource", grp: "Learn", text: `Study: ${day.resource.title}`, min: day.resource.minutes });
-      for (const c of day.integration.checklist) items.push({ key: `int:${c.id}`, grp: "Integration", text: c.text, min: c.minutes });
-      items.push({ key: "wrap:feynman", grp: "Wrap up", text: `Write \`notes/${day.track.toLowerCase()}/W${day.week}D${day.day}.md\``, min: 0 });
-      return items;
-    }
-    items.push({ key: "learn:explainer", grp: "Learn", text: "Read the explainer and the 80/20", min: 5 });
-    items.push({ key: "learn:resource", grp: "Learn", text: `Study the resource: *${day.resource.title}* (see “Where” below)`, min: day.resource.minutes });
-    for (const t of day.implementation.tasks) items.push({ key: `task:${t.id}`, grp: "Build", text: t.text, min: t.minutes });
-    items.push({ key: "wrap:check", grp: "Wrap up", text: "Answer the check-your-understanding questions before revealing", min: 0 });
-    items.push({ key: "wrap:feynman", grp: "Wrap up", text: `Write and commit \`notes/${day.track.toLowerCase()}/W${day.week}D${day.day}.md\``, min: 0 });
-    return items;
+    return day.steps.map((st) => ({ key: `step:${st.key}`, grp: "", text: st.title, min: st.minutes }));
   }
   const ck = (day, key) => `${day.id}:${key}`;
   function dayProgress(day) {
@@ -159,7 +146,7 @@
     const wd = todayWD();
     let status = "Set the team's start date once to get a Today button on every track.";
     if (t && t.before != null) status = `The roadmap starts in ${t.before} day${t.before === 1 ? "" : "s"}.`;
-    else if (t && t.after) status = "All 13 weeks are behind you.";
+    else if (t && t.after) status = "All 8 weeks are behind you.";
     else if (wd && wd.sunday) status = `It's Sunday: rest day. Next up: Week ${wd.week} Day ${Math.min(wd.day + 1, 6)}.`;
     else if (wd) status = `Today is Week ${wd.week}, Day ${wd.day}${wd.day === 6 ? " (integration day)" : ""}.`;
     return `<div class="row"><label for="start-date" class="small muted">Team start date</label>
@@ -238,77 +225,7 @@
     return html + `</article>`;
   }
 
-  const part = (n, title, body, mins) =>
-    `<section class="part"><h3><span class="n">${String(n).padStart(2, "0")}</span>${title}${mins ? `<span class="mins">${mins}</span>` : ""}</h3>${body}</section>`;
-
-  function checklist(day, items) {
-    let html = `<ul class="checks">`, grp = "";
-    for (const it of items) {
-      if (it.grp !== grp) { grp = it.grp; html += `<li class="grp">${esc(grp)}</li>`; }
-      const key = ck(day, it.key);
-      const id = `cb-${key.replace(/[^a-zA-Z0-9]/g, "-")}`;
-      html += `<li><label for="${id}"><input type="checkbox" id="${id}" data-check="${esc(key)}" data-day="${day.id}" ${state.checks[key] ? "checked" : ""}>` +
-        `<span class="t">${mdInline(it.text)}</span><span class="m">${it.min ? `${it.min} min` : ""}</span></label></li>`;
-    }
-    return html + `</ul>`;
-  }
-
-  function gitCommands(day) {
-    const g = day.git;
-    return [
-      "git checkout main && git pull",
-      `git checkout -b ${g.branch}`,
-      "# ... build, then run the same checks CI runs:",
-      "pytest -q && ruff check . && ruff format --check .",
-      "git add -p",
-      ...g.commits.map((c) => `git commit -m "${c}"`),
-      `git push -u origin ${g.branch}`,
-      ...(g.tag ? [`git tag -a ${g.tag} -m "Week ${day.week} milestone" && git push origin ${g.tag}`] : []),
-    ].join("\n");
-  }
-
-  function renderDayBody(day) {
-    if (day.format === 2) return renderDayV2(day);
-    const items = dayItems(day);
-    const allChecked = items.every((i) => state.checks[ck(day, i.key)]);
-    const learnMin = day.time.learn_min, buildMin = day.time.build_min;
-    let n = 0, html = "";
-
-    html += part(++n, "Why today matters", `<div class="prose">${md(day.why)}</div>
-      <div class="split" aria-hidden="true"><span class="l" style="width:${(learnMin / 60) * 100}%"></span><span class="b" style="width:${(buildMin / 60) * 100}%"></span></div>
-      <div class="split-legend"><span>Learn ${learnMin} min</span><span>Build ${buildMin} min</span>${60 - learnMin - buildMin > 0 ? `<span>Slack ${60 - learnMin - buildMin} min</span>` : ""}</div>`);
-
-    html += part(++n, "Today's checklist", checklist(day, items));
-
-    if (day.kind === "integration") {
-      const I = day.integration;
-      html += part(++n, "Learning resource", resourceBlock(day.resource), `${day.resource.minutes} min`);
-      html += part(++n, "Teach-back agenda", `<div class="prose"><ul>${I.teach_back.map((t) => `<li>${mdInline(t)}</li>`).join("")}</ul></div>`, "20 min");
-      html += part(++n, "Cross-review", `<div class="prose">${md(I.cross_review)}</div>`, "10 min");
-      html += part(++n, "Weekly milestone", `<div class="prose">${md(I.milestone)}</div>`);
-    } else {
-      html += part(++n, "First-principles explainer", `<div class="prose">${md(day.explainer)}</div>`, "~5 min");
-      html += part(++n, "The 80/20", `<div class="two-col"><div><h4>Understand deeply</h4><div class="prose"><ul>${day.eighty_twenty.focus.map((f) => `<li>${mdInline(f)}</li>`).join("")}</ul></div></div><div><h4>Skip for now</h4><div class="prose"><ul>${day.eighty_twenty.skip.map((f) => `<li>${mdInline(f)}</li>`).join("")}</ul></div></div></div>`);
-      html += part(++n, "Learning resource", resourceBlock(day.resource), `${day.resource.minutes} min`);
-      html += part(++n, "Implementation", implBlock(day), `≤ ${buildMin} min`);
-      if (day.hard_part) html += part(++n, "Hard-part breakdown", `<ol class="prose">${day.hard_part.map((h) => `<li>${mdInline(h.step)} <span class="muted small mono">(${h.minutes} min)</span></li>`).join("")}</ol>`);
-    }
-
-    const g = day.git;
-    html += part(++n, "Git and GitHub for today", `${codeBlock(gitCommands(day), "terminal")}
-      <dl class="kv"><dt>PR title</dt><dd>${esc(g.pr_title)}</dd><dt>Reviewer</dt><dd>Developer ${g.reviewer} (Track ${g.reviewer})</dd><dt>CI must pass</dt><dd>${g.ci.map(esc).join("<br>")}</dd><dt>PR body</dt><dd>Fill the template; end with <code>Closes #&lt;issue&gt;</code></dd></dl>
-      <details class="reveal"><summary>GitHub issue to create for today</summary><div class="inner">${codeBlock(`${g.issue.title}\n\n${g.issue.body}`, "issue")}</div></details>
-      <p class="small muted" style="margin:0">Full workflow: <a href="#playbook">Git playbook</a>.</p>`);
-
-    html += part(++n, "Check your understanding", `<div class="qa-list">${day.check.map((c) => `<details class="reveal"><summary>${c.kind ? `<span class="qa-kind">${esc(c.kind)}</span>` : ""}<span>${mdInline(c.q)}</span></summary><div class="inner prose">${md(c.a)}</div></details>`).join("")}</div>`);
-    html += part(++n, "Explain it back", `<div class="prose">${md(day.feynman)}</div>`);
-    if (day.interview) html += part(++n, "Interview angle", `<div class="qa-list">${day.interview.map((c) => `<details class="reveal"><summary><span>${mdInline(c.q)}</span></summary><div class="inner prose">${md(c.a)}</div></details>`).join("")}</div>`);
-    html += part(++n, "Dependencies", depsBlock(day));
-
-    html += `<div class="done-row"><button class="btn primary" type="button" data-complete="${day.id}" ${allChecked || isDone(day) ? "" : "disabled"}>${isDone(day) ? "Completed ✓ · undo" : "Mark day complete"}</button>
-      <span class="small muted">${isDone(day) ? `Completed ${esc(state.done[day.id])}` : allChecked ? "Everything is ticked." : `Unlocks when all ${items.length} items are ticked.`}</span></div>`;
-    return html;
-  }
+  const renderDayBody = (day) => renderDayV2(day);
 
   /* ---------------- day format 2: one linear flow ---------------- */
   function cmdCard(n, c) {
@@ -318,6 +235,10 @@
       ${c.expect ? `<div class="expect"><span class="eyebrow">You should see</span><pre>${esc(c.expect)}</pre></div>` : ""}</div>`;
   }
   function fileBlock(f, fi, nFiles) {
+    if (f.action === "generate") {  // a chart or data file made by a command, not typed
+      return `<div class="file"><div class="file-head"><span class="eyebrow">File ${fi + 1} of ${nFiles} · generated</span><code class="file-path">${esc(f.path)}</code></div>
+        <p class="file-purpose">${mdInline(f.purpose)}</p>${codeBlock(f.generated_by, "terminal")}</div>`;
+    }
     const action = f.action === "create" ? "new file" : "edit this file";
     let html = `<div class="file"><div class="file-head"><span class="eyebrow">File ${fi + 1} of ${nFiles} · ${action}</span><code class="file-path">${esc(f.path)}</code></div>
       <p class="file-purpose">${mdInline(f.purpose)}</p>`;
@@ -371,50 +292,6 @@
     return html;
   }
 
-  async function renderSample() {
-    app.innerHTML = `<p class="muted">Loading the sample day…</p>`;
-    try {
-      if (!D.sample) D.sample = await fetch("data/sample-day.json").then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
-    } catch (err) { app.innerHTML = `<div class="error-box"><p>The sample day didn't load: ${esc(err.message)}</p></div>`; return; }
-    const day = D.sample; day._key = "SAMPLE"; dayIndex.set("SAMPLE", day); ui.open.add(day.id);
-    app.innerHTML = `<div style="--track:${TRACK_VAR[day.track]}"><div class="page-head"><span class="eyebrow">Sample of the new day format · Track ${day.track} · Week ${day.week}, day ${day.day}</span><h1>${mdInline(day.title)}</h1></div>
-      <article class="day v2" id="card-sample" style="--track:${TRACK_VAR[day.track]}"><div class="day-body">${renderDayV2(day)}</div></article></div>`;
-  }
-
-  function resourceBlock(r) {
-    return `<div class="resource"><div><span class="badge">${esc(r.type)}</span>${r.paywalled ? ' <span class="badge should">Paywalled</span>' : ""}</div>
-      <a class="resource-title" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>
-      <dl class="kv"><dt>By</dt><dd>${esc(r.author)}</dd><dt>Where</dt><dd>${mdInline(r.locator)}</dd><dt>Time</dt><dd>${r.minutes} min</dd></dl>
-      <div class="two-col"><div><h4>Focus on</h4><div class="prose"><ul>${r.focus.map((f) => `<li>${mdInline(f)}</li>`).join("")}</ul></div></div>
-      <div><h4>Skip</h4><div class="prose"><ul>${r.skip.map((f) => `<li>${mdInline(f)}</li>`).join("")}</ul></div></div></div>
-      <p class="small muted" style="margin:0">Verified ${esc(r.verified.date)}: ${esc(r.verified.how)}</p></div>`;
-  }
-
-  function implBlock(day) {
-    const I = day.implementation;
-    let html = `<div class="two-col"><div><h4>Files</h4><ul class="dep-list">${I.files.map((f) => `<li><code>${esc(f.path)}</code> <span class="muted small">${esc(f.action)}${f.note ? ` · ${esc(f.note)}` : ""}</span></li>`).join("")}</ul></div>
-      <div><h4>Acceptance criteria</h4><div class="prose"><ul>${I.acceptance.map((a) => `<li>${mdInline(a)}</li>`).join("")}</ul></div></div></div>`;
-    if (I.signatures) html += `<h4 class="eyebrow" style="margin-top:8px">Signatures</h4>${codeBlock(I.signatures, "python")}`;
-    if (I.starter) html += I.starter.map((s) => `<details class="reveal"><summary>Starter code: <code>${esc(s.path)}</code></summary><div class="inner">${codeBlock(s.code, s.path)}</div></details>`).join("");
-    if (I.equations) html += `<h4 class="eyebrow" style="margin-top:8px">Key equations</h4><div class="prose">${md(I.equations)}</div>`;
-    html += `<h4 class="eyebrow" style="margin-top:8px">Tests to write</h4><div class="prose"><ul>${I.tests.map((t) => `<li><code>${esc(t.name)}</code>: ${mdInline(t.cases)}</li>`).join("")}</ul></div>`;
-    if (I.hints && I.hints.length) {
-      html += `<details class="reveal"><summary>Stuck? Hints (one at a time)</summary><div class="inner">${I.hints.map((h, i) => `<div class="hint-step prose" data-hint="${day.id}" ${i ? "hidden" : ""}><strong>Hint ${i + 1}.</strong> ${mdInline(h)}</div>`).join("")}${I.hints.length > 1 ? `<button class="btn" type="button" data-more-hint="${day.id}">Show next hint</button>` : ""}</div></details>`;
-    }
-    if (I.solution) html += `<details class="reveal warn"><summary>Reference solution: try for 15 minutes first</summary><div class="inner"><p class="small muted" style="margin:0">Reading this before trying costs you the learning. Use it to compare after your tests pass, or when you're truly stuck.</p>${codeBlock(I.solution.code, I.solution.path)}</div></details>`;
-    return html;
-  }
-
-  function depsBlock(day) {
-    const link = (d) => {
-      const target = dayIndex.get(d.id);
-      return `<li><a href="#${slugId(d.id)}">${d.id}</a>${target ? ` <span class="muted small">${esc(target.title)}</span>` : ""} · ${esc(d.note)}</li>`;
-    };
-    const needs = (day.deps.needs || []).map(link).join("") || `<li class="muted">Nothing outside this track.</li>`;
-    const unblocks = (day.deps.unblocks || []).map(link).join("") || `<li class="muted">—</li>`;
-    return `<div class="two-col"><div><h4>Needs</h4><ul class="dep-list">${needs}</ul></div><div><h4>Unblocks</h4><ul class="dep-list">${unblocks}</ul></div></div>`;
-  }
-
   function renderGlossary(focus) {
     const terms = [...D.glossary.terms].sort((a, b) => a.term.localeCompare(b.term));
     app.innerHTML = `<div class="page-head"><span class="eyebrow">${terms.length} terms</span><h1>Glossary</h1><p class="lede">Every technical term in the roadmap, in plain language. Dotted-underlined words in day cards link here.</p></div>
@@ -458,7 +335,7 @@
         ${d.size ? `<dt>Size</dt><dd>${esc(d.size)}</dd>` : ""}<dt>Fetch</dt><dd>${mdInline(d.fetch)}</dd>
         <dt>Fields</dt><dd>${d.fields.map((f) => `<code>${esc(f)}</code>`).join(" ")}</dd>
         <dt>Processed</dt><dd>${mdInline(d.processed)}</dd>
-        <dt>Used on</dt><dd>${d.days.map((x) => `<a href="#${slugId(x)}">${x}</a>`).join(", ")}</dd></dl>
+        <dt>Used on</dt><dd>${d.days.length ? d.days.map((x) => `<a href="#${slugId(x)}">${x}</a>`).join(", ") : "not used in the 8-week plan"}</dd></dl>
         ${d.stats && Object.keys(d.stats).length ? `<details class="reveal"><summary>Preprocessing stats</summary><div class="inner">${codeBlock(JSON.stringify(d.stats, null, 2), "stats.json")}</div></details>` : ""}
       </section>`).join("")}</div>`;
   }
@@ -481,7 +358,7 @@
     const strip = (s) => String(s || "").replace(/\[\[([a-z0-9-]+)\|?([^\]]*)\]\]/g, (_, a, b) => b || a.replace(/-/g, " ")).replace(/[`*_#>]/g, "");
     searchIndex = [];
     for (const t of TRACKS) for (const d of D.tracks[t].days) {
-      searchIndex.push({ kind: d.id, title: d.title, href: `#${slugId(d.id)}`, text: strip([d.title, d.why, d.explainer, d.resource && d.resource.title].join(" ")) });
+      searchIndex.push({ kind: d.id, title: d.title, href: `#${slugId(d.id)}`, text: strip([d.title, d.goal, ...(d.steps || []).filter((st) => st.md).map((st) => st.md)].join(" ")) });
     }
     for (const g of D.glossary.terms) searchIndex.push({ kind: "Glossary", title: g.term, href: `#term-${g.slug}`, text: strip(g.term + " " + g.def + " " + (g.aliases || []).join(" ")) });
     for (const q of D.qa.questions) searchIndex.push({ kind: `Q&A · ${q.topic}`, title: strip(q.q), href: "#qa", text: strip(q.q + " " + q.a) });
@@ -545,7 +422,6 @@
     else if (r === "playbook") renderSections("Git & GitHub playbook", "How the team works", "The workflow every day card refers to: branches, commits, PRs, CI and weekly tags.", D.playbook.sections);
     else if (r === "datasets") renderDatasets();
     else if (r === "progress") renderProgress();
-    else if (r === "sample") renderSample();
     else { app.innerHTML = `<div class="page-head"><h1>Page not found</h1><p class="lede">There's no page called “${esc(r)}”. Try the <a href="#overview">overview</a>.</p></div>`; }
     if (pendingScroll) {
       const id = pendingScroll; pendingScroll = null;

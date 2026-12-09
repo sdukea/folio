@@ -1,6 +1,6 @@
 <title>Folio Roadmap</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="description" content="Folio learning roadmap: the Project Bible and three 78-day tracks for building a memory-aware LLM inference engine.">
+<meta name="description" content="Folio learning roadmap: the Project Bible and three 48-day tracks for building a memory-aware LLM inference engine.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@500;600;700&display=swap">
@@ -95,14 +95,14 @@ textarea { width: 100%; font-family: var(--font-mono); font-size: 0.8rem; min-he
 /* Block table */
 .stack > *, .part > *, .day-body > *, .section > *, .track-row > * { min-width: 0; }
 .block-table { min-width: 0; }
-.blocks { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 6px; }
+.blocks { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
 .week-block { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
 .cell { aspect-ratio: 1; max-width: 100%; border-radius: 2px; border: 1px solid var(--line); background: var(--surface); display: block; padding: 0; }
 .cell.partial { background: color-mix(in srgb, var(--track) 30%, var(--surface)); border-color: color-mix(in srgb, var(--track) 50%, var(--line)); }
 .cell.done { background: var(--track); border-color: var(--track); }
 .cell.today { outline: 2px solid var(--ink); outline-offset: 1px; }
 .cell.ready:not(.done):not(.partial) { border-color: color-mix(in srgb, var(--track) 55%, var(--line)); }
-.block-labels { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 6px; font-family: var(--font-mono); font-size: 0.68rem; color: var(--muted); text-align: center; margin-top: 4px; }
+.block-labels { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; font-family: var(--font-mono); font-size: 0.68rem; color: var(--muted); text-align: center; margin-top: 4px; }
 .track-row { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 14px; align-items: center; }
 .track-row + .track-row { margin-top: 12px; }
 .track-row .label { font-weight: 600; font-size: 0.92rem; text-decoration: none; color: var(--ink); }
