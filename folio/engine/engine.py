@@ -163,6 +163,7 @@ class LLMEngine:
             "last_batch_size": len(last.request_ids) if last else 0,
             "last_step_s": self._last_step_s,
             "preemptions": sum(s.num_preemptions for s in self.seqs.values()),
+            "recomputed_tokens": sum(s.recomputed_tokens for s in self.seqs.values()),
         }
 
     def has_unfinished(self) -> bool:

@@ -46,4 +46,5 @@ class FakeEngine:
             "last_batch_size": 0,
             "last_step_s": 0.0,
             "preemptions": 0,
+            "recomputed_tokens": 0,
         }
