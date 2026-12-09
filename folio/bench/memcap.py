@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import json
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 import httpx
 
+from folio.bench.env import environment
 from folio.engine.blocks import num_blocks_for
 
 
@@ -89,3 +94,94 @@ async def burst_once(
         "completed": completed,
         "memory": memory,
     }
+
+
+MEMCAP_SCHEMA = "folio.memcap/v1"
+Burst = Callable[..., Awaitable[dict]]
+
+
+def passed(result: dict) -> bool:
+    """All n ran together, nobody was preempted, and every request finished in full."""
+    n = result["n"]
+    return result["peak_running"] == n and result["preemptions"] == 0 and result["completed"] == n
+
+
+async def find_max_users(
+    base_url: str,
+    predicted: int,
+    prompt_tokens: int,
+    output_tokens: int,
+    out_dir: str | Path,
+    *,
+    config: dict | None = None,
+    burst: Burst = burst_once,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> int:
+    """The largest burst that passes, found by probing around the prediction and bisecting.
+
+    Writes one file per burst (n-<n>.json) and index.json with the answer and every probe.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results: dict[int, dict] = {}
+
+    async def probe(n: int) -> bool:
+        if n not in results:
+            results[n] = await burst(base_url, n, prompt_tokens, output_tokens, transport=transport)
+            doc = {
+                "schema": MEMCAP_SCHEMA,
+                "config": config or {},
+                "environment": environment(),
+                "burst": results[n],
+            }
+            (out_dir / f"n-{n}.json").write_text(json.dumps(doc, indent=2) + "\n")
+        return passed(results[n])
+
+    lo, hi = max(1, int(predicted * 0.8)), int(predicted * 1.2) + 1
+    while not await probe(lo):  # the prediction was too high: walk down until something passes
+        if lo == 1:
+            lo = 0
+            break
+        hi, lo = lo, max(1, lo // 2)
+    while lo and await probe(hi):  # too low: walk up until something fails
+        lo, hi = hi, hi * 2
+    while hi - lo > 1:  # now lo passes and hi fails: halve the gap until they touch
+        mid = (lo + hi) // 2
+        if await probe(mid):
+            lo = mid
+        else:
+            hi = mid
+    index = {
+        "schema": MEMCAP_SCHEMA,
+        "max_users": lo,
+        "predicted": predicted,
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": output_tokens,
+        "config": config or {},
+        "probes": {str(n): passed(r) for n, r in sorted(results.items())},
+    }
+    (out_dir / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+    return lo
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Find the max simultaneous users of a server")
+    ap.add_argument("--base-url", default="http://localhost:8000")
+    ap.add_argument("--predicted", type=int, required=True, help="from predict_max_users")
+    ap.add_argument("--prompt-tokens", type=int, default=512)
+    ap.add_argument("--output-tokens", type=int, default=512)
+    ap.add_argument("--out-dir", required=True, help="e.g. results/memcap/2GiB-paged")
+    args = ap.parse_args(argv)
+    config = httpx.get(f"{args.base_url}/v1/engine/config").json()
+    found = asyncio.run(
+        find_max_users(
+            args.base_url, args.predicted, args.prompt_tokens, args.output_tokens,
+            args.out_dir, config=config,
+        )
+    )  # fmt: skip
+    print(f"max simultaneous users: {found} (predicted {args.predicted})")
+    return found
+
+
+if __name__ == "__main__":
+    main()

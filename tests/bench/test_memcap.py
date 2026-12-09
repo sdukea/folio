@@ -1,9 +1,10 @@
 import asyncio
+import json
 
 import httpx
 import pytest
 
-from folio.bench.memcap import burst_once, predict_max_users
+from folio.bench.memcap import burst_once, find_max_users, predict_max_users
 from folio.engine.engine import LLMEngine
 from folio.engine.fake_runner import FakeModelRunner
 from folio.engine.scheduler import ContinuousScheduler
@@ -59,3 +60,28 @@ def test_burst_once_fake():
     assert result["peak_running"] == 4
     assert result["preemptions"] == 0
     assert result["completed"] == 4
+
+
+def test_find_max_users_fake(tmp_path):
+    calls = []
+
+    async def fake_burst(base_url, n, prompt_tokens, output_tokens, transport=None):
+        calls.append(n)
+        ok = n <= 37  # this "server" fits 37 at once
+        return {"n": n, "peak_running": n if ok else 37, "preemptions": 0 if ok else 3,
+                "completed": n}  # fmt: skip
+
+    found = asyncio.run(find_max_users("http://t", 35, 512, 512, tmp_path, burst=fake_burst))
+    assert found == 37
+    assert len(calls) <= 8 and len(calls) == len(set(calls))  # no burst is sent twice
+    index = json.loads((tmp_path / "index.json").read_text())
+    assert index["max_users"] == 37 and index["probes"]["38"] is False
+    assert (tmp_path / "n-37.json").exists()
+
+
+def test_find_max_users_far_off(tmp_path):
+    async def fake_burst(base_url, n, prompt_tokens, output_tokens, transport=None):
+        ok = n <= 5
+        return {"n": n, "peak_running": n, "preemptions": 0 if ok else 1, "completed": n}
+
+    assert asyncio.run(find_max_users("http://t", 70, 1, 1, tmp_path, burst=fake_burst)) == 5
