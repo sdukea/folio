@@ -6,11 +6,23 @@
       "entries": [
         [
           "no cache",
-          "results/baseline-nocache-rate0.5.json"
+          "results/progression-t4/nocache-agg.json"
         ],
         [
           "kv cache",
-          "results/baseline-cached-rate0.5.json"
+          "results/progression-t4/cached-agg.json"
+        ],
+        [
+          "static batching",
+          "results/progression-t4/static-agg.json"
+        ],
+        [
+          "continuous batching",
+          "results/progression-t4/continuous-agg.json"
+        ],
+        [
+          "paged",
+          "results/progression-t4/paged-agg.json"
         ]
       ]
     },
