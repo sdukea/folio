@@ -49,6 +49,7 @@ def kv_perplexity(
     window: int = 512,
     prefill: int = 64,
     max_windows: int | None = None,
+    key_scales: torch.Tensor | None = None,
 ) -> dict:
     """Perplexity over consecutive, non-overlapping windows of token_ids."""
     if not 0 < prefill < window:
@@ -57,11 +58,14 @@ def kv_perplexity(
     windows = [token_ids[s : s + window] for s in starts][:max_windows]
     if not windows:
         raise ValueError(f"{len(token_ids)} tokens is less than one window of {window}")
-    runner = PagedRunner(model, num_blocks=num_blocks_for(window) + 1, kv_dtype=kv_dtype)
+    runner = PagedRunner(
+        model, num_blocks=num_blocks_for(window) + 1, kv_dtype=kv_dtype, key_scales=key_scales
+    )
     nll = [x for w in windows for x in window_nll(runner, w, prefill)]
     mean = sum(nll) / len(nll)
     return {
         "kv_dtype": kv_dtype,
+        "calibrated": key_scales is not None,
         "perplexity": math.exp(mean),
         "mean_nll": mean,
         "tokens_scored": len(nll),

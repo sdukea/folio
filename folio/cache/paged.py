@@ -92,6 +92,10 @@ class Int8PagedKVPool(PagedKVPool):
     Write: scale = max |x| over the head's 64 values / 127; store round(x / scale).
     Read: x ~ stored * scale, in the model's dtype. The error per value is at most scale / 2.
     Qwen: 6,144 int8 values + 96 FP16 scales = 6,336 B per token instead of 12,288 (1.94x).
+
+    key_scales (A-W8-D2): one number per layer, KV head and channel. Keys are divided by it
+    before quantizing and multiplied back after, so a few huge channels (Qwen's keys have
+    some ~30x the rest) no longer set the scale for the whole head. All ones: no effect.
     """
 
     def __init__(
@@ -105,53 +109,116 @@ class Int8PagedKVPool(PagedKVPool):
         device: str | torch.device = "cpu",
     ) -> None:
         shape = (num_layers, num_blocks, block_size, num_kv_heads, head_dim)
+        self._allocate(shape, device)
+        self.key_scales = torch.ones(num_layers, num_kv_heads, head_dim, device=device)
+        self.num_blocks, self.block_size = num_blocks, block_size
+        self.dtype = dtype  # what reads return: the model computes in this
+
+    def _allocate(self, shape: tuple[int, ...], device) -> None:
         self.k = torch.zeros(shape, dtype=torch.int8, device=device)
         self.v = torch.zeros(shape, dtype=torch.int8, device=device)
         self.k_scale = torch.zeros(shape[:-1], dtype=torch.float16, device=device)
         self.v_scale = torch.zeros(shape[:-1], dtype=torch.float16, device=device)
-        self.num_blocks, self.block_size = num_blocks, block_size
-        self.dtype = dtype  # what reads return: the model computes in this
+
+    def _quantize(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return quantize_int8(x)
+
+    def _dequantize(self, q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+        return dequantize_int8(q, scale, torch.float32)
+
+    def set_key_scales(self, key_scales: torch.Tensor) -> None:
+        """From folio/quality/calibrate.py: [layers, kv_heads, head_dim], all positive."""
+        if key_scales.shape != self.key_scales.shape or not bool((key_scales > 0).all()):
+            raise ValueError(
+                f"key_scales must be positive with shape {tuple(self.key_scales.shape)}"
+            )
+        self.key_scales = key_scales.to(self.key_scales.device, torch.float32)
 
     @property
     def bytes_per_block(self) -> int:
-        """int8 values plus FP16 scales, keys and values, every layer: 101,376 B for Qwen."""
-        values = 2 * self.k[:, 0].numel()  # one block in every layer, K and V
-        scales = 2 * self.k_scale[:, 0].numel() * self.k_scale.element_size()
-        return values + scales
+        """Codes plus FP16 scales, keys and values, every layer: 101,376 B for Qwen in INT8."""
+        codes = self.k[:, 0].numel() * self.k.element_size()  # one block in every layer
+        scales = self.k_scale[:, 0].numel() * self.k_scale.element_size()
+        return 2 * (codes + scales)  # K and V
 
     def write(self, layer, k, v, slot_mapping, check: bool = False) -> None:
-        _, _, _, heads, head_dim = self.k.shape
+        k = k.float() / self.key_scales[layer]  # channels evened out before quantizing
         for x, store, scales in ((k, self.k, self.k_scale), (v, self.v, self.v_scale)):
-            q, scale = quantize_int8(x)
-            store[layer].view(-1, heads, head_dim)[slot_mapping] = q
-            scales[layer].view(-1, heads)[slot_mapping] = scale
+            q, scale = self._quantize(x)
+            store[layer].flatten(0, 1)[slot_mapping] = q  # [blocks * block_size, heads, ...]
+            scales[layer].flatten(0, 1)[slot_mapping] = scale
 
     def gather(self, layer, block_table, seq_len):
-        _, _, _, heads, head_dim = self.k.shape
         out = []
         for store, scales in ((self.k, self.k_scale), (self.v, self.v_scale)):
-            q = store[layer][block_table].reshape(-1, heads, head_dim)[:seq_len]
-            s = scales[layer][block_table].reshape(-1, heads)[:seq_len]
-            out.append(dequantize_int8(q, s, self.dtype))
-        return out[0], out[1]
+            q = store[layer][block_table].flatten(0, 1)[:seq_len]
+            s = scales[layer][block_table].flatten(0, 1)[:seq_len]
+            out.append(self._dequantize(q, s))
+        return (out[0] * self.key_scales[layer]).to(self.dtype), out[1].to(self.dtype)
 
     def gather_batch(self, layer, tables, max_len):
-        _, _, _, heads, head_dim = self.k.shape
-        n = tables.shape[0]
         out = []
         for store, scales in ((self.k, self.k_scale), (self.v, self.v_scale)):
-            q = store[layer][tables].reshape(n, -1, heads, head_dim)[:, :max_len]
-            s = scales[layer][tables].reshape(n, -1, heads)[:, :max_len]
-            out.append(dequantize_int8(q, s, self.dtype))
-        return out[0], out[1]
+            q = store[layer][tables].flatten(1, 2)[:, :max_len]
+            s = scales[layer][tables].flatten(1, 2)[:, :max_len]
+            out.append(self._dequantize(q, s))
+        return (out[0] * self.key_scales[layer]).to(self.dtype), out[1].to(self.dtype)
+
+
+class Int4PagedKVPool(Int8PagedKVPool):
+    """4-bit codes, two per byte, with one FP16 scale per group of 32 values.
+
+    Codes are -7..7 (scale = max |x| / 7), stored as code + 8 (1..15) in one 4-bit nibble:
+    byte = low | high << 4. Groups of 32 instead of 64 halve how far one outlier reaches.
+    Qwen: 3,072 bytes of codes + 192 scales x 2 B = 3,456 B per token (3.56x fewer than FP16).
+    """
+
+    GROUP = 32
+
+    def _allocate(self, shape: tuple[int, ...], device) -> None:
+        *lead, head_dim = shape
+        self.group = min(self.GROUP, head_dim)  # tiny test models have head_dim 16
+        if head_dim % self.group or head_dim % 2:
+            raise ValueError(f"head_dim {head_dim} must be even and a multiple of {self.group}")
+        codes, groups = (*lead, head_dim // 2), (*lead, head_dim // self.group)
+        self.k = torch.zeros(codes, dtype=torch.uint8, device=device)
+        self.v = torch.zeros(codes, dtype=torch.uint8, device=device)
+        self.k_scale = torch.zeros(groups, dtype=torch.float16, device=device)
+        self.v_scale = torch.zeros(groups, dtype=torch.float16, device=device)
+
+    def _quantize(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        groups = x.float().unflatten(-1, (-1, self.group))  # [..., d] -> [..., d / 32, 32]
+        q, scale = quantize_symmetric(groups, levels=7)
+        return pack_int4(q.flatten(-2)), scale
+
+    def _dequantize(self, q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+        groups = unpack_int4(q).unflatten(-1, (-1, self.group)).float()
+        return (groups * scale.float().unsqueeze(-1)).flatten(-2)
+
+
+def quantize_symmetric(x: torch.Tensor, levels: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Absmax over the last dim onto -levels..levels: int8 codes and FP16 scales."""
+    scale = (x.abs().amax(dim=-1).float() / levels).clamp(min=1e-5)  # all-zero group: no 0/0
+    scale = scale.to(torch.float16).float()  # quantize with the scale exactly as it is stored
+    q = torch.round(x.float() / scale.unsqueeze(-1)).clamp(-levels, levels).to(torch.int8)
+    return q, scale.to(torch.float16)
+
+
+def pack_int4(q: torch.Tensor) -> torch.Tensor:
+    """int8 codes -7..7 [..., d] -> uint8 [..., d / 2]: two codes per byte, +8 so both fit 0..15."""
+    u = (q + 8).to(torch.uint8)
+    return u[..., 0::2] | (u[..., 1::2] << 4)
+
+
+def unpack_int4(packed: torch.Tensor) -> torch.Tensor:
+    """The inverse of pack_int4: uint8 [..., d / 2] -> int8 codes [..., d]."""
+    low, high = (packed & 0x0F).to(torch.int8) - 8, (packed >> 4).to(torch.int8) - 8
+    return torch.stack((low, high), dim=-1).flatten(-2)  # interleave back: low, high, low, ...
 
 
 def quantize_int8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Symmetric absmax quantization over the last dim: [..., d] -> int8 [..., d], scale [...]."""
-    scale = (x.abs().amax(dim=-1).float() / 127.0).clamp(min=1e-5)  # all-zero head: no 0/0
-    scale = scale.to(torch.float16).float()  # quantize with the scale exactly as it is stored
-    q = torch.round(x.float() / scale.unsqueeze(-1)).clamp(-127, 127).to(torch.int8)
-    return q, scale.to(torch.float16)
+    return quantize_symmetric(x, levels=127)
 
 
 def dequantize_int8(q: torch.Tensor, scale: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:

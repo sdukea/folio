@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import torch
+
 from folio.engine.block_manager import BlockManager
 from folio.engine.blocks import BLOCK_SIZE
 from folio.engine.engine import LLMEngine
@@ -16,11 +18,15 @@ def kv_bytes_per_token(model: Qwen2ForCausalLM, kv_dtype: str = "auto") -> int:
     """K and V, every layer, every KV head: 12,288 B for Qwen in FP16.
 
     kv_dtype="int8": 1 byte per value plus one 2-byte scale per head: 6,336 B for Qwen.
+    kv_dtype="int4": half a byte per value plus a 2-byte scale per 32 values: 3,456 B for Qwen.
     """
     c = model.cfg
     heads = 2 * c.num_hidden_layers * c.num_key_value_heads  # K and V, every layer
     if kv_dtype == "int8":
         return heads * (c.head_dim * 1 + 2)
+    if kv_dtype == "int4":
+        group = min(32, c.head_dim)  # as Int4PagedKVPool chooses it
+        return heads * (c.head_dim // 2 + 2 * (c.head_dim // group))
     return heads * c.head_dim * model.model.embed_tokens.weight.element_size()
 
 
@@ -38,6 +44,7 @@ def build_paged_engine(
     kv_mode: str = "paged",
     kv_dtype: str = "auto",
     queue_policy: FCFS | SJF | None = None,
+    key_scales: torch.Tensor | None = None,
 ) -> LLMEngine:
     """The paged runner, Track B's block manager and the continuous scheduler, wired together.
 
@@ -48,7 +55,9 @@ def build_paged_engine(
     num_blocks = blocks_for_budget(kv_budget_bytes, per_token, block_size)
     if num_blocks < 1:
         raise ValueError(f"a KV budget of {kv_budget_bytes:,} bytes holds no KV block")
-    runner = PagedRunner(model, num_blocks, block_size, allocate=False, kv_dtype=kv_dtype)
+    runner = PagedRunner(
+        model, num_blocks, block_size, allocate=False, kv_dtype=kv_dtype, key_scales=key_scales
+    )
     block_manager = BlockManager(
         num_blocks, block_size, watermark=watermark, mode=kv_mode, max_model_len=max_model_len
     )
