@@ -14,6 +14,7 @@ import httpx
 
 from folio.bench.arrivals import arrival_times
 from folio.bench.datasets import length_stats, load_sharegpt, sample
+from folio.bench.energy import energy_summary, idle_power, nvml_meter
 from folio.bench.env import git_commit
 from folio.bench.loadgen import run_concurrent, run_with_arrivals
 from folio.bench.results import write_results
@@ -38,6 +39,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--ttft-slo", type=float, help="TTFT limit (s) for SLO attainment")
     ap.add_argument("--tpot-slo", type=float, help="TPOT limit (s) for SLO attainment")
     ap.add_argument("--repeats", type=int, default=1, help="run N times: <name>-r1.json, ...")
+    ap.add_argument("--energy", action="store_true", help="GPU energy via NVML (T4)")
     ap.add_argument("--out-dir", default="results")
     return ap.parse_args(argv)
 
@@ -68,16 +70,27 @@ def run(args: argparse.Namespace, transport=None) -> Path:
     config["server"] = fetch_server_config(args.base_url, transport)
     config["git_commit"] = git_commit()  # the exact code that produced these numbers
     slo = (args.ttft_slo, args.tpot_slo) if args.ttft_slo and args.tpot_slo else None
+    meter = nvml_meter() if args.energy else None
+    if args.energy and meter is None:
+        raise SystemExit("--energy needs an NVIDIA GPU with NVML: pip install -e '.[energy]'")
+    idle_w = idle_power(meter) if meter else None  # once, before any request
     paths = []
     for r in range(1, args.repeats + 1):  # same workload and arrival times every repeat
         server_memory(args.base_url, transport, reset=True)  # peaks count from here
+        j0 = meter.joules() if meter else 0.0
         records, duration = asyncio.run(
             run_with_arrivals(args.base_url, payloads, times, transport=transport)
         )
+        energy = None
+        if meter:
+            tokens = sum(r.output_tokens for r in records if r.ok)
+            energy = energy_summary(meter.joules() - j0, duration, idle_w, tokens)
         memory = server_memory(args.base_url, transport)
         name = args.name if args.repeats == 1 else f"{args.name}-r{r}"
         paths.append(
-            write_results(name, config, records, duration, workload, args.out_dir, memory, slo)
+            write_results(
+                name, config, records, duration, workload, args.out_dir, memory, slo, energy
+            )
         )
     if args.repeats == 1:
         return paths[0]

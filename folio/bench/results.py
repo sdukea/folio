@@ -23,6 +23,7 @@ def write_results(
     out_dir: str | Path = "results",
     memory: dict | None = None,
     slo: tuple[float, float] | None = None,
+    energy: dict | None = None,
 ) -> Path:
     """Write results/<name>.json (small, committed) and results/raw/<name>.json (every request)."""
     out_dir = Path(out_dir)
@@ -33,6 +34,8 @@ def write_results(
             "tpot_s": slo[1],
             "attainment": slo_attainment(records, *slo),
         }
+    if energy:  # from folio/bench/energy.py, when the GPU has an energy counter
+        summary["energy"] = energy
     doc = {
         "schema": SCHEMA,
         "name": name,
