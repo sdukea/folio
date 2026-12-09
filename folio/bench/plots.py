@@ -120,6 +120,27 @@ def memory_chart(entries: list[tuple[str, str, str]], out: str | Path, note: str
     return save(fig, out)
 
 
+POLICY_STYLE = {"fcfs": ("#6b6b6b", "FCFS (arrival order)"), "sjf": ("#3152cc", "SJF + aging")}
+
+
+def policies_chart(source: str | Path, out: str | Path, goal: float = 0.9) -> Path:
+    """TTFT-SLO attainment against request rate, one line per queue policy."""
+    doc = json.loads(Path(source).read_text())
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for name, (color, label) in POLICY_STYLE.items():
+        rows = sorted((r for r in doc["rows"] if r["policy"] == name), key=lambda r: r["rate"])
+        if rows:
+            rates = [r["rate"] for r in rows]
+            ax.plot(rates, [r["attainment"] for r in rows], marker="o", color=color, label=label)
+    ax.axhline(goal, color="black", linestyle="--", linewidth=1)  # the share that must pass
+    ax.set_ylim(0, 1.02)  # attainment is a share: always show the whole range
+    where = "simulated" if doc.get("source") == "simulation" else "measured"
+    ax.set(xlabel="request rate (req/s)", ylabel=f"share with TTFT ≤ {doc['ttft_slo_s']:g} s")
+    ax.set_title(f"TTFT-SLO attainment by queue policy ({where})")
+    ax.legend()
+    return save(fig, out)
+
+
 def build_from_spec(spec_path: str | Path) -> list[Path]:
     """Every chart listed in a JSON spec, so one command rebuilds them all."""
     spec = json.loads(Path(spec_path).read_text())
@@ -130,6 +151,8 @@ def build_from_spec(spec_path: str | Path) -> list[Path]:
         elif chart["kind"] == "memory":
             entries = [tuple(e) for e in chart["entries"]]
             made.append(memory_chart(entries, chart["out"], chart.get("note", "")))
+        elif chart["kind"] == "policies":
+            made.append(policies_chart(chart["source"], chart["out"]))
         elif chart["kind"] == "latency_vs_rate":
             made.append(latency_vs_rate_chart([tuple(e) for e in chart["sweeps"]], chart["out"]))
         else:
