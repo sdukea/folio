@@ -13,6 +13,7 @@ RATES = "0.5,1,2,4"
 N, REPEATS, TAG = 200, 3, "continuous-t4"
 DRIVE_DIR = "/content/drive/MyDrive/folio-results"
 PROGRESSION = False  # True: the five-variant progression (cell 10), about 1.5 hours on a T4
+POLICIES = False  # True: FCFS vs SJF sweeps (cell 11), about 1 hour on a T4
 MEMCAP = False  # True: also run the memory-cap experiment (cell 8), about 1 hour on a T4
 MEMCAP_CAPS, MEMCAP_TOKENS = ["1.5GiB", "2GiB", "3GiB"], (512, 512)  # (prompt, output)
 
@@ -161,7 +162,32 @@ if PROGRESSION:
             shutil.copytree("results", DRIVE_DIR, dirs_exist_ok=True)
     print(sh(f"{sys.executable} -m folio.bench.table --readme README.md"))
 
-# %% 11. Copy everything one last time
+# %% 11. Queue policies: the same sweep with FCFS and with SJF, judged against a TTFT SLO
+if POLICIES:
+    for policy in ("fcfs", "sjf"):
+        flags = f"--device cuda --runner paged --memory 2GiB --queue-policy {policy}"
+        with open(f"results/server-{policy}.log", "w") as qlog:
+            srv = subprocess.Popen(
+                [sys.executable, "-m", "folio.server", *flags.split()], stdout=qlog, stderr=qlog
+            )
+            for _ in range(180):
+                try:
+                    urllib.request.urlopen("http://localhost:8000/health", timeout=2)
+                    break
+                except OSError:
+                    time.sleep(1)
+            print(sh(
+                f"{sys.executable} -m folio.bench.sweep --tag {policy}-t4 --rates {RATES} --n {N}"
+                " --ttft-slo 1.0 --tpot-slo 0.1"
+            ))  # fmt: skip
+            srv.terminate()
+            srv.wait()
+    print(sh(
+        f"{sys.executable} -m folio.bench.policy_sim --from-sweeps fcfs=results/sweep-fcfs-t4"
+        " sjf=results/sweep-sjf-t4 --out results/policies-t4.json"
+    ))  # fmt: skip
+
+# %% 12. Copy everything one last time
 if DRIVE_DIR:
     shutil.copytree("results", DRIVE_DIR, dirs_exist_ok=True)
 print("done: commit results/ from Drive (or the Kaggle output) on a branch and open a PR")

@@ -1,0 +1,94 @@
+{
+  "schema": "folio.policies/v1",
+  "source": "simulation",
+  "ttft_slo_s": 1.0,
+  "n": 500,
+  "seed": 0,
+  "cost_model": {
+    "prefill_base_s": 0.02,
+    "prefill_per_token_s": 0.0002,
+    "decode_s": 0.03
+  },
+  "rows": [
+    {
+      "policy": "fcfs",
+      "rate": 1,
+      "attainment": 0.996,
+      "ttft_p50_s": 0.06990802562000908,
+      "ttft_p99_s": 0.9192018920845157,
+      "long_ttft_p99_s": 1.0489660890604569
+    },
+    {
+      "policy": "sjf",
+      "rate": 1,
+      "attainment": 0.996,
+      "ttft_p50_s": 0.06990802562000908,
+      "ttft_p99_s": 0.9192018920845157,
+      "long_ttft_p99_s": 1.0489660890604569
+    },
+    {
+      "policy": "fcfs",
+      "rate": 2,
+      "attainment": 0.928,
+      "ttft_p50_s": 0.08495016973617453,
+      "ttft_p99_s": 1.7611374582143213,
+      "long_ttft_p99_s": 1.7611374582143213
+    },
+    {
+      "policy": "sjf",
+      "rate": 2,
+      "attainment": 0.962,
+      "ttft_p50_s": 0.08401941938467417,
+      "ttft_p99_s": 1.8161885595032174,
+      "long_ttft_p99_s": 3.6124869888361957
+    },
+    {
+      "policy": "fcfs",
+      "rate": 2.5,
+      "attainment": 0.812,
+      "ttft_p50_s": 0.3803214246565858,
+      "ttft_p99_s": 3.2754106942507377,
+      "long_ttft_p99_s": 3.148940866122878
+    },
+    {
+      "policy": "sjf",
+      "rate": 2.5,
+      "attainment": 0.892,
+      "ttft_p50_s": 0.28103339741048217,
+      "ttft_p99_s": 6.2138488056833125,
+      "long_ttft_p99_s": 9.159646897443913
+    },
+    {
+      "policy": "fcfs",
+      "rate": 3,
+      "attainment": 0.272,
+      "ttft_p50_s": 2.6864314730273122,
+      "ttft_p99_s": 10.270786144585713,
+      "long_ttft_p99_s": 9.309976720229486
+    },
+    {
+      "policy": "sjf",
+      "rate": 3,
+      "attainment": 0.712,
+      "ttft_p50_s": 0.539083143401939,
+      "ttft_p99_s": 18.524691267216824,
+      "long_ttft_p99_s": 19.900493233096654
+    },
+    {
+      "policy": "fcfs",
+      "rate": 3.5,
+      "attainment": 0.038,
+      "ttft_p50_s": 10.453393447375277,
+      "ttft_p99_s": 30.283764780022892,
+      "long_ttft_p99_s": 29.12460861733976
+    },
+    {
+      "policy": "sjf",
+      "rate": 3.5,
+      "attainment": 0.294,
+      "ttft_p50_s": 3.6391237631422513,
+      "ttft_p99_s": 39.999754021830626,
+      "long_ttft_p99_s": 42.55570617388511
+    }
+  ]
+}

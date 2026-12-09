@@ -76,6 +76,11 @@
           "results/memcap/3GiB-reserved"
         ]
       ]
+    },
+    {
+      "kind": "policies",
+      "out": "results/charts/policies",
+      "source": "results/policies-sim.json"
     }
   ]
 }
