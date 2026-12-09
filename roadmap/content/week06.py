@@ -482,7 +482,7 @@ DAYS += [
                 ("def value(", None, "`value`", ["A number and its error bar: mean ± ci95 from an aggregate, or the single value with no bar."]),
                 ("throughput, tp_err = zip(", "right.bar_label(bars", "Error bars", ["`yerr` draws the bars, `capsize` the little caps. A single run gets a zero-height bar, i.e. none."]),
             ]},
-            "tests/bench/test_stats.py": {"step": "test", "purpose": "The worked example, the flag and the chart.", "chunks": [
+            "tests/bench/test_bench_stats.py": {"step": "test", "purpose": "The worked example, the flag and the chart.", "chunks": [
                 ("import json", None, "Imports", ["Results, plots, stats and the fake server."]),
                 ("def test_ci_example", None, "The example", ["0.85 ± 4.303 × 0.03 ÷ √3."]),
                 ("def test_single_value", None, "One value", ["No interval."]),
@@ -492,7 +492,7 @@ DAYS += [
                 ("def test_repeats_write_aggregate_and_chart", None, "End to end", ["`--repeats 3` writes three files and an aggregate, and the chart draws from it with error bars."]),
             ]},
         },
-        "test_run": [run_tests("tests/bench/test_stats.py", "5 passed"), CI_CHECKS],
+        "test_run": [run_tests("tests/bench/test_bench_stats.py", "5 passed"), CI_CHECKS],
         "notes": "why 3 repeats give a wide interval, and what you'd do if two setups' intervals overlap.",
         "pr_body": "Adds folio/bench/stats.py (t-based 95% CI, cv, aggregate files with a noisy flag, overlap), aggregates after --repeats, and error bars in the progression chart.",
         "check": "reuse",

@@ -10194,7 +10194,7 @@
           "minutes": 12,
           "files": [
             {
-              "path": "tests/bench/test_stats.py",
+              "path": "tests/bench/test_bench_stats.py",
               "action": "create",
               "purpose": "The worked example, the flag and the chart.",
               "chunks": [
@@ -10282,7 +10282,7 @@
           "run": [
             {
               "title": "Run today's tests",
-              "cmd": "pytest tests/bench/test_stats.py -q",
+              "cmd": "pytest tests/bench/test_bench_stats.py -q",
               "explain": "Runs only today's tests.",
               "expect": "5 passed"
             },
@@ -10308,11 +10308,11 @@
               "title": "Check what changed",
               "cmd": "git status",
               "explain": "Lists what you changed. New folders show as one line ending in `/`.",
-              "expect": "Changes not staged for commit:\n  modified:   folio/bench/plots.py\n  modified:   folio/bench/run.py\nUntracked files:\n  folio/bench/stats.py\n  notes/c/W6D3.md\n  tests/bench/test_stats.py"
+              "expect": "Changes not staged for commit:\n  modified:   folio/bench/plots.py\n  modified:   folio/bench/run.py\nUntracked files:\n  folio/bench/stats.py\n  notes/c/W6D3.md\n  tests/bench/test_bench_stats.py"
             },
             {
               "title": "Stage the files",
-              "cmd": "git add folio/bench/plots.py folio/bench/run.py folio/bench/stats.py notes/c/W6D3.md tests/bench/test_stats.py",
+              "cmd": "git add folio/bench/plots.py folio/bench/run.py folio/bench/stats.py notes/c/W6D3.md tests/bench/test_bench_stats.py",
               "explain": "Tells Git which files go into the next commit."
             },
             {
