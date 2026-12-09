@@ -113,7 +113,8 @@ every 12 steps (fake timings: decode 25 ms per step, prefill 2 ms per prompt tok
 Decode-first makes newcomers wait ten times longer and saves only a few stalls: slots free up
 one at a time, so it can rarely group several newcomers into one prefill, and every newcomer
 still needs its own 200 ms prefill. **Folio keeps prefill-first as the default.** Shrinking the
-stalls themselves needs chunked prefill: splitting a long prompt across several steps.
+stalls themselves needs chunked prefill: splitting a long prompt across several steps. It is
+designed, not built: see [future-work.md](future-work.md).
 
 ### Watching the engine: GET /v1/engine/stats
 
