@@ -24,6 +24,7 @@ class SamplingParams:
     max_tokens: int = 256
     stop: tuple[str, ...] = ()
     seed: int | None = None
+    ignore_eos: bool = False  # keep going past EOS until max_tokens (benchmarks need exact lengths)
 
     def __post_init__(self) -> None:
         if self.temperature < 0:

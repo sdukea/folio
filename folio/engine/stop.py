@@ -25,7 +25,7 @@ class StopChecker:
         self, token_id: int, token_text: str, num_output_tokens: int
     ) -> tuple[str, SequenceStatus | None]:
         """Returns (text to emit now, finish status or None if the sequence continues)."""
-        if token_id in self.eos_ids:
+        if token_id in self.eos_ids and not self.params.ignore_eos:
             return self._flush(len(self.text)), SequenceStatus.FINISHED_STOPPED
         self.text += token_text
         found = [i for i in (self.text.find(s) for s in self.params.stop) if i != -1]
