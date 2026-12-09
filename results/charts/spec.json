@@ -4,16 +4,65 @@
       "kind": "progression",
       "out": "results/charts/progression",
       "entries": [
-        ["no cache", "results/baseline-nocache-rate0.5.json"],
-        ["kv cache", "results/baseline-cached-rate0.5.json"]
+        [
+          "no cache",
+          "results/baseline-nocache-rate0.5.json"
+        ],
+        [
+          "kv cache",
+          "results/baseline-cached-rate0.5.json"
+        ]
       ]
     },
     {
       "kind": "latency_vs_rate",
       "out": "results/charts/static-vs-continuous",
       "sweeps": [
-        ["static", "results/sweep-static"],
-        ["continuous", "results/sweep-continuous"]
+        [
+          "static",
+          "results/sweep-static"
+        ],
+        [
+          "continuous",
+          "results/sweep-continuous"
+        ]
+      ]
+    },
+    {
+      "kind": "memory",
+      "out": "results/charts/memory",
+      "note": "Qwen2.5-0.5B-Instruct, FP16, T4. Requests: 512 prompt + 512 output tokens. Reserved: max_model_len 2,048.",
+      "entries": [
+        [
+          "1.5GiB",
+          "paged",
+          "results/memcap/1.5GiB-paged"
+        ],
+        [
+          "1.5GiB",
+          "reserved",
+          "results/memcap/1.5GiB-reserved"
+        ],
+        [
+          "2GiB",
+          "paged",
+          "results/memcap/2GiB-paged"
+        ],
+        [
+          "2GiB",
+          "reserved",
+          "results/memcap/2GiB-reserved"
+        ],
+        [
+          "3GiB",
+          "paged",
+          "results/memcap/3GiB-paged"
+        ],
+        [
+          "3GiB",
+          "reserved",
+          "results/memcap/3GiB-reserved"
+        ]
       ]
     }
   ]

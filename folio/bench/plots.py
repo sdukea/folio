@@ -80,6 +80,46 @@ def latency_vs_rate_chart(sweeps: list[tuple[str, str]], out: str | Path) -> Pat
     return save(fig, out)
 
 
+MODE_STYLE = {  # one colour and label per KV mode, used by every memory chart
+    "paged": ("#3152cc", "paged (blocks on demand)"),
+    "reserved": ("#b2531c", "reserved (max length up front)"),
+}
+
+
+def draw_memory(ax, entries: list[tuple[str, str, str]]) -> None:
+    """Grouped bars: measured max simultaneous users per cap, paged next to reserved.
+
+    entries: (cap label, mode, memcap folder). Each folder's index.json holds the measured
+    max_users and the predicted value, drawn as a dashed tick across the bar.
+    """
+    caps = list(dict.fromkeys(cap for cap, _, _ in entries))  # in the order given
+    width = 0.38
+    for j, mode in enumerate(MODE_STYLE):
+        color, label = MODE_STYLE[mode]
+        rows = [(caps.index(c), f) for c, m, f in entries if m == mode]
+        if not rows:
+            continue
+        xs = [i + (j - 0.5) * width for i, _ in rows]
+        index = [json.loads((Path(f) / "index.json").read_text()) for _, f in rows]
+        bars = ax.bar(xs, [d["max_users"] for d in index], width, color=color, label=label)
+        ax.bar_label(bars, label_type="center", color="white")  # clear of the dashed ticks
+        for x, d in zip(xs, index, strict=True):
+            ax.hlines(d["predicted"], x - width / 2, x + width / 2, colors="black", linestyles="--")
+    ax.set_xticks(range(len(caps)), caps)
+    ax.set_ylim(bottom=0)  # bars must start at zero, or their heights mislead
+    ax.set(xlabel="memory cap (--memory)", ylabel="max simultaneous users")
+    ax.set_title("Users that fit under a memory cap (dashed: predicted)")
+    ax.legend()
+
+
+def memory_chart(entries: list[tuple[str, str, str]], out: str | Path, note: str = "") -> Path:
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    draw_memory(ax, entries)
+    if note:  # model, dtype, GPU and request lengths: what the numbers depend on
+        fig.text(0.01, 0.01, note, fontsize=8, color="gray")
+    return save(fig, out)
+
+
 def build_from_spec(spec_path: str | Path) -> list[Path]:
     """Every chart listed in a JSON spec, so one command rebuilds them all."""
     spec = json.loads(Path(spec_path).read_text())
@@ -87,6 +127,9 @@ def build_from_spec(spec_path: str | Path) -> list[Path]:
     for chart in spec["charts"]:
         if chart["kind"] == "progression":
             made.append(progression_chart([tuple(e) for e in chart["entries"]], chart["out"]))
+        elif chart["kind"] == "memory":
+            entries = [tuple(e) for e in chart["entries"]]
+            made.append(memory_chart(entries, chart["out"], chart.get("note", "")))
         elif chart["kind"] == "latency_vs_rate":
             made.append(latency_vs_rate_chart([tuple(e) for e in chart["sweeps"]], chart["out"]))
         else:
