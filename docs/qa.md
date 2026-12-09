@@ -47,3 +47,46 @@ We claim no speed-up: codes are expanded to float before attention. The win is c
 1,792 scored tokens of WikiText-2 test on a laptop CPU in float32: informal, and one run with
 no error bars. Read +0.1% as "no measurable change", not "slightly worse"; the large gaps
 (+3.9%, +189%) are what the table shows. The T4 run with all windows is backlog item 7.
+
+## Engine (Track B)
+
+**What is continuous batching, and why is it better than static batching?**
+The scheduler decides who runs at every step, not once per group. A finished request's slot
+is refilled on the next step instead of idling until the whole group ends. Batched output
+equals sequential output (`tests/e2e/test_batched_equals_sequential.py`).
+
+**Why does batching help so much for decode?**
+One decode step reads every weight once (about 1 GB) to do about 1 GFLOP per user: it is
+limited by memory bandwidth, not arithmetic. Adding users adds little time per step
+(`docs/design.md`, "What a step costs").
+
+**How can the server never exceed its memory cap?**
+The cap becomes a fixed pool of blocks at startup (weights and an activation reserve come off
+the top). Every KV write goes into an allocated block, and a request starts only if its
+prompt's blocks fit. Checked across 100 random workloads (`tests/engine/`).
+
+**What happens when memory runs out in the middle of a reply?**
+The newest running request is preempted: its blocks are freed and it goes to the front of the
+queue. Later its prompt and generated tokens are prefilled again. The client never sees a
+repeated token. Cost measured: 23% of processed tokens recomputed when the pool was a third
+too small.
+
+**Why recompute instead of swapping to CPU memory?**
+On an edge device CPU memory *is* the cap, and a prefill on a GPU is fast because all tokens
+run in parallel. Swap would need a second budget and 12 KiB per token copied each way.
+
+**What do 400 and 429 mean?**
+400: the request can never fit (more blocks than the pool, or over `--max-model-len`).
+429 with `Retry-After`: it could fit, but the waiting queue is full.
+
+**Why is FCFS still the default when SJF scores better?**
+SJF only helps near capacity, and it makes long prompts wait about twice as long. For chat
+that trade is often right; for document work it is wrong. So it is a flag.
+
+**How do you know the simulation means anything?**
+It runs the production scheduler, block manager and engine; only the model's timing is a cost
+model. The T4 notebook measures the same comparison with real timings (cell 11).
+
+**Why not chunked prefill or prefix caching?**
+Both need prefill from the middle of a sequence, which changes the runner, scheduler and block
+manager at once. They are designed in `docs/future-work.md`; chunked prefill is first.
