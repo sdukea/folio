@@ -13,6 +13,7 @@ AGG_SCHEMA = "folio.aggregate/v1"
 # Student's t for a 95% interval, by number of repeats (n - 1 degrees of freedom).
 T95 = {2: 12.706, 3: 4.303, 4: 3.182, 5: 2.776, 6: 2.571, 7: 2.447, 8: 2.365, 9: 2.306, 10: 2.262}
 HEADLINE = ["output_tokens_per_s", "ttft_s.p50", "ttft_s.p99", "tpot_s.p50"]
+ENERGY = ["energy.tokens_per_j", "energy.net_tokens_per_j", "energy.avg_power_w"]
 NOISY_CV = 0.10  # repeats that vary by more than 10% of the mean get re-run (docs/benchmarking.md)
 
 
@@ -47,7 +48,8 @@ def aggregate_repeats(paths: list[Path], name: str, out_dir: str | Path) -> Path
     """Write <name>-agg.json: each headline metric summarized across the repeat files."""
     docs = [read_results(p) for p in paths]
     metrics = {}
-    for m in HEADLINE:
+    measured_energy = all("energy" in d["summary"] for d in docs)
+    for m in HEADLINE + (ENERGY if measured_energy else []):
         values = [v for d in docs if (v := metric(d["summary"], m)) is not None]
         metrics[m] = summarize_repeats(values)
     agg = {

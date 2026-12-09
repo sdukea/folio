@@ -24,6 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio", "ruff", "hypothesis", "jsonschema", "openai"]
+energy = ["nvidia-ml-py"]  # GPU energy counters (C-W8-D1); NVIDIA GPUs only
 
 [tool.hatch.build.targets.wheel]
 packages = ["folio"]
