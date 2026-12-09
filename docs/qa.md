@@ -90,3 +90,48 @@ model. The T4 notebook measures the same comparison with real timings (cell 11).
 **Why not chunked prefill or prefix caching?**
 Both need prefill from the middle of a sequence, which changes the runner, scheduler and block
 manager at once. They are designed in `docs/future-work.md`; chunked prefill is first.
+
+## Serving & Evaluation (Track C)
+
+**How does an async web server talk to a synchronous engine?**
+One background asyncio task owns the engine and runs its steps. Handlers never touch the
+engine: they leave commands (add, abort) that the loop applies between steps, and each request
+reads its tokens from its own queue (`RequestStream`; `folio/server/bridge.py`). Each step runs
+in a worker thread (`asyncio.to_thread`), so the event loop keeps accepting requests and
+streaming tokens meanwhile; only one step runs at a time, so the engine needs no locks. A client
+that disconnects aborts its request, freeing its slot.
+
+**Is it really OpenAI-compatible?**
+The official OpenAI Python SDK streams from it in the tests (`tests/server/`), for both
+`/v1/completions` and `/v1/chat/completions`, with Server-Sent Events.
+
+**What are TTFT, TPOT and ITL, and why report p99?**
+Time to first token (how long before anything appears), time per output token after that,
+and the gap between consecutive tokens. Users notice the worst cases, so we report p50 and p99,
+not only the mean.
+
+**Why open-loop load with Poisson arrivals?**
+Real users don't wait for each other. A closed loop (send the next request when one finishes)
+hides overload, because a slow server slows the load too. BurstGPT replays real burstiness.
+
+**How do you make benchmarks reproducible?**
+`docs/benchmarking.md`: warmup, 3 repeats, mean ± 95% confidence interval, fixed seeds, one GPU
+type (T4). Every results file records the machine, library versions, git commit and server
+configuration, and every table and chart is regenerated from those files.
+
+**How is the maximum number of users measured?**
+Bisection on the number of simultaneous requests: the largest number that all complete
+without preemption under the cap, compared against the prediction from bytes per token.
+
+**How is energy measured, and what does "net" mean?**
+NVML's GPU energy counter before and after each run (joules). Idle power is measured once
+with the server up and no requests; net energy subtracts idle × duration. Tokens per joule
+divides output tokens by energy. GPU only: the CPU and memory are not counted.
+
+**Why are some numbers labelled informal?**
+They come from a laptop (Apple CPU/GPU, float32). Official numbers come only from the T4
+protocol. Nothing is reported before it is measured, and the README says which is which.
+
+**What would you measure next?**
+The energy runs and the policy sweeps on the T4 (notebook cells 11 and 12), then the quality
+table with FP16 weights on the T4.
