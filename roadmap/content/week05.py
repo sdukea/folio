@@ -573,6 +573,9 @@ DAYS += [
             "results/charts/README.md": {"purpose": "How to rebuild and add charts.", "chunks": [
                 (None, None, "The whole file", ["Charts are never edited by hand: change the spec and rerun."]),
             ]},
+            "pyproject.toml": {"purpose": "A new dependency.", "chunks": [
+                ('"matplotlib",', ".", "matplotlib", ["Charts need it, so it's a real dependency: CI's `pip install -e \".[dev]\"` must install it too, or the chart tests can't even be imported."]),
+            ]},
             "tests/bench/test_plots.py": {"step": "test", "purpose": "Charts are written, from spec, with clear errors.", "chunks": [
                 ("import json", None, "Fake results", ["Four requests whose timings scale with `scale`, written as a real results file."]),
                 ("def test_progression_chart_files", None, "Both files", ["PNG and SVG exist and aren't empty."]),

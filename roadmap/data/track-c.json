@@ -8365,6 +8365,25 @@
               "full": "\"\"\"Charts built only from folio.results/v1 files, so every chart can be regenerated.\n\nRun: python -m folio.bench.plots results/charts/spec.json\n\"\"\"\n\nfrom __future__ import annotations\n\nimport json\nimport sys\nfrom pathlib import Path\n\nimport matplotlib\n\nmatplotlib.use(\"Agg\")  # draw to files: no screen needed (CI, Colab)\nimport matplotlib.pyplot as plt  # noqa: E402\n\nfrom folio.bench.results import read_results  # noqa: E402\n\n\ndef load(path: str | Path) -> dict:\n    if not Path(path).exists():\n        raise FileNotFoundError(f\"results file not found: {path}\")\n    return read_results(path)\n\n\ndef footnote(doc: dict) -> str:\n    \"\"\"Where the numbers came from: device, runner and request rate.\"\"\"\n    env, server = doc[\"environment\"], doc[\"config\"].get(\"server\", {})\n    parts = [env.get(\"device\", \"?\"), f\"{server['runner']} runner\" if \"runner\" in server else None]\n    parts.append(f\"rate {doc['config'].get('rate')} req/s\")\n    return \" · \".join(p for p in parts if p)\n\n\ndef save(fig, out: str | Path) -> Path:\n    out = Path(out)\n    out.parent.mkdir(parents=True, exist_ok=True)\n    fig.tight_layout()\n    fig.savefig(out.with_suffix(\".png\"), dpi=150)\n    fig.savefig(out.with_suffix(\".svg\"))\n    plt.close(fig)\n    return out\n\n\ndef progression_chart(entries: list[tuple[str, str]], out: str | Path) -> Path:\n    \"\"\"One bar per stage of the project: throughput (left) and tail TTFT (right).\"\"\"\n    docs = [(label, load(path)) for label, path in entries]\n    labels = [label for label, _ in docs]\n    throughput = [d[\"summary\"][\"output_tokens_per_s\"] for _, d in docs]\n    ttft_p99 = [d[\"summary\"][\"ttft_s\"][\"p99\"] for _, d in docs]\n    fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4))\n    left.bar_label(left.bar(labels, throughput), fmt=\"%.1f\")\n    left.set(title=\"Throughput (higher is better)\", ylabel=\"output tokens / s\")\n    right.bar_label(right.bar(labels, ttft_p99, color=\"tab:orange\"), fmt=\"%.2f\")\n    right.set(title=\"Tail latency (lower is better)\", ylabel=\"TTFT p99 (s)\")\n    fig.text(0.01, 0.01, footnote(docs[0][1]), fontsize=8, color=\"gray\")\n    return save(fig, out)\n\n\ndef latency_vs_rate_chart(sweeps: list[tuple[str, str]], out: str | Path) -> Path:\n    \"\"\"TTFT p99 against request rate, one line per sweep: where each setup breaks.\"\"\"\n    fig, ax = plt.subplots(figsize=(7, 4))\n    for label, folder in sweeps:\n        index = json.loads((Path(folder) / \"index.json\").read_text())\n        summaries = [load(Path(folder) / f)[\"summary\"] for f in index[\"files\"]]\n        ax.plot(index[\"rates\"], [s[\"ttft_s\"][\"p99\"] for s in summaries], marker=\"o\", label=label)\n    ax.set(xlabel=\"request rate (req/s)\", ylabel=\"TTFT p99 (s)\", title=\"Tail TTFT vs load\")\n    ax.legend()\n    return save(fig, out)\n\n\ndef build_from_spec(spec_path: str | Path) -> list[Path]:\n    \"\"\"Every chart listed in a JSON spec, so one command rebuilds them all.\"\"\"\n    spec = json.loads(Path(spec_path).read_text())\n    made = []\n    for chart in spec[\"charts\"]:\n        if chart[\"kind\"] == \"progression\":\n            made.append(progression_chart([tuple(e) for e in chart[\"entries\"]], chart[\"out\"]))\n        elif chart[\"kind\"] == \"latency_vs_rate\":\n            made.append(latency_vs_rate_chart([tuple(e) for e in chart[\"sweeps\"]], chart[\"out\"]))\n        else:\n            raise ValueError(f\"unknown chart kind {chart['kind']!r}\")\n    return made\n\n\nif __name__ == \"__main__\":\n    for path in build_from_spec(sys.argv[1] if len(sys.argv) > 1 else \"results/charts/spec.json\"):\n        print(f\"wrote {path}.png and .svg\")\n"
             },
             {
+              "path": "pyproject.toml",
+              "action": "edit",
+              "purpose": "A new dependency.",
+              "chunks": [
+                {
+                  "title": "matplotlib",
+                  "lines": [
+                    21,
+                    21
+                  ],
+                  "code": "    \"matplotlib\",  # charts (folio/bench/plots.py)",
+                  "explain": [
+                    "Charts need it, so it's a real dependency: CI's `pip install -e \".[dev]\"` must install it too, or the chart tests can't even be imported."
+                  ]
+                }
+              ],
+              "full": "[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[project]\nname = \"folio\"\nversion = \"0.1.0\"\ndescription = \"Memory-aware LLM inference engine for edge hardware\"\nreadme = \"README.md\"\nrequires-python = \">=3.11\"\ndependencies = [\n    \"torch>=2.4\",\n    \"transformers==5.25.1\",\n    \"safetensors\",\n    \"tokenizers\",\n    \"numpy\",\n    \"pyarrow\",\n    \"fastapi\",\n    \"uvicorn\",\n    \"httpx\",\n    \"matplotlib\",  # charts (folio/bench/plots.py)\n]\n\n[project.optional-dependencies]\ndev = [\"pytest>=8\", \"pytest-asyncio\", \"ruff\", \"hypothesis\", \"jsonschema\", \"openai\"]\n\n[tool.hatch.build.targets.wheel]\npackages = [\"folio\"]\n\n[tool.ruff]\nline-length = 100\ntarget-version = \"py311\"\nextend-exclude = [\"roadmap\"]  # the roadmap site's own tooling, not project code\n\n[tool.ruff.lint]\nselect = [\"E\", \"F\", \"I\", \"B\", \"UP\"]\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\naddopts = \"-ra\"\nasyncio_default_fixture_loop_scope = \"function\"\nasyncio_mode = \"auto\"\nmarkers = [\n    \"model: needs the real Qwen2.5-0.5B weights (nightly job and local runs only)\",\n    \"slow: takes more than ~10 seconds\",\n    \"gpu: needs a CUDA GPU\",\n]\n"
+            },
+            {
               "path": "results/charts/README.md",
               "action": "create",
               "purpose": "How to rebuild and add charts.",
@@ -8508,11 +8527,11 @@
               "title": "Check what changed",
               "cmd": "git status",
               "explain": "Lists what you changed. New folders show as one line ending in `/`.",
-              "expect": "Untracked files:\n  folio/bench/plots.py\n  notes/c/W5D4.md\n  results/charts/\n  tests/bench/test_plots.py"
+              "expect": "Changes not staged for commit:\n  modified:   pyproject.toml\nUntracked files:\n  folio/bench/plots.py\n  notes/c/W5D4.md\n  results/charts/\n  tests/bench/test_plots.py"
             },
             {
               "title": "Stage the files",
-              "cmd": "git add folio/bench/plots.py notes/c/W5D4.md results/charts tests/bench/test_plots.py",
+              "cmd": "git add pyproject.toml folio/bench/plots.py notes/c/W5D4.md results/charts tests/bench/test_plots.py",
               "explain": "Tells Git which files go into the next commit."
             },
             {
@@ -9812,7 +9831,7 @@
                   ]
                 }
               ],
-              "full": "[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[project]\nname = \"folio\"\nversion = \"0.1.0\"\ndescription = \"Memory-aware LLM inference engine for edge hardware\"\nreadme = \"README.md\"\nrequires-python = \">=3.11\"\ndependencies = [\n    \"torch>=2.4\",\n    \"transformers==5.25.1\",\n    \"safetensors\",\n    \"tokenizers\",\n    \"numpy\",\n    \"pyarrow\",\n    \"fastapi\",\n    \"uvicorn\",\n    \"httpx\",\n    \"psutil\",\n]\n\n[project.optional-dependencies]\ndev = [\"pytest>=8\", \"pytest-asyncio\", \"ruff\", \"hypothesis\", \"jsonschema\", \"openai\"]\n\n[tool.hatch.build.targets.wheel]\npackages = [\"folio\"]\n\n[tool.ruff]\nline-length = 100\ntarget-version = \"py311\"\nextend-exclude = [\"roadmap\"]  # the roadmap site's own tooling, not project code\n\n[tool.ruff.lint]\nselect = [\"E\", \"F\", \"I\", \"B\", \"UP\"]\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\naddopts = \"-ra\"\nasyncio_default_fixture_loop_scope = \"function\"\nasyncio_mode = \"auto\"\nmarkers = [\n    \"model: needs the real Qwen2.5-0.5B weights (nightly job and local runs only)\",\n    \"slow: takes more than ~10 seconds\",\n    \"gpu: needs a CUDA GPU\",\n]\n"
+              "full": "[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[project]\nname = \"folio\"\nversion = \"0.1.0\"\ndescription = \"Memory-aware LLM inference engine for edge hardware\"\nreadme = \"README.md\"\nrequires-python = \">=3.11\"\ndependencies = [\n    \"torch>=2.4\",\n    \"transformers==5.25.1\",\n    \"safetensors\",\n    \"tokenizers\",\n    \"numpy\",\n    \"pyarrow\",\n    \"fastapi\",\n    \"uvicorn\",\n    \"httpx\",\n    \"psutil\",\n    \"matplotlib\",  # charts (folio/bench/plots.py)\n]\n\n[project.optional-dependencies]\ndev = [\"pytest>=8\", \"pytest-asyncio\", \"ruff\", \"hypothesis\", \"jsonschema\", \"openai\"]\n\n[tool.hatch.build.targets.wheel]\npackages = [\"folio\"]\n\n[tool.ruff]\nline-length = 100\ntarget-version = \"py311\"\nextend-exclude = [\"roadmap\"]  # the roadmap site's own tooling, not project code\n\n[tool.ruff.lint]\nselect = [\"E\", \"F\", \"I\", \"B\", \"UP\"]\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\naddopts = \"-ra\"\nasyncio_default_fixture_loop_scope = \"function\"\nasyncio_mode = \"auto\"\nmarkers = [\n    \"model: needs the real Qwen2.5-0.5B weights (nightly job and local runs only)\",\n    \"slow: takes more than ~10 seconds\",\n    \"gpu: needs a CUDA GPU\",\n]\n"
             }
           ]
         },
@@ -10607,8 +10626,8 @@
                 {
                   "title": "A lint exception",
                   "lines": [
-                    38,
-                    39
+                    39,
+                    40
                   ],
                   "code": "[tool.ruff.lint.per-file-ignores]\n\"notebooks/*.py\" = [\"E402\"]  # notebook cells import where they are used",
                   "explain": [
@@ -10616,7 +10635,7 @@
                   ]
                 }
               ],
-              "full": "[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[project]\nname = \"folio\"\nversion = \"0.1.0\"\ndescription = \"Memory-aware LLM inference engine for edge hardware\"\nreadme = \"README.md\"\nrequires-python = \">=3.11\"\ndependencies = [\n    \"torch>=2.4\",\n    \"transformers==5.25.1\",\n    \"safetensors\",\n    \"tokenizers\",\n    \"numpy\",\n    \"pyarrow\",\n    \"fastapi\",\n    \"uvicorn\",\n    \"httpx\",\n    \"psutil\",\n]\n\n[project.optional-dependencies]\ndev = [\"pytest>=8\", \"pytest-asyncio\", \"ruff\", \"hypothesis\", \"jsonschema\", \"openai\"]\n\n[tool.hatch.build.targets.wheel]\npackages = [\"folio\"]\n\n[tool.ruff]\nline-length = 100\ntarget-version = \"py311\"\nextend-exclude = [\"roadmap\"]  # the roadmap site's own tooling, not project code\n\n[tool.ruff.lint]\nselect = [\"E\", \"F\", \"I\", \"B\", \"UP\"]\n\n[tool.ruff.lint.per-file-ignores]\n\"notebooks/*.py\" = [\"E402\"]  # notebook cells import where they are used\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\naddopts = \"-ra\"\nasyncio_default_fixture_loop_scope = \"function\"\nasyncio_mode = \"auto\"\nmarkers = [\n    \"model: needs the real Qwen2.5-0.5B weights (nightly job and local runs only)\",\n    \"slow: takes more than ~10 seconds\",\n    \"gpu: needs a CUDA GPU\",\n]\n"
+              "full": "[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[project]\nname = \"folio\"\nversion = \"0.1.0\"\ndescription = \"Memory-aware LLM inference engine for edge hardware\"\nreadme = \"README.md\"\nrequires-python = \">=3.11\"\ndependencies = [\n    \"torch>=2.4\",\n    \"transformers==5.25.1\",\n    \"safetensors\",\n    \"tokenizers\",\n    \"numpy\",\n    \"pyarrow\",\n    \"fastapi\",\n    \"uvicorn\",\n    \"httpx\",\n    \"psutil\",\n    \"matplotlib\",  # charts (folio/bench/plots.py)\n]\n\n[project.optional-dependencies]\ndev = [\"pytest>=8\", \"pytest-asyncio\", \"ruff\", \"hypothesis\", \"jsonschema\", \"openai\"]\n\n[tool.hatch.build.targets.wheel]\npackages = [\"folio\"]\n\n[tool.ruff]\nline-length = 100\ntarget-version = \"py311\"\nextend-exclude = [\"roadmap\"]  # the roadmap site's own tooling, not project code\n\n[tool.ruff.lint]\nselect = [\"E\", \"F\", \"I\", \"B\", \"UP\"]\n\n[tool.ruff.lint.per-file-ignores]\n\"notebooks/*.py\" = [\"E402\"]  # notebook cells import where they are used\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\naddopts = \"-ra\"\nasyncio_default_fixture_loop_scope = \"function\"\nasyncio_mode = \"auto\"\nmarkers = [\n    \"model: needs the real Qwen2.5-0.5B weights (nightly job and local runs only)\",\n    \"slow: takes more than ~10 seconds\",\n    \"gpu: needs a CUDA GPU\",\n]\n"
             }
           ]
         },
