@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from collections import deque
 from typing import Protocol
 
 from folio.engine.block_manager import BlockManager, OutOfBlocks
 from folio.interfaces import SchedulerOutput, Sequence, SequenceStatus
+
+log = logging.getLogger("folio.scheduler")
+PREEMPTION_WINDOW = 50  # steps
+PREEMPTION_WARN = 10  # more preemptions than this in the window means the pool is too small
 
 
 class Scheduler(Protocol):
@@ -145,9 +150,26 @@ class ContinuousScheduler:
         self.running: list[Sequence] = []
         self.capacity_slot_steps = 0
         self.useful_slot_steps = 0
+        self._recent_preemptions: deque[int] = deque(maxlen=PREEMPTION_WINDOW)  # per step
+        self._warned = False
 
     def add(self, seq: Sequence) -> None:
         self.waiting.append(seq)
+
+    def _watch_preemptions(self, count: int) -> None:
+        """Warn once when preemptions pile up: the server is recomputing instead of serving."""
+        self._recent_preemptions.append(count)
+        recent = sum(self._recent_preemptions)
+        if recent > PREEMPTION_WARN and not self._warned:
+            log.warning(
+                "%d preemptions in the last %d steps: KV memory is too small for this load "
+                "(raise --memory or lower --max-num-seqs)",
+                recent,
+                len(self._recent_preemptions),
+            )
+            self._warned = True
+        elif recent <= PREEMPTION_WARN:
+            self._warned = False  # calm again: warn next time it happens
 
     def schedule(self) -> SchedulerOutput | None:
         free = self.max_num_seqs - len(self.running)
@@ -156,6 +178,7 @@ class ContinuousScheduler:
             self._head_wait = 0
         elif self.running:
             preempted = self._reserve_decode_blocks()
+            self._watch_preemptions(len(preempted))
             if not self.running:  # every running sequence was preempted: admit from the queue
                 return self.schedule()
             out = SchedulerOutput(
