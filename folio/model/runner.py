@@ -147,6 +147,14 @@ class PagedRunner:
 
     @torch.no_grad()
     def execute(self, sched: SchedulerOutput) -> list[int]:
+        logits = self.logits(sched)
+        with record_function("folio.sample"):
+            params = [s.sampling_params for s in sched.seqs]
+            return self.sampler.sample(logits, params, [s.request_id for s in sched.seqs])
+
+    @torch.no_grad()
+    def logits(self, sched: SchedulerOutput) -> torch.Tensor:
+        """One step without sampling -> logits [num_seqs, vocab]. Perplexity needs the scores."""
         for seq in sched.seqs:
             if self.allocator is not None:  # make room for this step: a new block every 16 tokens
                 table = self.tables.setdefault(seq.request_id, BlockTable(self.block_size))
@@ -161,10 +169,7 @@ class PagedRunner:
             batch = self._prepare(sched)
         request_ids = [s.request_id for s in sched.seqs]
         with record_function("folio.forward"):
-            logits = self.model.forward_packed(batch, self.store, request_ids)
-        with record_function("folio.sample"):
-            params = [s.sampling_params for s in sched.seqs]
-            return self.sampler.sample(logits, params, request_ids)
+            return self.model.forward_packed(batch, self.store, request_ids)
 
     def _prepare(self, sched: SchedulerOutput):
         """The packed batch, plus the slot mapping and block tables the paged store needs."""
