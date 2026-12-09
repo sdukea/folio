@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sdukea.github.io/folio/schema/day2.schema.json",
+  "title": "Day (format 2): one linear flow of steps",
+  "type": "object",
+  "required": ["format", "id", "track", "week", "day", "title", "tier", "kind", "status", "time", "goal", "before", "start", "steps", "deps"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": 2 },
+    "id": { "type": "string", "pattern": "^[ABC]-W([1-9]|10)-D[1-6]$" },
+    "track": { "enum": ["A", "B", "C"] },
+    "week": { "type": "integer", "minimum": 1, "maximum": 8 },
+    "day": { "type": "integer", "minimum": 1, "maximum": 6 },
+    "title": { "type": "string", "minLength": 5 },
+    "tier": { "enum": ["Must", "Should", "Stretch"] },
+    "kind": { "enum": ["build", "integration"] },
+    "status": { "enum": ["ready"] },
+    "time": {
+      "type": "object", "required": ["learn_min", "build_min"], "additionalProperties": false,
+      "properties": { "learn_min": { "type": "integer", "minimum": 0 }, "build_min": { "type": "integer", "minimum": 0 } }
+    },
+    "goal": { "type": "string", "minLength": 10 },
+    "before": { "type": "array", "items": { "type": "string" } },
+    "start": { "type": "array", "items": { "$ref": "#/$defs/command" } },
+    "steps": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/step" } },
+    "deps": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "needs": { "type": "array", "items": { "$ref": "#/$defs/dep" } },
+        "unblocks": { "type": "array", "items": { "$ref": "#/$defs/dep" } }
+      }
+    }
+  },
+  "$defs": {
+    "command": {
+      "type": "object", "required": ["title", "explain"], "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string" }, "cmd": { "type": "string" },
+        "explain": { "type": "string" }, "expect": { "type": "string" }
+      }
+    },
+    "dep": {
+      "type": "object", "required": ["id"], "additionalProperties": false,
+      "properties": { "id": { "type": "string", "pattern": "^[ABC]-W([1-9]|1[0-3])-D[1-6]$" }, "note": { "type": "string" } }
+    },
+    "chunk": {
+      "type": "object", "required": ["title", "lines", "code", "explain"], "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string" },
+        "lines": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 },
+        "code": { "type": "string" },
+        "explain": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      }
+    },
+    "file": {
+      "type": "object", "required": ["path", "action", "purpose", "chunks", "full"], "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string" }, "action": { "enum": ["create", "edit", "generate"] },
+        "purpose": { "type": "string" }, "chunks": { "type": "array", "items": { "$ref": "#/$defs/chunk" } },
+        "full": { "type": "string" }, "generated_by": { "type": "string" }
+      }
+    },
+    "resource": {
+      "type": "object", "required": ["title", "author", "type", "url", "minutes", "what", "look_for", "verified"], "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string" }, "author": { "type": "string" }, "type": { "type": "string" },
+        "url": { "type": "string", "pattern": "^https://" }, "minutes": { "type": "integer", "minimum": 1, "maximum": 25 },
+        "what": { "type": "string" }, "look_for": { "type": "array", "items": { "type": "string" } },
+        "verified": { "type": "string" }
+      }
+    },
+    "question": {
+      "type": "object", "required": ["q", "a"], "additionalProperties": false,
+      "properties": { "label": { "type": "string" }, "q": { "type": "string" }, "a": { "type": "string" } }
+    },
+    "step": {
+      "type": "object", "required": ["key", "title", "minutes"], "additionalProperties": false,
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "title": { "type": "string" },
+        "minutes": { "type": "integer", "minimum": 0, "maximum": 40 },
+        "md": { "type": "string" },
+        "resource": { "$ref": "#/$defs/resource" },
+        "prep": { "type": "array", "items": { "$ref": "#/$defs/command" } },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/file" } },
+        "run": { "type": "array", "items": { "$ref": "#/$defs/command" } },
+        "commands": { "type": "array", "items": { "$ref": "#/$defs/command" } },
+        "after": { "type": "string" },
+        "questions": { "type": "array", "items": { "$ref": "#/$defs/question" } }
+      }
+    }
+  }
+}

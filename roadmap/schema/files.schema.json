@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sdukea.github.io/folio/schema/files.schema.json",
   "title": "Folio roadmap data files",
-  "description": "Schemas for every file in roadmap/data/. Days are defined in day.schema.json.",
+  "description": "Schemas for every file in roadmap/data/. Days are defined in day2.schema.json.",
   "$defs": {
     "md": { "type": "string", "minLength": 1 },
     "slug": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
@@ -44,18 +44,20 @@
         "owns": { "type": "array", "items": { "type": "string" } },
         "weeks": {
           "type": "array",
+          "minItems": 8,
+          "maxItems": 8,
           "items": {
             "type": "object",
             "required": ["week", "theme", "milestone"],
             "properties": {
-              "week": { "type": "integer", "minimum": 1, "maximum": 13 },
+              "week": { "type": "integer", "minimum": 1, "maximum": 8 },
               "theme": { "type": "string" },
               "milestone": { "type": "string" }
             },
             "additionalProperties": false
           }
         },
-        "days": { "type": "array", "minItems": 78, "maxItems": 78, "items": { "$ref": "day.schema.json" } }
+        "days": { "type": "array", "minItems": 48, "maxItems": 48, "items": { "$ref": "day2.schema.json" } }
       },
       "additionalProperties": false
     },

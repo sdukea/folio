@@ -18,8 +18,7 @@
       "days": [
         "C-W3-D4",
         "C-W4-D5",
-        "C-W5-D3",
-        "A-W11-D2"
+        "C-W5-D3"
       ]
     },
     {
@@ -41,8 +40,7 @@
       "processed": "data/processed/burstgpt.parquet (t seconds from first request, token counts)",
       "days": [
         "C-W5-D1",
-        "B-W7-D4",
-        "B-W11-D4"
+        "B-W7-D4"
       ]
     },
     {
@@ -63,16 +61,16 @@
         "qwen_tokens": 299078
       },
       "days": [
-        "A-W8-D5",
-        "A-W10-D1",
-        "A-W11-D3"
+        "A-W8-D1",
+        "A-W8-D2",
+        "A-W8-D3"
       ]
     },
     {
       "id": "azure",
       "name": "Azure LLM Inference Trace 2023",
       "tier": "Stretch",
-      "purpose": "Production arrival pattern for conversation and coding services.",
+      "purpose": "Production arrival pattern for conversation and coding services. Downloaded with the others but not used in the 8-week plan: a second workload is a post-v1.0 idea.",
       "url": "https://github.com/Azure/AzurePublicDataset",
       "size": "1 MB",
       "fetch": "scripts/download_data.sh (AzureLLMInferenceTrace_conv.csv, _code.csv)",
@@ -128,31 +126,7 @@
           }
         }
       },
-      "days": [
-        "C-W12-D2",
-        "C-W12-D4"
-      ]
-    },
-    {
-      "id": "lmsys",
-      "name": "LMSYS-Chat-1M",
-      "tier": "Stretch",
-      "gated": true,
-      "purpose": "Second prompt workload, to check results aren't ShareGPT-specific.",
-      "url": "https://huggingface.co/datasets/lmsys/lmsys-chat-1m",
-      "size": "≈ 2.4 GB",
-      "fetch": "Accept the terms on Hugging Face, run `hf auth login`, then fetch on C-W12-D1.",
-      "fields": [
-        "conversation_id",
-        "model",
-        "conversation",
-        "language"
-      ],
-      "processed": "Not yet (Stretch).",
-      "days": [
-        "C-W12-D1",
-        "C-W12-D4"
-      ]
+      "days": []
     }
   ]
 }

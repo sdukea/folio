@@ -379,12 +379,6 @@
       "first": "B-W2-D3"
     },
     {
-      "slug": "slack",
-      "term": "Slack",
-      "def": "Time left before a request's deadline minus the work it still needs. Least-slack-first scheduling serves the most urgent request.",
-      "first": "B-W12-D2"
-    },
-    {
       "slug": "littles-law",
       "term": "Little's law",
       "def": "In a stable system, average number of requests inside = arrival rate × average time inside (L = λW).",
@@ -424,7 +418,7 @@
       "slug": "power",
       "term": "Power",
       "def": "Energy per unit time, in watts (joules per second).",
-      "first": "C-W10-D1"
+      "first": "C-W8-D1"
     },
     {
       "slug": "energy",
@@ -436,19 +430,13 @@
       "slug": "tokens-per-joule",
       "term": "Tokens per joule",
       "def": "Output tokens divided by the energy the work used above idle. Folio's efficiency metric.",
-      "first": "C-W10-D1"
+      "first": "C-W8-D1"
     },
     {
       "slug": "nvml",
       "term": "NVML",
       "def": "NVIDIA's management library. It exposes a GPU energy counter in millijoules on Volta and newer, including the T4. Folio reads it through Zeus.",
-      "first": "C-W10-D1"
-    },
-    {
-      "slug": "rapl",
-      "term": "RAPL",
-      "def": "Intel/AMD Running Average Power Limit: CPU package and DRAM energy counters, read on Linux under /sys/class/powercap.",
-      "first": "C-W10-D1"
+      "first": "C-W8-D1"
     },
     {
       "slug": "chat-template",
@@ -599,7 +587,7 @@
       "aliases": [
         "architecture decision record"
       ],
-      "first": "B-W9-D1"
+      "first": "B-W8-D4"
     },
     {
       "slug": "property-based-testing",
@@ -608,7 +596,7 @@
       "aliases": [
         "Hypothesis"
       ],
-      "first": "A-W9-D3"
+      "first": "B-W2-D5"
     },
     {
       "slug": "teacher-forced-agreement",
@@ -626,19 +614,13 @@
       "aliases": [
         "nibble"
       ],
-      "first": "A-W12-D1"
+      "first": "A-W8-D2"
     },
     {
       "slug": "adaptive-precision",
       "term": "Adaptive precision",
-      "def": "A Stretch feature: store new KV blocks in INT8 when memory utilization is high and in FP16 when it is low, with hysteresis so it doesn't flap.",
-      "first": "B-W12-D1"
-    },
-    {
-      "slug": "jains-index",
-      "term": "Jain's fairness index",
-      "def": "J = (Σx)² / (n · Σx²) over per-request values (e.g. normalized latency): 1 when all are equal, 1/n when one request gets everything.",
-      "first": "B-W11-D4"
+      "def": "Storing KV blocks at different precisions, e.g. old tokens in INT4 and recent ones in INT8, or INT8 only when memory is tight. Not built in Folio; it's an item in the post-v1.0 backlog (docs/future-work.md).",
+      "first": "B-W8-D3"
     }
   ]
 }
