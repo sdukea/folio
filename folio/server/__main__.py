@@ -23,6 +23,7 @@ from folio.model.config import tiny_config
 from folio.model.loader import random_weights
 from folio.model.qwen2 import Qwen2ForCausalLM
 from folio.model.runner import BatchedRunner, CachedRunner, NoCacheRunner, PagedRunner
+from folio.quality.calibrate import load_key_scales
 from folio.server.app import create_app
 from folio.server.bridge import AsyncEngine
 from folio.server.chat import ChatRenderer, PlainRenderer
@@ -58,7 +59,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--kv-mode", default="paged", choices=["paged", "reserved"], help="see BlockManager"
     )
-    ap.add_argument("--kv-dtype", default="auto", choices=["auto", "int8"], help="KV precision")
+    ap.add_argument(
+        "--kv-dtype", default="auto", choices=["auto", "int8", "int4"], help="KV precision"
+    )
+    ap.add_argument("--kv-calibration", help="key scales from scripts/calibrate_kv.py (int8/int4)")
     ap.add_argument("--max-waiting", type=int, default=None, help="queue length before 429")
     ap.add_argument("--tiny", action="store_true", help="tiny random model: for CI smoke tests")
     ap.add_argument("--host", default="127.0.0.1")
@@ -92,6 +96,7 @@ def server_config(args: argparse.Namespace, memory: dict | None = None) -> dict:
         "max_num_batched_tokens": args.max_num_batched_tokens,
         "kv_mode": args.kv_mode,
         "kv_dtype": args.kv_dtype,
+        "kv_calibration": args.kv_calibration,
         "watermark": args.watermark,
         "max_model_len": args.max_model_len,
         "max_waiting": args.max_waiting,
@@ -123,6 +128,7 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
             max_waiting=args.max_waiting,
             kv_mode=args.kv_mode,
             kv_dtype=args.kv_dtype,
+            key_scales=load_key_scales(args.kv_calibration) if args.kv_calibration else None,
             queue_policy=make_policy(args.queue_policy, args.aging),
         )
     else:

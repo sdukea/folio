@@ -6,7 +6,7 @@ import torch
 from torch.profiler import record_function
 
 from folio.cache.contiguous import ContiguousKVCache
-from folio.cache.paged import Int8PagedKVPool, PagedKVPool
+from folio.cache.paged import Int4PagedKVPool, Int8PagedKVPool, PagedKVPool
 from folio.cache.paged_store import PagedCacheStore, padded_tables, slot_mapping
 from folio.cache.store import SeqCacheStore
 from folio.engine.block_allocator import BlockAllocator
@@ -125,21 +125,25 @@ class PagedRunner:
         seed: int | None = None,
         allocate: bool = True,
         kv_dtype: str = "auto",
+        key_scales: torch.Tensor | None = None,
     ) -> None:
         self.model = model
         self.sampler = sampler or Sampler()
         weight = model.model.embed_tokens.weight
         self.device = weight.device
         c = model.cfg
-        if kv_dtype not in ("auto", "int8"):
+        pools = {"auto": PagedKVPool, "int8": Int8PagedKVPool, "int4": Int4PagedKVPool}
+        if kv_dtype not in pools:
             raise ValueError(
-                f"kv_dtype must be 'auto' (the model's dtype) or 'int8', got {kv_dtype!r}"
+                f"kv_dtype must be 'auto' (the model's dtype), 'int8' or 'int4', got {kv_dtype!r}"
             )
-        pool_class = Int8PagedKVPool if kv_dtype == "int8" else PagedKVPool
+        pool_class = pools[kv_dtype]
         self.pool = pool_class(
             c.num_hidden_layers, num_blocks, block_size, c.num_key_value_heads, c.head_dim,
             weight.dtype, weight.device,
         )  # fmt: skip
+        if key_scales is not None:  # calibrated per-channel key scales (quantized pools only)
+            self.pool.set_key_scales(key_scales)
         self.store = PagedCacheStore(self.pool)
         self.allocator = BlockAllocator(num_blocks, seed=seed) if allocate else None
         self.tables: dict[str, BlockTable] = {}
