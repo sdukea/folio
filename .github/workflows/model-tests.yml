@@ -1,0 +1,28 @@
+name: model-tests
+
+# The tests marked `model` load the real Qwen2.5-0.5B weights (~1 GB) and take minutes on a
+# CPU, so they run nightly and on demand instead of on every pull request.
+on:
+  schedule:
+    - cron: "0 3 * * *"  # every night at 03:00 UTC
+  workflow_dispatch:  # adds a "Run workflow" button on the Actions tab
+
+jobs:
+  model:
+    name: model tests (real Qwen2.5-0.5B, CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/cache@v4  # download the weights once, then reuse them every night
+        with:
+          path: models/Qwen2.5-0.5B-Instruct
+          key: qwen2.5-0.5b-instruct-v1
+      - run: pip install -e ".[dev]" --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: bash scripts/download_data.sh --model
+      - run: pytest -m model -q
