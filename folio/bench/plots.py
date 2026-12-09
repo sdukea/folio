@@ -141,6 +141,36 @@ def policies_chart(source: str | Path, out: str | Path, goal: float = 0.9) -> Pa
     return save(fig, out)
 
 
+ENERGY_STYLE = {"fp16": ("#6b6b6b", "FP16 KV cache"), "int8": ("#2f8f5b", "INT8 KV cache")}
+
+
+def energy_chart(entries: list[tuple[str, str, str]], out: str | Path, note: str = "") -> Path:
+    """Grouped bars: output tokens per joule at each load, FP16 next to INT8.
+
+    entries: (load label, KV variant, aggregate file from run.py --energy --repeats N).
+    """
+    loads = list(dict.fromkeys(load for load, _, _ in entries))  # in the order given
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    width = 0.38
+    for j, variant in enumerate(ENERGY_STYLE):
+        color, label = ENERGY_STYLE[variant]
+        rows = [(loads.index(ld), load(f)) for ld, v, f in entries if v == variant]
+        if not rows:
+            continue
+        xs = [i + (j - 0.5) * width for i, _ in rows]
+        means, errs = zip(*(value(d, "energy.tokens_per_j") for _, d in rows), strict=True)
+        bars = ax.bar(xs, means, width, yerr=errs, capsize=4, color=color, label=label)
+        ax.bar_label(bars, fmt="%.2f", label_type="center", color="white")
+    ax.set_xticks(range(len(loads)), loads)
+    ax.set_ylim(bottom=0)  # bars start at zero, or their heights mislead
+    ax.set(xlabel="load", ylabel="output tokens per joule (GPU)")
+    ax.set_title("Energy efficiency by load and KV precision (higher is better)")
+    ax.legend()
+    if note:  # GPU, idle power and workload: what the numbers depend on
+        fig.text(0.01, 0.01, note, fontsize=8, color="gray")
+    return save(fig, out)
+
+
 def build_from_spec(spec_path: str | Path) -> list[Path]:
     """Every chart listed in a JSON spec, so one command rebuilds them all."""
     spec = json.loads(Path(spec_path).read_text())
@@ -151,6 +181,9 @@ def build_from_spec(spec_path: str | Path) -> list[Path]:
         elif chart["kind"] == "memory":
             entries = [tuple(e) for e in chart["entries"]]
             made.append(memory_chart(entries, chart["out"], chart.get("note", "")))
+        elif chart["kind"] == "energy":
+            entries = [tuple(e) for e in chart["entries"]]
+            made.append(energy_chart(entries, chart["out"], chart.get("note", "")))
         elif chart["kind"] == "policies":
             made.append(policies_chart(chart["source"], chart["out"]))
         elif chart["kind"] == "latency_vs_rate":
