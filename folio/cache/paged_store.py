@@ -34,11 +34,7 @@ class PagedCacheStore:
         One indexing operation per layer instead of one per sequence. Shorter sequences are
         padded with whatever block 0 holds; the attention mask must hide those positions.
         """
-        _, _, _, heads, head_dim = self.pool.k.shape
-        n = self.batch_tables.shape[0]
-        k = self.pool.k[layer][self.batch_tables].reshape(n, -1, heads, head_dim)[:, :max_len]
-        v = self.pool.v[layer][self.batch_tables].reshape(n, -1, heads, head_dim)[:, :max_len]
-        return k, v
+        return self.pool.gather_batch(layer, self.batch_tables, max_len)
 
 
 def padded_tables(tables: list[list[int]]) -> list[list[int]]:
