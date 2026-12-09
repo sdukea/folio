@@ -48,6 +48,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument("--watermark", type=float, default=0.01, help="share of blocks kept free")
     ap.add_argument("--max-model-len", type=int, default=None, help="prompt + output limit")
+    ap.add_argument(
+        "--kv-mode", default="paged", choices=["paged", "reserved"], help="see BlockManager"
+    )
     ap.add_argument("--max-waiting", type=int, default=None, help="queue length before 429")
     ap.add_argument("--tiny", action="store_true", help="tiny random model: for CI smoke tests")
     ap.add_argument("--host", default="127.0.0.1")
@@ -73,6 +76,7 @@ def server_config(args: argparse.Namespace, memory: dict | None = None) -> dict:
         "scheduler": args.scheduler,
         "max_num_seqs": args.max_num_seqs,
         "max_num_batched_tokens": args.max_num_batched_tokens,
+        "kv_mode": args.kv_mode,
         "watermark": args.watermark,
         "max_model_len": args.max_model_len,
         "max_waiting": args.max_waiting,
@@ -102,6 +106,7 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
             watermark=args.watermark,
             max_model_len=args.max_model_len,
             max_waiting=args.max_waiting,
+            kv_mode=args.kv_mode,
         )
     else:
         engine = LLMEngine(
