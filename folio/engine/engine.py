@@ -105,6 +105,10 @@ class LLMEngine:
         sched = self.scheduler.schedule()
         if sched is None:
             return outputs
+        for seq in sched.preempted:  # their KV is gone; the runner may hold some of it too
+            preempt = getattr(self.runner, "preempt", None)
+            if preempt is not None:
+                preempt(seq)
         started = self.clock()
         tokens = self.runner.execute(sched)
         now = self.clock()
@@ -131,6 +135,7 @@ class LLMEngine:
                 kind="P" if sched.is_prefill else "D",
                 request_ids=tuple(s.request_id for s in sched.seqs),
                 finished=finished,
+                preempted=tuple(s.request_id for s in sched.preempted),
             )
         )
         return outputs
@@ -157,6 +162,7 @@ class LLMEngine:
             "decode_steps": sum(1 for r in self.timeline if r.kind == "D"),
             "last_batch_size": len(last.request_ids) if last else 0,
             "last_step_s": self._last_step_s,
+            "preemptions": sum(s.num_preemptions for s in self.seqs.values()),
         }
 
     def has_unfinished(self) -> bool:

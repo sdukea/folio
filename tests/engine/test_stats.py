@@ -22,6 +22,7 @@ KEYS = {
     "decode_steps",
     "last_batch_size",
     "last_step_s",
+    "preemptions",
 }
 
 
