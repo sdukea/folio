@@ -451,6 +451,7 @@
   /* ---------------- router ---------------- */
   let pendingScroll = null;
   function route() {
+    if (!D.glossary) return; // data still loading: the loader calls route() for the current hash when it's done
     const r = (location.hash || "#overview").slice(1).toLowerCase() || "overview";
     document.querySelectorAll("#nav a").forEach((a) => {
       const target = a.getAttribute("href").slice(1);
