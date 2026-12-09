@@ -28,3 +28,15 @@ measure that?". Laptop numbers are labelled informal; official ones come from th
 - Added FCFS and shortest-prompt-first-with-aging queue policies and evaluated them on the real
   scheduler in virtual time: at 3 requests/s TTFT-SLO attainment rose from 0.27 to 0.71
   (`results/policies-sim.json`, simulated).
+
+## Serving & Evaluation (Track C)
+
+- Built an OpenAI-compatible server (FastAPI, Server-Sent Events) over a synchronous engine
+  through an asyncio bridge; the official OpenAI Python SDK streams from it (`tests/server/`).
+- Wrote the benchmark harness: open-loop load generator with Poisson and BurstGPT arrivals,
+  TTFT / TPOT / ITL percentiles, repeats with 95% confidence intervals, and a results format
+  that records the machine, the git commit and the server's configuration (`folio/bench/`).
+- Designed the memory-cap experiment: maximum simultaneous users by bisection, paged vs
+  reserved KV, checked against predictions from the bytes-per-token arithmetic.
+- Added GPU energy measurement from NVML with idle-power subtraction (tokens per joule), and
+  made every README table and chart regenerate from results files with one command.
