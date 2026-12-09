@@ -176,6 +176,16 @@ class PagedRunner:
         }
         return batch
 
+    def preempt(self, seq: Sequence) -> None:
+        """The scheduler dropped this sequence's KV; it will be prefilled again later.
+
+        Sampler state stays (a seeded request must continue the same random stream).
+        With allocate=False the block manager already took the blocks back: nothing to do.
+        """
+        table = self.tables.pop(seq.request_id, None)
+        if table is not None:
+            table.release(self.allocator)
+
     def free(self, seq: Sequence) -> None:
         """A request ended. Its blocks go back by whoever owns them; sampler state goes here."""
         table = self.tables.pop(seq.request_id, None)

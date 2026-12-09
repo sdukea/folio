@@ -155,9 +155,14 @@ class ContinuousScheduler:
             out = self._admit(free)
             self._head_wait = 0
         elif self.running:
-            self._reserve_decode_blocks()
+            preempted = self._reserve_decode_blocks()
+            if not self.running:  # every running sequence was preempted: admit from the queue
+                return self.schedule()
             out = SchedulerOutput(
-                self.running[:], is_prefill=False, num_batched_tokens=len(self.running)
+                self.running[:],
+                is_prefill=False,
+                num_batched_tokens=len(self.running),
+                preempted=preempted,
             )
             if self.waiting and free > 0:
                 self._head_wait += 1  # someone could have started this step but didn't
@@ -197,16 +202,41 @@ class ContinuousScheduler:
         self.running += admitted
         return SchedulerOutput(admitted, is_prefill=True, num_batched_tokens=tokens)
 
-    def _reserve_decode_blocks(self) -> None:
-        """Give every running sequence room for this step's token, or change nothing."""
+    def _reserve_decode_blocks(self) -> list[Sequence]:
+        """Give every running sequence room for this step's token, preempting if memory is short.
+
+        Oldest first. When a sequence needs a block and none is free, the newest running
+        sequence is preempted to free its blocks (it may be the sequence itself). Returns the
+        sequences preempted this step.
+        """
         bm = self.block_manager
         if bm is None:
-            return
-        short = [s.request_id for s in self.running if not bm.can_append(s)]
-        if short:  # checked for everyone first, so a failure leaves every table as it was
-            raise OutOfBlocks(f"no free block for {short}; preemption arrives in Week 7")
-        for seq in self.running:
-            bm.may_append(seq)
+            return []
+        preempted: list[Sequence] = []
+        for seq in list(self.running):  # a copy: the loop removes victims from self.running
+            if seq not in self.running:
+                continue  # already preempted for an older sequence in this loop
+            while not bm.can_append(seq):
+                victim = self.running[-1]  # the newest: it has done the least work
+                self._preempt(victim)
+                preempted.append(victim)
+                if victim is seq:
+                    break
+            else:  # the while loop ended because there is room now (no break)
+                bm.may_append(seq)
+        return preempted
+
+    def _preempt(self, seq: Sequence) -> None:
+        """Preemption by recompute: drop the sequence's KV now, rebuild it by prefill later.
+
+        It goes to the FRONT of the waiting queue, so it resumes before any newcomer. Victims
+        of one step are taken newest first, so appendleft keeps them in admission order.
+        """
+        self.running.remove(seq)
+        self.block_manager.free(seq)
+        seq.set_status(SequenceStatus.PREEMPTED)
+        seq.num_preemptions += 1
+        self.waiting.appendleft(seq)
 
     def finish(self, seq: Sequence) -> None:
         if seq in self.running:
