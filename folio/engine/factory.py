@@ -29,6 +29,7 @@ def build_paged_engine(
     watermark: float = 0.01,
     max_model_len: int | None = None,
     max_waiting: int | None = None,
+    kv_mode: str = "paged",
 ) -> LLMEngine:
     """The paged runner, Track B's block manager and the continuous scheduler, wired together.
 
@@ -39,7 +40,9 @@ def build_paged_engine(
     if num_blocks < 1:
         raise ValueError(f"a KV budget of {kv_budget_bytes:,} bytes holds no KV block")
     runner = PagedRunner(model, num_blocks, block_size, allocate=False)
-    block_manager = BlockManager(num_blocks, block_size, watermark=watermark)
+    block_manager = BlockManager(
+        num_blocks, block_size, watermark=watermark, mode=kv_mode, max_model_len=max_model_len
+    )
     assert runner.pool.num_blocks == block_manager.allocator.num_blocks
     scheduler = ContinuousScheduler(
         max_num_seqs, max_num_batched_tokens, block_manager=block_manager

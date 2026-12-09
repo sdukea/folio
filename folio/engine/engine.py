@@ -85,7 +85,8 @@ class LLMEngine:
             return  # memory is not limited
         num_blocks, bs = bm.allocator.num_blocks, bm.block_size
         admit_limit = num_blocks - bm.watermark_blocks  # admission keeps the watermark free
-        if num_blocks_for(prompt_len, bs) > admit_limit or num_blocks_for(total, bs) > num_blocks:
+        admit = num_blocks_for(bm.tokens_to_admit(prompt_len), bs)
+        if admit > admit_limit or num_blocks_for(total, bs) > num_blocks:
             raise RequestTooLarge(
                 f"{total} tokens (prompt {prompt_len} + max_tokens {params.max_tokens}) don't fit "
                 f"the KV capacity of {num_blocks} blocks = {num_blocks * bs} tokens"
