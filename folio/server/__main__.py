@@ -9,8 +9,9 @@ import uvicorn
 from fastapi import FastAPI
 from transformers import AutoTokenizer
 
+from folio.engine.budget import MemoryBudget, parse_size, weight_bytes
 from folio.engine.engine import LLMEngine
-from folio.engine.factory import build_paged_engine
+from folio.engine.factory import build_paged_engine, kv_bytes_per_token
 from folio.engine.scheduler import (
     ContinuousScheduler,
     FIFOScheduler,
@@ -41,8 +42,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--scheduler", default="continuous", choices=["fifo", "static", "continuous"])
     ap.add_argument("--max-num-seqs", type=int, default=8, help="requests running at once")
     ap.add_argument("--max-num-batched-tokens", type=int, default=4096, help="tokens per step")
+    ap.add_argument("--memory", default="2GiB", help="memory cap for --runner paged, e.g. 2GiB")
     ap.add_argument(
-        "--kv-budget-bytes", type=int, default=512 * 2**20, help="KV pool size (--runner paged)"
+        "--activation-reserve", default="256MiB", help="part of the cap kept for activations"
     )
     ap.add_argument("--tiny", action="store_true", help="tiny random model: for CI smoke tests")
     ap.add_argument("--host", default="127.0.0.1")
@@ -58,7 +60,7 @@ def make_scheduler(args: argparse.Namespace) -> Scheduler:
     return ContinuousScheduler(args.max_num_seqs, args.max_num_batched_tokens)
 
 
-def server_config(args: argparse.Namespace) -> dict:
+def server_config(args: argparse.Namespace, memory: dict | None = None) -> dict:
     """How the server was started: shown at GET /v1/engine/config and saved with every result."""
     return {
         "model": args.model,
@@ -68,7 +70,7 @@ def server_config(args: argparse.Namespace) -> dict:
         "scheduler": args.scheduler,
         "max_num_seqs": args.max_num_seqs,
         "max_num_batched_tokens": args.max_num_batched_tokens,
-        "kv_budget_bytes": args.kv_budget_bytes if args.runner == "paged" else None,
+        "memory": memory,  # the budget breakdown, for --runner paged only
     }
 
 
@@ -77,11 +79,18 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
     dtype = torch.float32 if args.device == "cpu" else torch.float16
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     model = Qwen2ForCausalLM.from_pretrained(args.model, dtype=dtype, device=args.device)
+    memory = None
     if args.runner == "paged":  # the block manager owns KV memory, so the factory wires it
+        budget = MemoryBudget(
+            parse_size(args.memory), weight_bytes(model), parse_size(args.activation_reserve)
+        )
+        block_bytes = 16 * kv_bytes_per_token(model)
+        budget.check(1, block_bytes)  # fail at startup, not on the first request
+        memory = budget.report(block_bytes)
         engine = build_paged_engine(
             model,
             tokenizer,
-            kv_budget_bytes=args.kv_budget_bytes,
+            kv_budget_bytes=budget.kv_bytes,
             max_num_seqs=args.max_num_seqs,
             max_num_batched_tokens=args.max_num_batched_tokens,
         )
@@ -91,7 +100,7 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
     return create_app(
         AsyncEngine(engine, tokenizer),
         renderer=ChatRenderer(args.model),
-        server_config=server_config(args),
+        server_config=server_config(args, memory),
     )
 
 
