@@ -6,10 +6,11 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from folio.bench.memory import MemoryMonitor
+from folio.engine.engine import QueueFull, RequestTooLarge
 from folio.interfaces import EngineClient
 from folio.server.chat import ChatRenderer, PlainRenderer, Renderer, chat_stream
 from folio.server.fake_engine import FakeEngine
@@ -61,6 +62,27 @@ def create_app(
 
     app = FastAPI(title="Folio", version="0.3.0", lifespan=lifespan)
     app.state.engine = engine
+
+    def openai_error(status: int, message: str, kind: str, headers=None) -> JSONResponse:
+        """The error body OpenAI's API uses, so SDKs raise their usual exceptions."""
+        body = {"error": {"message": message, "type": kind, "param": None, "code": None}}
+        return JSONResponse(body, status_code=status, headers=headers)
+
+    @app.exception_handler(RequestTooLarge)
+    async def too_large(request: Request, exc: RequestTooLarge) -> JSONResponse:
+        return openai_error(400, str(exc), "invalid_request_error")
+
+    @app.exception_handler(QueueFull)
+    async def queue_full(request: Request, exc: QueueFull) -> JSONResponse:
+        # Retry-After tells well-behaved clients (and the OpenAI SDK) when to try again.
+        return openai_error(429, str(exc), "rate_limit_error", headers={"Retry-After": "1"})
+
+    def check(prompt: str, params) -> None:
+        """Reject before streaming starts: once a 200 header is sent, no 400 is possible."""
+        check_engine = getattr(app.state.engine, "check", None)
+        if check_engine is not None:
+            check_engine(prompt, params)
+
     app.state.memory = MemoryMonitor()
     tokenizer = getattr(engine, "tokenizer", None)
     if count_tokens is None:
@@ -99,6 +121,7 @@ def create_app(
     async def completions(req: CompletionRequest) -> CompletionResponse | StreamingResponse:
         request_id = f"cmpl-{uuid.uuid4().hex[:12]}"
         params = req.to_sampling_params()
+        check(req.prompt, params)
         if req.stream:
             stream = completion_stream(
                 app.state.engine,
@@ -129,6 +152,7 @@ def create_app(
         request_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         params = req.to_sampling_params()
         prompt = app.state.renderer.render(req.messages)
+        check(prompt, params)
         if req.stream:
             stream = chat_stream(
                 app.state.engine,

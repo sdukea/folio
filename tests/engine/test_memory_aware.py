@@ -1,7 +1,7 @@
 import pytest
 
 from folio.engine.block_manager import BlockManager, OutOfBlocks
-from folio.engine.engine import LLMEngine
+from folio.engine.engine import LLMEngine, RequestTooLarge
 from folio.engine.fake_runner import FakeModelRunner
 from folio.engine.scheduler import ContinuousScheduler
 from folio.interfaces import SamplingParams
@@ -46,7 +46,7 @@ def test_memory_limits_concurrency():
 def test_out_of_blocks_is_clean():
     engine, bm, sched = make_engine(num_blocks=2)
     for i in range(2):
-        engine.add_request(f"r{i}", list(range(16)), SamplingParams(max_tokens=40))
+        engine.add_request(f"r{i}", list(range(16)), SamplingParams(max_tokens=16))
     with pytest.raises(OutOfBlocks, match="Week 7"):
         run(engine, sched)  # both need a second block at token 17, and none is free
     bm.allocator.check()
@@ -55,6 +55,5 @@ def test_out_of_blocks_is_clean():
 
 def test_too_big_to_ever_fit():
     engine, _, sched = make_engine(num_blocks=2)
-    engine.add_request("huge", list(range(100)), SamplingParams(max_tokens=1))
-    with pytest.raises(OutOfBlocks, match="huge"):
-        engine.step()
+    with pytest.raises(RequestTooLarge):  # since Week 7, rejected before it is ever queued
+        engine.add_request("huge", list(range(100)), SamplingParams(max_tokens=1))

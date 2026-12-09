@@ -46,6 +46,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--activation-reserve", default="256MiB", help="part of the cap kept for activations"
     )
+    ap.add_argument("--watermark", type=float, default=0.01, help="share of blocks kept free")
+    ap.add_argument("--max-model-len", type=int, default=None, help="prompt + output limit")
+    ap.add_argument("--max-waiting", type=int, default=None, help="queue length before 429")
     ap.add_argument("--tiny", action="store_true", help="tiny random model: for CI smoke tests")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
@@ -70,6 +73,9 @@ def server_config(args: argparse.Namespace, memory: dict | None = None) -> dict:
         "scheduler": args.scheduler,
         "max_num_seqs": args.max_num_seqs,
         "max_num_batched_tokens": args.max_num_batched_tokens,
+        "watermark": args.watermark,
+        "max_model_len": args.max_model_len,
+        "max_waiting": args.max_waiting,
         "memory": memory,  # the budget breakdown, for --runner paged only
     }
 
@@ -93,10 +99,18 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
             kv_budget_bytes=budget.kv_bytes,
             max_num_seqs=args.max_num_seqs,
             max_num_batched_tokens=args.max_num_batched_tokens,
+            watermark=args.watermark,
+            max_model_len=args.max_model_len,
+            max_waiting=args.max_waiting,
         )
     else:
-        runner = RUNNERS[args.runner](model)
-        engine = LLMEngine(runner, scheduler=make_scheduler(args), tokenizer=tokenizer)
+        engine = LLMEngine(
+            RUNNERS[args.runner](model),
+            scheduler=make_scheduler(args),
+            tokenizer=tokenizer,
+            max_model_len=args.max_model_len,
+            max_waiting=args.max_waiting,
+        )
     return create_app(
         AsyncEngine(engine, tokenizer),
         renderer=ChatRenderer(args.model),
