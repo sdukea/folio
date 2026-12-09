@@ -51,6 +51,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--kv-mode", default="paged", choices=["paged", "reserved"], help="see BlockManager"
     )
+    ap.add_argument("--kv-dtype", default="auto", choices=["auto", "int8"], help="KV precision")
     ap.add_argument("--max-waiting", type=int, default=None, help="queue length before 429")
     ap.add_argument("--tiny", action="store_true", help="tiny random model: for CI smoke tests")
     ap.add_argument("--host", default="127.0.0.1")
@@ -77,6 +78,7 @@ def server_config(args: argparse.Namespace, memory: dict | None = None) -> dict:
         "max_num_seqs": args.max_num_seqs,
         "max_num_batched_tokens": args.max_num_batched_tokens,
         "kv_mode": args.kv_mode,
+        "kv_dtype": args.kv_dtype,
         "watermark": args.watermark,
         "max_model_len": args.max_model_len,
         "max_waiting": args.max_waiting,
@@ -94,7 +96,7 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
         budget = MemoryBudget(
             parse_size(args.memory), weight_bytes(model), parse_size(args.activation_reserve)
         )
-        block_bytes = 16 * kv_bytes_per_token(model)
+        block_bytes = 16 * kv_bytes_per_token(model, args.kv_dtype)
         budget.check(1, block_bytes)  # fail at startup, not on the first request
         memory = budget.report(block_bytes)
         engine = build_paged_engine(
@@ -107,6 +109,7 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
             max_model_len=args.max_model_len,
             max_waiting=args.max_waiting,
             kv_mode=args.kv_mode,
+            kv_dtype=args.kv_dtype,
         )
     else:
         engine = LLMEngine(

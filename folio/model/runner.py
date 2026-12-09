@@ -6,7 +6,7 @@ import torch
 from torch.profiler import record_function
 
 from folio.cache.contiguous import ContiguousKVCache
-from folio.cache.paged import PagedKVPool
+from folio.cache.paged import Int8PagedKVPool, PagedKVPool
 from folio.cache.paged_store import PagedCacheStore, padded_tables, slot_mapping
 from folio.cache.store import SeqCacheStore
 from folio.engine.block_allocator import BlockAllocator
@@ -124,13 +124,19 @@ class PagedRunner:
         sampler: Sampler | None = None,
         seed: int | None = None,
         allocate: bool = True,
+        kv_dtype: str = "auto",
     ) -> None:
         self.model = model
         self.sampler = sampler or Sampler()
         weight = model.model.embed_tokens.weight
         self.device = weight.device
         c = model.cfg
-        self.pool = PagedKVPool(
+        if kv_dtype not in ("auto", "int8"):
+            raise ValueError(
+                f"kv_dtype must be 'auto' (the model's dtype) or 'int8', got {kv_dtype!r}"
+            )
+        pool_class = Int8PagedKVPool if kv_dtype == "int8" else PagedKVPool
+        self.pool = pool_class(
             c.num_hidden_layers, num_blocks, block_size, c.num_key_value_heads, c.head_dim,
             weight.dtype, weight.device,
         )  # fmt: skip

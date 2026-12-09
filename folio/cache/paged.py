@@ -75,6 +75,88 @@ class PagedKVPool:
         v = self.v[layer][block_table].reshape(-1, heads, head_dim)[:seq_len]
         return k, v
 
+    def gather_batch(
+        self, layer: int, tables: torch.Tensor, max_len: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Several sequences at once: tables int64 [N, max blocks] -> [N, max_len, Hkv, d]."""
+        _, _, _, heads, head_dim = self.k.shape
+        n = tables.shape[0]
+        k = self.k[layer][tables].reshape(n, -1, heads, head_dim)[:, :max_len]
+        v = self.v[layer][tables].reshape(n, -1, heads, head_dim)[:, :max_len]
+        return k, v
+
+
+class Int8PagedKVPool(PagedKVPool):
+    """The same pool with keys and values stored as int8, plus one FP16 scale per token & head.
+
+    Write: scale = max |x| over the head's 64 values / 127; store round(x / scale).
+    Read: x ~ stored * scale, in the model's dtype. The error per value is at most scale / 2.
+    Qwen: 6,144 int8 values + 96 FP16 scales = 6,336 B per token instead of 12,288 (1.94x).
+    """
+
+    def __init__(
+        self,
+        num_layers: int,
+        num_blocks: int,
+        block_size: int,
+        num_kv_heads: int,
+        head_dim: int,
+        dtype: torch.dtype = torch.float16,
+        device: str | torch.device = "cpu",
+    ) -> None:
+        shape = (num_layers, num_blocks, block_size, num_kv_heads, head_dim)
+        self.k = torch.zeros(shape, dtype=torch.int8, device=device)
+        self.v = torch.zeros(shape, dtype=torch.int8, device=device)
+        self.k_scale = torch.zeros(shape[:-1], dtype=torch.float16, device=device)
+        self.v_scale = torch.zeros(shape[:-1], dtype=torch.float16, device=device)
+        self.num_blocks, self.block_size = num_blocks, block_size
+        self.dtype = dtype  # what reads return: the model computes in this
+
+    @property
+    def bytes_per_block(self) -> int:
+        """int8 values plus FP16 scales, keys and values, every layer: 101,376 B for Qwen."""
+        values = 2 * self.k[:, 0].numel()  # one block in every layer, K and V
+        scales = 2 * self.k_scale[:, 0].numel() * self.k_scale.element_size()
+        return values + scales
+
+    def write(self, layer, k, v, slot_mapping, check: bool = False) -> None:
+        _, _, _, heads, head_dim = self.k.shape
+        for x, store, scales in ((k, self.k, self.k_scale), (v, self.v, self.v_scale)):
+            q, scale = quantize_int8(x)
+            store[layer].view(-1, heads, head_dim)[slot_mapping] = q
+            scales[layer].view(-1, heads)[slot_mapping] = scale
+
+    def gather(self, layer, block_table, seq_len):
+        _, _, _, heads, head_dim = self.k.shape
+        out = []
+        for store, scales in ((self.k, self.k_scale), (self.v, self.v_scale)):
+            q = store[layer][block_table].reshape(-1, heads, head_dim)[:seq_len]
+            s = scales[layer][block_table].reshape(-1, heads)[:seq_len]
+            out.append(dequantize_int8(q, s, self.dtype))
+        return out[0], out[1]
+
+    def gather_batch(self, layer, tables, max_len):
+        _, _, _, heads, head_dim = self.k.shape
+        n = tables.shape[0]
+        out = []
+        for store, scales in ((self.k, self.k_scale), (self.v, self.v_scale)):
+            q = store[layer][tables].reshape(n, -1, heads, head_dim)[:, :max_len]
+            s = scales[layer][tables].reshape(n, -1, heads)[:, :max_len]
+            out.append(dequantize_int8(q, s, self.dtype))
+        return out[0], out[1]
+
+
+def quantize_int8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Symmetric absmax quantization over the last dim: [..., d] -> int8 [..., d], scale [...]."""
+    scale = (x.abs().amax(dim=-1).float() / 127.0).clamp(min=1e-5)  # all-zero head: no 0/0
+    scale = scale.to(torch.float16).float()  # quantize with the scale exactly as it is stored
+    q = torch.round(x.float() / scale.unsqueeze(-1)).clamp(-127, 127).to(torch.int8)
+    return q, scale.to(torch.float16)
+
+
+def dequantize_int8(q: torch.Tensor, scale: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    return (q.float() * scale.float().unsqueeze(-1)).to(dtype)
+
 
 def slots_for(block_table: list[int], positions: list[int], block_size: int = 16) -> list[int]:
     """Where each position of a sequence lives in the pool, given the sequence's block table."""
