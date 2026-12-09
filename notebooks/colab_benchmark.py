@@ -12,6 +12,8 @@ SERVER_FLAGS = "--device cuda --runner batched --scheduler continuous --max-num-
 RATES = "0.5,1,2,4"
 N, REPEATS, TAG = 200, 3, "continuous-t4"
 DRIVE_DIR = "/content/drive/MyDrive/folio-results"
+MEMCAP = False  # True: also run the memory-cap experiment (cell 8), about 1 hour on a T4
+MEMCAP_CAPS, MEMCAP_TOKENS = ["1.5GiB", "2GiB", "3GiB"], (512, 512)  # (prompt, output)
 
 # %% 1. Check the GPU: official runs need a T4
 import os
@@ -83,10 +85,50 @@ with open(f"results/{TAG}-nvidia-smi.txt", "w") as f:
 with open(f"results/{TAG}-memory.json", "w") as f:
     f.write(urllib.request.urlopen("http://localhost:8000/v1/engine/memory").read().decode())
 
-# %% 7. Stop the server and copy everything one last time
+# %% 7. Stop the server
 server.terminate()
 server.wait()
 log.close()
+
+# %% 8. Memory-cap experiment: a fresh server per (cap, mode), so no state carries over
+if MEMCAP:
+    import json
+
+    from folio.bench.memcap import predict_max_users
+
+    for cap in MEMCAP_CAPS:
+        for mode in ("paged", "reserved"):
+            flags = (
+                f"--device cuda --runner paged --memory {cap} --kv-mode {mode}"
+                " --max-model-len 2048 --watermark 0 --max-num-seqs 256"
+            )
+            with open(f"results/server-{cap}-{mode}.log", "w") as mlog:
+                srv = subprocess.Popen(
+                    [sys.executable, "-m", "folio.server", *flags.split()],
+                    stdout=mlog,
+                    stderr=mlog,
+                )
+                for _ in range(180):  # wait until it answers, as in cell 4
+                    try:
+                        urllib.request.urlopen("http://localhost:8000/health", timeout=2)
+                        break
+                    except OSError:
+                        time.sleep(1)
+                config = json.load(urllib.request.urlopen("http://localhost:8000/v1/engine/config"))
+                blocks = config["memory"]["num_blocks"]
+                predicted = predict_max_users(blocks, sum(MEMCAP_TOKENS), mode, 2048)
+                p, o = MEMCAP_TOKENS
+                out = f"results/memcap/{cap}-{mode}"
+                print(sh(
+                    f"{sys.executable} -m folio.bench.memcap --predicted {predicted}"
+                    f" --prompt-tokens {p} --output-tokens {o} --out-dir {out}"
+                ))  # fmt: skip
+                srv.terminate()
+                srv.wait()
+            if DRIVE_DIR:
+                shutil.copytree("results", DRIVE_DIR, dirs_exist_ok=True)
+
+# %% 9. Copy everything one last time
 if DRIVE_DIR:
     shutil.copytree("results", DRIVE_DIR, dirs_exist_ok=True)
 print("done: commit results/ from Drive (or the Kaggle output) on a branch and open a PR")
