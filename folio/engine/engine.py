@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
+from folio.engine.blocks import num_blocks_for
 from folio.engine.detok import IncrementalDetokenizer
 from folio.engine.scheduler import FIFOScheduler, Scheduler
 from folio.engine.stop import StopChecker
@@ -12,6 +13,14 @@ from folio.engine.timeline import StepRecord
 from folio.interfaces import ModelRunner, RequestOutput, SamplingParams, Sequence, SequenceStatus
 
 REASONS = {SequenceStatus.FINISHED_STOPPED: "stop", SequenceStatus.FINISHED_LENGTH: "length"}
+
+
+class RequestTooLarge(ValueError):
+    """This request can never run here, however long it waits. The server answers HTTP 400."""
+
+
+class QueueFull(RuntimeError):
+    """Too many requests are already waiting. The server answers HTTP 429: try again soon."""
 
 
 def placeholder_detokenize(token_ids: list[int]) -> str:
@@ -30,8 +39,12 @@ class LLMEngine:
         scheduler: Scheduler | None = None,
         tokenizer=None,
         clock: Callable[[], float] = time.monotonic,
+        max_model_len: int | None = None,
+        max_waiting: int | None = None,
     ) -> None:
         self.runner = runner
+        self.max_model_len = max_model_len  # most tokens (prompt + output) one request may have
+        self.max_waiting = max_waiting  # longest waiting queue before new requests get 429
         self.clock = clock  # every timestamp comes from here, so tests can use a fake clock
         self.detokenize = detokenize or placeholder_detokenize
         self.tokenizer = tokenizer  # if given, real text is streamed instead of placeholders
@@ -50,6 +63,7 @@ class LLMEngine:
         params: SamplingParams,
         arrival_time: float | None = None,
     ) -> None:
+        self.check_request(len(prompt_token_ids), params)
         seq = Sequence(request_id, prompt_token_ids=list(prompt_token_ids), sampling_params=params)
         seq.arrival_time = self.clock() if arrival_time is None else arrival_time
         self.seqs[request_id] = seq
@@ -57,6 +71,31 @@ class LLMEngine:
         if self.tokenizer is not None:
             self._detoks[request_id] = IncrementalDetokenizer(self.tokenizer, seq.prompt_token_ids)
         self.scheduler.add(seq)
+
+    def check_request(self, prompt_len: int, params: SamplingParams) -> None:
+        """Raise RequestTooLarge if this request could never finish, even with the server idle."""
+        total = prompt_len + params.max_tokens
+        if self.max_model_len is not None and total > self.max_model_len:
+            raise RequestTooLarge(
+                f"{prompt_len} prompt + {params.max_tokens} max_tokens = {total} tokens; "
+                f"this server allows at most {self.max_model_len} (max_model_len)"
+            )
+        bm = getattr(self.scheduler, "block_manager", None)
+        if bm is None:
+            return  # memory is not limited
+        num_blocks, bs = bm.allocator.num_blocks, bm.block_size
+        admit_limit = num_blocks - bm.watermark_blocks  # admission keeps the watermark free
+        if num_blocks_for(prompt_len, bs) > admit_limit or num_blocks_for(total, bs) > num_blocks:
+            raise RequestTooLarge(
+                f"{total} tokens (prompt {prompt_len} + max_tokens {params.max_tokens}) don't fit "
+                f"the KV capacity of {num_blocks} blocks = {num_blocks * bs} tokens"
+            )
+
+    def check_queue(self, queued: int = 0) -> None:
+        """Raise QueueFull if max_waiting requests already wait (queued: added, not yet seen)."""
+        waiting = len(self.scheduler.waiting) + queued
+        if self.max_waiting is not None and waiting >= self.max_waiting:
+            raise QueueFull(f"{waiting} requests are already waiting (max_waiting)")
 
     def step(self) -> list[RequestOutput]:
         """Run one forward pass and return one output per request that moved."""

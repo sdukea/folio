@@ -27,6 +27,8 @@ def build_paged_engine(
     max_num_seqs: int = 8,
     max_num_batched_tokens: int = 4096,
     watermark: float = 0.01,
+    max_model_len: int | None = None,
+    max_waiting: int | None = None,
 ) -> LLMEngine:
     """The paged runner, Track B's block manager and the continuous scheduler, wired together.
 
@@ -42,4 +44,10 @@ def build_paged_engine(
     scheduler = ContinuousScheduler(
         max_num_seqs, max_num_batched_tokens, block_manager=block_manager
     )
-    return LLMEngine(runner, scheduler=scheduler, tokenizer=tokenizer)
+    return LLMEngine(
+        runner,
+        scheduler=scheduler,
+        tokenizer=tokenizer,
+        max_model_len=max_model_len,
+        max_waiting=max_waiting,
+    )

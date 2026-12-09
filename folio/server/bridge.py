@@ -39,7 +39,12 @@ class AsyncEngine:
         for cmd in self.pending:
             if cmd[0] == "add":
                 _, request_id, prompt_ids, params = cmd
-                self.engine.add_request(request_id, prompt_ids, params)
+                try:
+                    self.engine.add_request(request_id, prompt_ids, params)
+                except ValueError as exc:  # rejected: fail this request, keep serving the rest
+                    stream = self.streams.pop(request_id, None)
+                    if stream is not None:
+                        stream.fail(exc)
             else:  # ("abort", request_id)
                 self.engine.abort(cmd[1])
         self.pending.clear()
@@ -69,6 +74,18 @@ class AsyncEngine:
                 if out.finished:
                     stream.finish()
                     del self.streams[out.request_id]
+
+    def check(self, prompt: str, params: SamplingParams) -> None:
+        """Raise RequestTooLarge or QueueFull now, before the HTTP response starts.
+
+        Safe from a handler: it only reads the engine's settings and its queue length.
+        """
+        check_request = getattr(self.engine, "check_request", None)
+        if check_request is not None:
+            check_request(len(self.tokenizer.encode(prompt)), params)
+        check_queue = getattr(self.engine, "check_queue", None)
+        if check_queue is not None:
+            check_queue(queued=sum(1 for cmd in self.pending if cmd[0] == "add"))
 
     async def generate(
         self, request_id: str, prompt: str, params: SamplingParams
