@@ -15,3 +15,16 @@ measure that?". Laptop numbers are labelled informal; official ones come from th
 - Found that Qwen's key outlier channels caused all of INT8's quality loss, and fixed it with
   offline per-channel key calibration: perplexity change +3.9% → +0.1% (INT8) and
   +189% → +11.7% (INT4) on WikiText-2 (`results/quality.json`; laptop CPU, informal).
+
+## Engine (Track B)
+
+- Built a continuous-batching scheduler (Orca-style, iteration-level) with an explicit request
+  state machine; batched output equals sequential output on the real model (`tests/e2e/`).
+- Designed paged KV memory management: an all-or-nothing block allocator, per-sequence block
+  tables and a memory budget that turns `--memory 2GiB` into 4,531 blocks; never exceeds the
+  cap across 100 randomized workloads (`tests/engine/`).
+- Implemented admission control (HTTP 400 / 429) and preemption by recompute, and measured its
+  cost: 23% of processed tokens recomputed when the pool is a third too small (laptop, informal).
+- Added FCFS and shortest-prompt-first-with-aging queue policies and evaluated them on the real
+  scheduler in virtual time: at 3 requests/s TTFT-SLO attainment rose from 0.27 to 0.71
+  (`results/policies-sim.json`, simulated).

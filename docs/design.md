@@ -158,7 +158,8 @@ exceed its cap however many requests arrive.
 
 - **Never fits** (prompt + max_tokens needs more blocks than the pool has, or exceeds
   `--max-model-len`): rejected at once with HTTP 400. Waiting would never help.
-- **Fits, but not now:** waits in FIFO order. Nobody overtakes the head of the queue.
+- **Fits, but not now:** waits in queue order (arrival order by default; see "Queue policies").
+  Nobody overtakes the head of the queue.
 - **Queue full** (`--max-waiting`): HTTP 429 with `Retry-After`, so clients back off.
 - A **watermark** (1% of blocks) stays free at admission, so running requests can still grow.
 
@@ -281,3 +282,49 @@ extra work and we claim no speed-up (we did not measure one). The win is
 capacity: under the same 1 GiB of KV, 165 users (INT8) or 303 (INT4) instead of 85, with
 1,024-token requests. Dequantizing inside attention is on the backlog
 ([future-work.md](future-work.md)).
+
+## Queue policies (Track B)
+
+### Who goes first when not everyone can run
+
+`ContinuousScheduler` takes a `queue_policy` (`folio/engine/policy.py`, `--queue-policy`).
+Before each step it reorders the waiting queue; admission is unchanged, so the memory
+guarantees above still hold.
+
+- **FCFS:** arrival order. Fair, but one long prompt at the head delays every short request
+  behind it (head-of-line blocking).
+- **SJF + aging:** shortest prompt first, `priority = prompt_tokens - aging × seconds_waited`.
+  The prompt is the only length known on arrival, and it sets the prefill's cost. Aging (100
+  tokens per second by default) guarantees a long prompt eventually starts: a 2,000-token prompt
+  that has waited 19.5 s ranks with a 50-token newcomer. Preempted sequences always go first.
+
+### How it was measured: the real scheduler in virtual time
+
+`folio/bench/policy_sim.py` runs the real `ContinuousScheduler` and `BlockManager` with a fake
+runner that advances a virtual clock by a cost model (prefill 20 ms + 0.2 ms per prompt token,
+decode 30 ms per step). 500 requests, 80% short prompts (50–200 tokens) and 20% long
+(1,000–3,000), Poisson arrivals; the scheduler, engine and clock are the production code.
+Capacity is about 4.8 requests per second with this mix. The T4 measures the same comparison
+with real timings (notebook cell 11, `--from-sweeps`).
+
+| Rate | TTFT ≤ 1 s, FCFS | TTFT ≤ 1 s, SJF | Long prompts' TTFT p99, FCFS → SJF |
+|---|---:|---:|---|
+| 1 req/s | 1.00 | 1.00 | 1.0 s → 1.0 s |
+| 2.5 req/s | 0.81 | 0.89 | 3.1 s → 9.2 s |
+| 3 req/s | 0.27 | 0.71 | 9.3 s → 19.9 s |
+
+### Decision
+
+**FCFS stays the default.** SJF only matters near capacity, where it keeps more short requests
+inside the SLO by making the long ones wait about twice as long. That trade is right when
+most requests are short and interactive (chat) and wrong when long requests are the important
+ones (summarizing documents), so it is a flag, not the default.
+
+### Alternatives we rejected
+
+- **SJF on predicted output length.** Better in principle (the answer is most of a request's
+  cost), but needs a length predictor we could not validate in time. On the backlog.
+- **Strict priority classes.** Needs clients to label requests; the OpenAI API has no field for it.
+- **SJF without aging.** Under a steady stream of short requests a long prompt never starts
+  (`test_aging_prevents_starvation` checks both cases); aging bounds its wait to roughly
+  its prompt length ÷ the aging rate, plus the time to drain what is already running.
