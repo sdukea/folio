@@ -49,6 +49,8 @@ class LLMEngine:
         self.detokenize = detokenize or placeholder_detokenize
         self.tokenizer = tokenizer  # if given, real text is streamed instead of placeholders
         self.scheduler = scheduler or FIFOScheduler()
+        if hasattr(self.scheduler, "clock"):  # one clock for arrivals and the queue policy
+            self.scheduler.clock = clock
         self.seqs: dict[str, Sequence] = {}
         self._aborted: list[Sequence] = []  # final outputs to report on the next step
         self._stops: dict[str, StopChecker] = {}

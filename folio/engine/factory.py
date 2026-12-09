@@ -5,6 +5,7 @@ from __future__ import annotations
 from folio.engine.block_manager import BlockManager
 from folio.engine.blocks import BLOCK_SIZE
 from folio.engine.engine import LLMEngine
+from folio.engine.policy import FCFS, SJF
 from folio.engine.scheduler import ContinuousScheduler
 from folio.model.qwen2 import Qwen2ForCausalLM
 from folio.model.runner import PagedRunner
@@ -36,6 +37,7 @@ def build_paged_engine(
     max_waiting: int | None = None,
     kv_mode: str = "paged",
     kv_dtype: str = "auto",
+    queue_policy: FCFS | SJF | None = None,
 ) -> LLMEngine:
     """The paged runner, Track B's block manager and the continuous scheduler, wired together.
 
@@ -53,7 +55,7 @@ def build_paged_engine(
     assert runner.pool.num_blocks == block_manager.allocator.num_blocks
     assert runner.pool.bytes_per_block == block_size * per_token  # the pool costs what we planned
     scheduler = ContinuousScheduler(
-        max_num_seqs, max_num_batched_tokens, block_manager=block_manager
+        max_num_seqs, max_num_batched_tokens, block_manager=block_manager, queue_policy=queue_policy
     )
     return LLMEngine(
         runner,

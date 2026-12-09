@@ -12,6 +12,7 @@ from transformers import AutoTokenizer
 from folio.engine.budget import MemoryBudget, parse_size, weight_bytes
 from folio.engine.engine import LLMEngine
 from folio.engine.factory import build_paged_engine, kv_bytes_per_token
+from folio.engine.policy import make_policy
 from folio.engine.scheduler import (
     ContinuousScheduler,
     FIFOScheduler,
@@ -40,6 +41,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--device", default="cpu", help="cpu, mps or cuda")
     ap.add_argument("--runner", default="cached", choices=sorted(RUNNERS))
     ap.add_argument("--scheduler", default="continuous", choices=["fifo", "static", "continuous"])
+    ap.add_argument(
+        "--queue-policy", default="fcfs", choices=["fcfs", "sjf"], help="who starts first"
+    )
+    ap.add_argument(
+        "--aging", type=float, default=100.0, help="SJF aging, prompt tokens per second"
+    )
     ap.add_argument("--max-num-seqs", type=int, default=8, help="requests running at once")
     ap.add_argument("--max-num-batched-tokens", type=int, default=4096, help="tokens per step")
     ap.add_argument("--memory", default="2GiB", help="memory cap for --runner paged, e.g. 2GiB")
@@ -64,7 +71,11 @@ def make_scheduler(args: argparse.Namespace) -> Scheduler:
         return FIFOScheduler()
     if args.scheduler == "static":
         return StaticBatchScheduler(args.max_num_seqs, args.max_num_batched_tokens)
-    return ContinuousScheduler(args.max_num_seqs, args.max_num_batched_tokens)
+    return ContinuousScheduler(
+        args.max_num_seqs,
+        args.max_num_batched_tokens,
+        queue_policy=make_policy(args.queue_policy, args.aging),
+    )
 
 
 def server_config(args: argparse.Namespace, memory: dict | None = None) -> dict:
@@ -75,6 +86,8 @@ def server_config(args: argparse.Namespace, memory: dict | None = None) -> dict:
         "dtype": "float32" if args.device == "cpu" else "float16",
         "runner": args.runner,
         "scheduler": args.scheduler,
+        "queue_policy": args.queue_policy,
+        "aging": args.aging if args.queue_policy == "sjf" else None,
         "max_num_seqs": args.max_num_seqs,
         "max_num_batched_tokens": args.max_num_batched_tokens,
         "kv_mode": args.kv_mode,
@@ -110,6 +123,7 @@ def build_real_app(args: argparse.Namespace) -> FastAPI:
             max_waiting=args.max_waiting,
             kv_mode=args.kv_mode,
             kv_dtype=args.kv_dtype,
+            queue_policy=make_policy(args.queue_policy, args.aging),
         )
     else:
         engine = LLMEngine(

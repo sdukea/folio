@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections import deque
+from collections.abc import Callable
 from typing import Protocol
 
 from folio.engine.block_manager import BlockManager, OutOfBlocks
+from folio.engine.policy import FCFS, SJF
 from folio.interfaces import SchedulerOutput, Sequence, SequenceStatus
 
 log = logging.getLogger("folio.scheduler")
@@ -128,6 +131,9 @@ class ContinuousScheduler:
 
     With a block_manager, requests also need KV blocks: a newcomer starts only if its prompt's
     blocks fit, and every decode step first makes sure each running sequence has room.
+
+    queue_policy decides who is first in the waiting queue: FCFS (arrival order, the default)
+    or SJF (shortest prompt first, with aging). See folio/engine/policy.py.
     """
 
     def __init__(
@@ -137,6 +143,8 @@ class ContinuousScheduler:
         policy: str = "prefill_first",
         max_wait_steps: int = 32,
         block_manager: BlockManager | None = None,
+        queue_policy: FCFS | SJF | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if policy not in ("prefill_first", "decode_first"):
             raise ValueError(f"unknown policy {policy!r}")
@@ -146,6 +154,8 @@ class ContinuousScheduler:
         self.max_wait_steps = max_wait_steps  # decode-first never makes a newcomer wait longer
         self._head_wait = 0  # decode steps the first waiting request has waited with a slot free
         self.block_manager = block_manager  # None: memory is not limited (Weeks 3-5)
+        self.queue_policy = queue_policy or FCFS()
+        self.clock = clock  # the engine replaces it with its own, so ages match arrival times
         self.waiting: deque[Sequence] = deque()
         self.running: list[Sequence] = []
         self.capacity_slot_steps = 0
@@ -172,6 +182,8 @@ class ContinuousScheduler:
             self._warned = False  # calm again: warn next time it happens
 
     def schedule(self) -> SchedulerOutput | None:
+        if len(self.waiting) > 1 and not isinstance(self.queue_policy, FCFS):
+            self.waiting = deque(self.queue_policy.order(self.waiting, self.clock()))
         free = self.max_num_seqs - len(self.running)
         if self._should_admit(free):
             out = self._admit(free)
@@ -216,7 +228,7 @@ class ContinuousScheduler:
                 break  # the first one always fits, so a long prompt can't wait forever
             if self.block_manager is not None:
                 if not self.block_manager.can_allocate(self.waiting[0]):
-                    break  # first come, first served: nobody overtakes the head of the queue
+                    break  # nobody overtakes the head of the queue (whoever the policy put there)
                 self.block_manager.allocate(self.waiting[0])
             seq = self.waiting.popleft()
             seq.set_status(SequenceStatus.RUNNING)
