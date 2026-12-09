@@ -23,6 +23,7 @@ KEYS = {
     "last_batch_size",
     "last_step_s",
     "preemptions",
+    "recomputed_tokens",
 }
 
 

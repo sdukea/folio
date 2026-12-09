@@ -143,6 +143,53 @@ Where the analogy ends: there is no hardware doing the translation (Folio comput
 token's slot itself, `slot = table[pos // 16] * 16 + pos % 16`), every block is the same size
 so there is no fragmentation between blocks, and a sequence only ever grows at its end.
 
+## Memory management
+
+### From a cap to blocks
+
+`--memory` is the whole budget. Weights (988 MB for Qwen in FP16) and an activation reserve
+(256 MiB by default) come off the top; what is left becomes the paged pool, rounded down to
+whole 16-token blocks (`folio/engine/budget.py`). At `--memory 2GiB` that is 4,531 blocks,
+72,496 tokens. The pool is allocated once at startup and never grows, so the server can't
+exceed its cap however many requests arrive.
+
+### Who may start
+
+- **Never fits** (prompt + max_tokens needs more blocks than the pool has, or exceeds
+  `--max-model-len`): rejected at once with HTTP 400. Waiting would never help.
+- **Fits, but not now:** waits in FIFO order. Nobody overtakes the head of the queue.
+- **Queue full** (`--max-waiting`): HTTP 429 with `Retry-After`, so clients back off.
+- A **watermark** (1% of blocks) stays free at admission, so running requests can still grow.
+
+### When memory runs out mid-decode: preemption by recompute
+
+Every decode step, each running sequence (oldest first) needs room for its next token. If no
+block is free, the **newest** running sequence is preempted: its blocks are freed and it goes
+to the **front** of the waiting queue. When it is readmitted, its prompt and every token it
+already generated are prefilled again, rebuilding its KV in one step. Its output so far is
+kept, so the client never sees a repeated token.
+
+**Why the newest:** it has done the least work, so recomputing it is cheapest, and the oldest
+requests (closest to finishing) keep going.
+
+**Why recompute and not swap:** swapping copies a victim's KV to CPU memory and back. For
+Qwen that is 12 KiB per token each way; a 1,000-token sequence is 12 MB. Recompute redoes a
+prefill, which is fast on a GPU because it processes all tokens in parallel. vLLM made the
+same choice by default for the same reason. Swap would also need a second, CPU-side memory
+budget, and on an edge device the CPU memory *is* the cap.
+
+**Measured cost** (Apple laptop CPU, float32, informal: 8 requests of 200 prompt + 150 output
+tokens, needing 176 blocks in total):
+
+| KV pool | preemptions | recomputed tokens | share of processed tokens | wall time |
+|---|---|---|---|---|
+| 400 blocks (fits) | 0 | 0 | 0% | 12.8 s |
+| 120 blocks | 3 | 835 | 23% | 20.0 s |
+
+Preemption keeps the server inside its cap and every request correct, but it is not free:
+here a quarter of the model's work was recomputation. The scheduler logs a warning when
+preemptions pile up (more than 10 in 50 steps), which means the cap is too small for the load.
+
 ## Profiling findings
 
 **Setup:** Apple laptop CPU, float32, paged engine, 12 sequences decoding together, 300-token

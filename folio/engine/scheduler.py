@@ -259,6 +259,7 @@ class ContinuousScheduler:
         self.block_manager.free(seq)
         seq.set_status(SequenceStatus.PREEMPTED)
         seq.num_preemptions += 1
+        seq.recomputed_tokens += seq.num_tokens  # all of them are prefilled again on resume
         self.waiting.appendleft(seq)
 
     def finish(self, seq: Sequence) -> None:

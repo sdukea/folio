@@ -89,6 +89,7 @@ class Sequence:
     token_times: list[float] = field(default_factory=list)  # when each output token was made
     finish_time: float | None = None
     num_preemptions: int = 0
+    recomputed_tokens: int = 0  # tokens prefilled again because a preemption dropped their KV
     ttft_slo_s: float | None = None  # latency targets used by Week 9's scheduling policies
     tpot_slo_s: float | None = None
 
