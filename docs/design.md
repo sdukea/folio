@@ -142,3 +142,20 @@ makes the same comparison):
 Where the analogy ends: there is no hardware doing the translation (Folio computes each
 token's slot itself, `slot = table[pos // 16] * 16 + pos % 16`), every block is the same size
 so there is no fragmentation between blocks, and a sequence only ever grows at its end.
+
+## Profiling findings
+
+**Setup:** Apple laptop CPU, float32, paged engine, 12 sequences decoding together, 300-token
+prompts, after 10 warm-up decode steps; 5 steps profiled with `scripts/profile_decode.py`.
+One decode step took about 136 ms. These are informal laptop numbers; the official
+ones come from the T4.
+
+| # | Hotspot | Share of the step | Why | Essential? |
+|---|---|---|---|---|
+| 1 | `aten::mm` / `addmm` (the linear layers) | ~44% self | Every weight is read once per step: this is the real work of decoding | Yes |
+| 2 | `folio.repeat_kv` (`repeat_interleave` → `copy_`) | ~20% total | Copies each sequence's 2 KV heads 7 times so 14 query heads can use them | No: SDPA can broadcast KV heads itself |
+| 3 | `folio.kv_read` (`index` + `copy_`) | ~15% total | Gathers one sequence's blocks at a time: 24 layers × 12 sequences = 288 small gathers per step | Partly: one batched gather would do |
+
+`folio.decode_sdpa` adds another ~12%: 288 tiny attention calls per step instead of 24.
+Together, the per-sequence decode loop (2 + 3 + SDPA) is about 47% of the step, more than the
+weights. **The fix (A-W7-D4):** one batched decode attention per layer.

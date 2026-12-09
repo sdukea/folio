@@ -5,6 +5,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.profiler import record_function
 
 from folio.cache.contiguous import ContiguousKVCache
 from folio.cache.store import SeqCacheStore
@@ -111,7 +112,8 @@ class Qwen2Attention(nn.Module):
         v = self.v_proj(x).view(total, self.hkv, self.d)
         q, k = apply_rotary(q, k, cos, sin)  # cos/sin follow each token's own position
         if store is not None:
-            store.write(layer_idx, k, v, meta, request_ids)
+            with record_function("folio.kv_write"):
+                store.write(layer_idx, k, v, meta, request_ids)
         if meta.is_prefill:
             k = repeat_kv(k, self.hq // self.hkv)
             v = repeat_kv(v, self.hq // self.hkv)
@@ -133,11 +135,14 @@ class Qwen2Attention(nn.Module):
         outs = []
         for i, rid in enumerate(request_ids):
             length = int(meta.seq_lens[i])
-            k, v = store.read(layer_idx, rid, length)  # every key so far, including the new one
-            k = repeat_kv(k, self.hq // self.hkv)
-            v = repeat_kv(v, self.hq // self.hkv)
+            with record_function("folio.kv_read"):
+                k, v = store.read(layer_idx, rid, length)  # every key so far, with the new one
+            with record_function("folio.repeat_kv"):
+                k = repeat_kv(k, self.hq // self.hkv)
+                v = repeat_kv(v, self.hq // self.hkv)
             see_all = torch.zeros(1, length, dtype=torch.bool, device=q.device)  # nothing blocked
-            outs.append(self._sdpa(q[i : i + 1], k, v, see_all))
+            with record_function("folio.decode_sdpa"):
+                outs.append(self._sdpa(q[i : i + 1], k, v, see_all))
         return torch.cat(outs)
 
     @staticmethod
