@@ -220,9 +220,11 @@ def build_day(repo: Path, sha: str | None, c: dict, old: dict | None) -> dict:
             md = old["explainer"] if old.get("format") != 2 else next(
                 st["md"] for st in old["steps"] if st["key"] == "understand")
         for old_text, new_text in c.get("understand_fix", []):  # small corrections to reused text
+            if new_text in md:  # already applied on an earlier build (new_text may contain old_text)
+                continue
             if old_text in md:
                 md = md.replace(old_text, new_text)
-            elif new_text not in md:  # already applied on an earlier build: fine
+            else:
                 raise SystemExit(f"{did}: understand_fix text not found: {old_text[:60]!r}")
         steps.append({"key": "understand", "title": "Understand the idea", "minutes": c["understand_min"], "md": md})
     if c.get("read"):
