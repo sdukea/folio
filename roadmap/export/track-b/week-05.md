@@ -1442,7 +1442,7 @@ from fastapi import FastAPI, HTTPException
 
 - `HTTPException` sends an error status.
 
-**2. `GET /v1/engine/stats`** (lines 71–76)
+**2. `GET /v1/engine/stats`** (lines 72–77)
 
 ```python
     @app.get("/v1/engine/stats")
@@ -1619,10 +1619,19 @@ You should see:
 
 **2. Watch it live**
 
-Start the server in one terminal; in another, run the curl while a benchmark is running (use `cuda` on Colab or `cpu` elsewhere).
+Start the server in one terminal; in another, run the curl while a benchmark is running (use `cuda` on Colab or with an NVIDIA GPU, `cpu` elsewhere).
+
+Mac:
 
 ```bash
 python -m folio.server --device mps --runner cached
+curl -s localhost:8000/v1/engine/stats
+```
+
+Windows (Git Bash):
+
+```bash
+python -m folio.server --device cpu --runner cached
 curl -s localhost:8000/v1/engine/stats
 ```
 

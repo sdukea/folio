@@ -1994,7 +1994,7 @@ git push -u origin b/w8d4-work
 Opens a PR into `main`. GitHub asks your reviewer (Developer C) automatically from CODEOWNERS, and CI starts.
 
 ```bash
-gh pr create --title "docs: queue policies in design.md (simulation, decision, rejected options) and Track B resume bullets (B-W8-D4)" --body "Adds Track B's queue-policy section to docs/design.md (context, evidence, decision, rejected alternatives), updates "Who may start", and adds Track B's resume bullets."
+gh pr create --title "docs: queue policies in design.md (simulation, decision, rejected options) and Track B resume bullets (B-W8-D4)" --body "Adds Track B's queue-policy section to docs/design.md (context, evidence, decision, rejected alternatives), updates the Who may start section, and adds Track B's resume bullets."
 ```
 
 You should see:

@@ -102,7 +102,27 @@ On an Apple laptop GPU, TPOT is about 14 ms with the cache and about 61 ms witho
 
 **Why Folio exists.** `generate()` serves one request at a time. Folio's job is to serve many at once: running their decode steps together and fitting all their KV caches into a fixed amount of memory."""
 
-CLONE = [
+TOOLS = [
+    {"title": "Install the tools (once per laptop)",
+     "cmd": "brew install git gh uv",
+     "cmd_windows": "winget install --id Git.Git -e\nwinget install --id GitHub.cli -e\n"
+                    "winget install --id astral-sh.uv -e\nwinget install --id Microsoft.VCRedist.2015+.x64 -e\n"
+                    "setx PYTHONUTF8 1",
+     "shell_windows": "PowerShell",
+     "explain": "Git, the GitHub CLI (`gh`) and [uv](https://docs.astral.sh/uv/), a fast Python installer. Skip any you "
+                "already have. The Mac command needs [Homebrew](https://brew.sh). On Windows, the fourth line installs "
+                "the Microsoft C++ libraries PyTorch needs, and the last makes Python read and write files as UTF-8, "
+                "as it does on a Mac. This is the only step that uses PowerShell."},
+    {"title": "Windows only: use Git Bash as your terminal",
+     "explain": "Git Bash comes with Git and runs the same commands as a Mac terminal, so every page works for all "
+                "three of you. Close and reopen VS Code, then: **Command Palette → Terminal: Select Default Profile → "
+                "Git Bash**, and open a new terminal. In Settings, search for `files.eol` and choose `\\n`, so new "
+                "files get the same line endings as on a Mac. Use Git Bash for every command from here on."},
+    {"title": "Log in to GitHub (once per laptop)", "cmd": "gh auth login",
+     "explain": "Choose GitHub.com, HTTPS and **Login with a web browser**. This lets `git push` and `gh pr create` "
+                "work from your terminal."},
+]
+CLONE = TOOLS + [
     {"title": "Clone the repository", "cmd": "git clone https://github.com/sdukea/folio.git\ncd folio",
      "explain": "Downloads the project and moves into its folder. In VS Code you can also use **Command Palette → Git: Clone**.",
      "expect": "Cloning into 'folio'..."},
@@ -122,7 +142,7 @@ EARLY_ENV = {
     "title": "Create a Python environment",
     "cmd": "uv venv --python 3.12 .venv\nsource .venv/bin/activate\nuv pip install torch transformers numpy pyarrow",
     "explain": "Makes a private Python 3.12 environment in `.venv` and installs what today's script needs. "
-               "On Windows, activate with `.venv\\Scripts\\activate`. From tomorrow, C's `pyproject.toml` "
+               "`activate` applies to one terminal: run that line again in every new one. From tomorrow, C's `pyproject.toml` "
                "installs everything with one command.",
     "expect": "Installed ... packages",
 }
@@ -137,7 +157,7 @@ INSTALL = {
     "title": "Install the project",
     "cmd": 'source .venv/bin/activate\nuv pip install -e ".[dev]"',
     "explain": "Installs Folio and its tools from `pyproject.toml`. `-e` (editable) means your code changes take "
-               "effect without reinstalling. Run this whenever `pyproject.toml` changes.",
+               "effect without reinstalling. The `activate` line is needed in every new terminal. Run the install again whenever `pyproject.toml` changes.",
     "expect": "Installed ... packages",
 }
 CI_CHECKS = {
@@ -154,8 +174,7 @@ DAYS = [
         "id": "C-W1-D1", "title": "Tokens, and the project skeleton everyone builds on",
         "branch": "c/w1d1-skeleton", "time": {"learn_min": 23, "build_min": 35},
         "goal": "Create `pyproject.toml`, the `folio` package folders and a first test, so A and B can install the project tomorrow.",
-        "before": ["Nothing to wait for: today you lay the foundation the other two tracks build on.",
-                   "Install [uv](https://docs.astral.sh/uv/) (a fast Python installer) if you don't have it."],
+        "before": ["Nothing to wait for: today you lay the foundation the other two tracks build on."],
         "start": CLONE + [branch_cmd("c/w1d1-skeleton")],
         "understand": U1, "understand_min": 8, "read": "reuse",
         "code_min": 15, "test_min": 12, "ship_min": 8,
@@ -433,7 +452,7 @@ DAYS += [
                 (None, None, "The whole file", [
                     "For Python files, ruff is the formatter, and VS Code formats on every save and sorts imports. You'll never hand-format code.",
                     "The two `python.testing` lines turn on VS Code's test panel for the `tests/` folder.",
-                    "`defaultInterpreterPath` points VS Code at the project's `.venv`, so it finds the installed packages."]),
+                    "`defaultInterpreterPath` points VS Code at the project's `.venv`, so it finds the installed packages. On Windows that path is different: run **Command Palette → Python: Select Interpreter** once and pick `.venv`."]),
             ]},
             ".vscode/extensions.json": {"purpose": "Recommended extensions: VS Code offers to install them when someone opens the project.", "chunks": [
                 (None, None, "The whole file", ["Python and Pylance (language support), Ruff, Jupyter (notebooks for Colab work), GitLens (who changed what), GitHub Pull Requests (review in the editor) and TOML support."]),
@@ -457,7 +476,7 @@ DAYS += [
                     "`interfaces.py` lists all three developers: a change to the shared contract needs everyone."]),
             ]},
             "CONTRIBUTING.md": {"purpose": "One page explaining how to set up and how to work, for teammates and anyone who finds the repo.", "chunks": [
-                ("# Contributing", None, "Setup", ["The four commands a new laptop needs. The `bash` code fence makes GitHub show them as a copyable block."]),
+                ("# Contributing", None, "Setup", ["The four commands a new laptop needs. The `bash` code fence makes GitHub show them as a copyable block. In Git Bash on Windows, the second line is `source .venv/Scripts/activate`."]),
                 ("## Every day", None, "The daily flow", ["The same branch, check, commit, PR, merge loop every day card walks you through."]),
                 ("## Tests", None, "Where tests run", ["What each marker means, matching yesterday's settings."]),
                 ("## Data", None, "Data", ["Reminds everyone that data and weights are downloaded by script and never committed."]),

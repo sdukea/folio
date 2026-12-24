@@ -36,6 +36,7 @@
       "type": "object", "required": ["title", "explain"], "additionalProperties": false,
       "properties": {
         "title": { "type": "string" }, "cmd": { "type": "string" },
+        "cmd_windows": { "type": "string" }, "shell_windows": { "type": "string" },
         "explain": { "type": "string" }, "expect": { "type": "string" }
       }
     },

@@ -1045,7 +1045,7 @@ The config endpoint.
 
 - Optional, so tests and the fake server still work.
 
-**2. `GET /v1/engine/config`** (lines 71–74)
+**2. `GET /v1/engine/config`** (lines 72–75)
 
 ```python
     @app.get("/v1/engine/config")
@@ -1183,10 +1183,18 @@ You should see:
 
 **2. Start the server with static batching**
 
-Use `cuda` on Colab or `cpu` elsewhere. Leave it running.
+Use `cuda` on Colab or with an NVIDIA GPU, `cpu` elsewhere. Leave it running.
+
+Mac:
 
 ```bash
 python -m folio.server --device mps --runner cached --scheduler static --max-num-seqs 4
+```
+
+Windows (Git Bash):
+
+```bash
+python -m folio.server --device cpu --runner cached --scheduler static --max-num-seqs 4
 ```
 
 You should see:
@@ -1213,8 +1221,17 @@ wrote results/sweep-static/index.json
 
 Stop the first server (Ctrl-C), start this one, then sweep. Same workload, only the scheduler differs.
 
+Mac:
+
 ```bash
 python -m folio.server --device mps --runner cached --scheduler continuous --max-num-seqs 4
+python -m folio.bench.sweep --tag continuous --rates 0.5,1,2 --n 12
+```
+
+Windows (Git Bash):
+
+```bash
+python -m folio.server --device cpu --runner cached --scheduler continuous --max-num-seqs 4
 python -m folio.bench.sweep --tag continuous --rates 0.5,1,2 --n 12
 ```
 

@@ -68,7 +68,7 @@ TERM_RE = re.compile(r"\[\[([a-z0-9-]+)(?:\|[^\]]+)?\]\]")
 DAY_RE = re.compile(r"\[day:([ABC]-W\d+-D\d)\]")
 
 
-CODE_KEYS = {"code", "full", "cmd", "expect"}  # shown verbatim, never parsed for links
+CODE_KEYS = {"code", "full", "cmd", "cmd_windows", "expect"}  # shown verbatim, never parsed for links
 
 
 def walk_strings(obj):
@@ -97,6 +97,13 @@ for g in docs["glossary.json"]["terms"]:
         errors.append(f"glossary {g['slug']}: first-appears day {g['first']} doesn't exist")
 
 ready = [d for d in days.values() if d["status"] == "ready"]
+MAC_ONLY = re.compile(r"\.venv/bin/|--device mps|^(?:brew|open|pbcopy|lsof)\b", re.M)
+for d in ready:  # two of the three developers use Windows laptops
+    for c in d["start"] + [c for st in d["steps"] for k in ("prep", "run", "commands") for c in st.get(k, [])]:
+        if MAC_ONLY.search(c.get("cmd", "")) and "cmd_windows" not in c:
+            errors.append(f"{d['id']}: Mac-only command without a Windows version: {c['title']}")
+        if MAC_ONLY.search(c.get("cmd_windows", "")):
+            errors.append(f"{d['id']}: the Windows version of {c['title']!r} is Mac-only")
 for d in ready:
     mins = sum(st["minutes"] for st in d["steps"])
     if mins > 60:

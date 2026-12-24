@@ -1,0 +1,2 @@
+# Same line endings on every laptop: Windows would otherwise turn them into CRLF, which breaks .sh files.
+* text=auto eol=lf

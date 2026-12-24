@@ -14,7 +14,39 @@ Week 1, day 1 · Must · learn 23 min, build 30 min
 
 - Nothing from the other tracks today.
 
-**1. Clone the repository**
+**1. Install the tools (once per laptop)**
+
+Git, the GitHub CLI (`gh`) and [uv](https://docs.astral.sh/uv/), a fast Python installer. Skip any you already have. The Mac command needs [Homebrew](https://brew.sh). On Windows, the fourth line installs the Microsoft C++ libraries PyTorch needs, and the last makes Python read and write files as UTF-8, as it does on a Mac. This is the only step that uses PowerShell.
+
+Mac:
+
+```bash
+brew install git gh uv
+```
+
+Windows (PowerShell):
+
+```bash
+winget install --id Git.Git -e
+winget install --id GitHub.cli -e
+winget install --id astral-sh.uv -e
+winget install --id Microsoft.VCRedist.2015+.x64 -e
+setx PYTHONUTF8 1
+```
+
+**2. Windows only: use Git Bash as your terminal**
+
+Git Bash comes with Git and runs the same commands as a Mac terminal, so every page works for all three of you. Close and reopen VS Code, then: **Command Palette → Terminal: Select Default Profile → Git Bash**, and open a new terminal. In Settings, search for `files.eol` and choose `\n`, so new files get the same line endings as on a Mac. Use Git Bash for every command from here on.
+
+**3. Log in to GitHub (once per laptop)**
+
+Choose GitHub.com, HTTPS and **Login with a web browser**. This lets `git push` and `gh pr create` work from your terminal.
+
+```bash
+gh auth login
+```
+
+**4. Clone the repository**
 
 Downloads the project and moves into its folder. In VS Code you can also use **Command Palette → Git: Clone**.
 
@@ -29,7 +61,7 @@ You should see:
 Cloning into 'folio'...
 ```
 
-**2. Tell Git who you are (once per laptop)**
+**5. Tell Git who you are (once per laptop)**
 
 Every commit records an author. Use the email of your GitHub account, so GitHub links commits to you.
 
@@ -38,7 +70,7 @@ git config --global user.name "Your Name"
 git config --global user.email "you@example.com"
 ```
 
-**3. Create today's branch**
+**6. Create today's branch**
 
 Makes a new branch for today's work, so `main` stays clean until your PR is reviewed.
 
@@ -88,11 +120,21 @@ Look for:
 
 **1. Create a Python environment**
 
-Makes a private Python 3.12 environment in `.venv` and installs what today's script needs. On Windows, activate with `.venv\Scripts\activate`. From tomorrow, C's `pyproject.toml` installs everything with one command.
+Makes a private Python 3.12 environment in `.venv` and installs what today's script needs. `activate` applies to one terminal: run that line again in every new one. From tomorrow, C's `pyproject.toml` installs everything with one command.
+
+Mac:
 
 ```bash
 uv venv --python 3.12 .venv
 source .venv/bin/activate
+uv pip install torch transformers numpy pyarrow
+```
+
+Windows (Git Bash):
+
+```bash
+uv venv --python 3.12 .venv
+source .venv/Scripts/activate
 uv pip install torch transformers numpy pyarrow
 ```
 
@@ -386,10 +428,19 @@ Look for:
 
 **1. Install the project**
 
-Installs Folio and its tools from `pyproject.toml`. `-e` (editable) means your code changes take effect without reinstalling. Run this whenever `pyproject.toml` changes.
+Installs Folio and its tools from `pyproject.toml`. `-e` (editable) means your code changes take effect without reinstalling. The `activate` line is needed in every new terminal. Run the install again whenever `pyproject.toml` changes.
+
+Mac:
 
 ```bash
 source .venv/bin/activate
+uv pip install -e ".[dev]"
+```
+
+Windows (Git Bash):
+
+```bash
+source .venv/Scripts/activate
 uv pip install -e ".[dev]"
 ```
 

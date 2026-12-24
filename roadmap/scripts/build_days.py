@@ -26,6 +26,27 @@ CONTENT = ROOT / "content"
 REVIEWER = {"A": "B", "B": "C", "C": "A"}
 
 
+# Windows developers use Git Bash, so bash commands run as they are. These are the only differences.
+WINDOWS_SUBS = [
+    ("source .venv/bin/activate", "source .venv/Scripts/activate"),
+    ("--device mps", "--device cpu"),
+]
+
+
+def add_windows(day: dict) -> None:
+    """Give a command a `cmd_windows` when the Mac version wouldn't work in Git Bash on Windows."""
+    cmds = list(day["start"])
+    for st in day["steps"]:
+        for key in ("prep", "run", "commands"):
+            cmds += st.get(key, [])
+    for c in cmds:
+        win = c.get("cmd", "")
+        for mac_text, win_text in WINDOWS_SUBS:
+            win = win.replace(mac_text, win_text)
+        if win != c.get("cmd", "") and "cmd_windows" not in c:
+            c["cmd_windows"] = win
+
+
 def git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
 
@@ -199,9 +220,11 @@ def build_day(repo: Path, sha: str | None, c: dict, old: dict | None) -> dict:
             md = old["explainer"] if old.get("format") != 2 else next(
                 st["md"] for st in old["steps"] if st["key"] == "understand")
         for old_text, new_text in c.get("understand_fix", []):  # small corrections to reused text
+            if new_text in md:  # already applied on an earlier build (new_text may contain old_text)
+                continue
             if old_text in md:
                 md = md.replace(old_text, new_text)
-            elif new_text not in md:  # already applied on an earlier build: fine
+            else:
                 raise SystemExit(f"{did}: understand_fix text not found: {old_text[:60]!r}")
         steps.append({"key": "understand", "title": "Understand the idea", "minutes": c["understand_min"], "md": md})
     if c.get("read"):
@@ -283,6 +306,7 @@ def build_day(repo: Path, sha: str | None, c: dict, old: dict | None) -> dict:
     total_build = sum(s["minutes"] for s in steps) - total_learn
     if total_learn + total_build > 60:
         raise SystemExit(f"{did}: steps add up to {total_learn + total_build} min")
+    add_windows(day)
     return day
 
 

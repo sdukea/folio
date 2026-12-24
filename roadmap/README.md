@@ -17,3 +17,5 @@ python3 roadmap/scripts/export_md.py           # regenerate the plain-text expor
 ```
 
 Progress (checkboxes, completed days, the team start date) is saved in each browser's localStorage under `folio-roadmap-v1`. Use the Progress page to copy it between browsers.
+
+Terminal commands are written for a Mac and also run in Git Bash on Windows. Where they differ (`WINDOWS_SUBS` in `scripts/build_days.py`), the page shows both versions, and `validate.py` rejects a Mac-only command without a Windows version.

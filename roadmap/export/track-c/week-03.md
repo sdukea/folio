@@ -227,7 +227,7 @@ async def test_concurrent_producer():
 
     async def producer():
         for i in range(5):
-            await asyncio.sleep(0.01)  # waits without blocking the consumer
+            await asyncio.sleep(0.03)  # waits without blocking the consumer
             stream.put(out(i))
         stream.finish()
 
@@ -236,7 +236,7 @@ async def test_concurrent_producer():
     received = [o async for o in stream]
     await task
     assert len(received) == 5
-    assert time.perf_counter() - start >= 0.05
+    assert time.perf_counter() - start >= 0.05  # Windows timers can fire ~16 ms early
 ```
 
 - `asyncio.create_task` starts the producer running alongside the test. It sleeps between outputs; the consumer receives them as they come, so the whole thing takes at least 50 ms.

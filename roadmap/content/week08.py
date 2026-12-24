@@ -955,7 +955,7 @@ DAYS += [
         },
         "test_run": [DOCS_CHECK],
         "notes": "the decision in one sentence you'd say in an interview.",
-        "pr_body": "Adds Track B's queue-policy section to docs/design.md (context, evidence, decision, rejected alternatives), updates \"Who may start\", and adds Track B's resume bullets.",
+        "pr_body": "Adds Track B's queue-policy section to docs/design.md (context, evidence, decision, rejected alternatives), updates the Who may start section, and adds Track B's resume bullets.",
         "check": B_W8_D4_CHECK,
     },
     {
