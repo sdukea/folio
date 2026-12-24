@@ -1964,7 +1964,7 @@ You should see:
 
 **2. Measure**
 
-Use `cuda` on Colab (add `--peak-gbps 320` on a T4) or `cpu` on other laptops. Takes a few minutes.
+Use `cuda` on Colab (add `--peak-gbps 320` on a T4) or `cpu` on other laptops. Takes a few minutes on a GPU; on a CPU it can take more than 10, so start it and read on.
 
 Mac:
 

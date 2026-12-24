@@ -184,7 +184,7 @@ DAYS = [
             ]},
         },
         "test_run": [run_tests("tests/test_memory_math.py", "8 passed"),
-                     {"title": "Measure", "cmd": "python scripts/bench_cache.py --device mps", "explain": "Use `cuda` on Colab (add `--peak-gbps 320` on a T4) or `cpu` on other laptops. Takes a few minutes.",
+                     {"title": "Measure", "cmd": "python scripts/bench_cache.py --device mps", "explain": "Use `cuda` on Colab (add `--peak-gbps 320` on a T4) or `cpu` on other laptops. Takes a few minutes on a GPU; on a CPU it can take more than 10, so start it and read on.",
                       "expect": "{'runner': 'no cache', 'new_tokens': 64, 'tpot_ms': 36.79}\n{'runner': 'kv cache', 'new_tokens': 64, 'tpot_ms': 23.35, 'achieved_gbps': 42.3}\n{'runner': 'no cache', 'new_tokens': 256, 'tpot_ms': 61.08}\n{'runner': 'kv cache', 'new_tokens': 256, 'tpot_ms': 27.43, 'achieved_gbps': 36.1}"},
                      CI_CHECKS],
         "extra_paths": ["results/cache_speedup/your-laptop-mps.json"],
