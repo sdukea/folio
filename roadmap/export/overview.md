@@ -462,9 +462,11 @@ Everyone uses the same Python version and pinned libraries, so that "it works on
 
 ```bash
 uv venv --python 3.12 .venv
-source .venv/bin/activate
+source .venv/bin/activate          # Windows (Git Bash): source .venv/Scripts/activate
 uv pip install -e ".[dev]"
 ```
+
+On Windows, use Git Bash for every command: see [Windows laptops](#playbook) in the playbook.
 
 **2. PyTorch for your hardware.** The default wheel works for CPU and for Apple Silicon (the `mps` device). For an NVIDIA GPU, use the command that the selector on [pytorch.org/get-started](https://pytorch.org/get-started/locally/) gives for your CUDA version. Check what you have:
 

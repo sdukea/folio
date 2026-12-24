@@ -308,8 +308,17 @@ You should see:
 
 While it runs, watch `curl -s localhost:8000/v1/engine/stats` and Activity Monitor (or `nvidia-smi` on Colab), as the protocol describes. Write what you saw in your notes; don't commit this result.
 
+Mac:
+
 ```bash
 python -m folio.server --device mps --runner batched
+python -m folio.bench.run --name protocol-check --n 20 --rate 1
+```
+
+Windows (Git Bash):
+
+```bash
+python -m folio.server --device cpu --runner batched
 python -m folio.bench.run --name protocol-check --n 20 --rate 1
 ```
 
@@ -731,7 +740,7 @@ from folio.bench.memory import MemoryMonitor
 
 - Stored on `app.state` like the engine.
 
-**5. `GET /v1/engine/memory`** (lines 82–85)
+**5. `GET /v1/engine/memory`** (lines 83–86)
 
 ```python
     @app.get("/v1/engine/memory")
@@ -742,7 +751,7 @@ from folio.bench.memory import MemoryMonitor
 
 - The snapshot as JSON.
 
-**6. `POST /v1/engine/memory/reset`** (lines 87–91)
+**6. `POST /v1/engine/memory/reset`** (lines 88–92)
 
 ```python
     @app.post("/v1/engine/memory/reset")

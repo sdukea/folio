@@ -536,7 +536,7 @@ def endpoint(payload: dict) -> str:
 
 Both endpoints pass the prompt length and the option along.
 
-**1. Completions** (lines 75–85)
+**1. Completions** (lines 76–86)
 
 ```python
             stream = completion_stream(
@@ -554,7 +554,7 @@ Both endpoints pass the prompt length and the option along.
 
 - `bool(req.stream_options and req.stream_options.include_usage)` is false when the option is missing.
 
-**2. Chat** (lines 105–115)
+**2. Chat** (lines 106–116)
 
 ```python
             stream = chat_stream(
@@ -1964,10 +1964,18 @@ You should see:
 
 **2. Start the server with the cache**
 
-Use `cuda` on Colab or `cpu` elsewhere. Leave it running.
+Use `cuda` on Colab or with an NVIDIA GPU, `cpu` elsewhere. Leave it running.
+
+Mac:
 
 ```bash
 python -m folio.server --device mps --runner cached
+```
+
+Windows (Git Bash):
+
+```bash
+python -m folio.server --device cpu --runner cached
 ```
 
 You should see:
@@ -1994,8 +2002,17 @@ wrote results/baseline-cached-rate0.5.json
 
 Stop the first server (Ctrl-C), start this one, then benchmark. Same rate and seed, so only the runner differs.
 
+Mac:
+
 ```bash
 python -m folio.server --device mps --runner nocache
+python -m folio.bench.run --name baseline-nocache-rate0.5 --n 10 --rate 0.5
+```
+
+Windows (Git Bash):
+
+```bash
+python -m folio.server --device cpu --runner nocache
 python -m folio.bench.run --name baseline-nocache-rate0.5 --n 10 --rate 0.5
 ```
 

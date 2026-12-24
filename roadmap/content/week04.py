@@ -535,7 +535,7 @@ DAYS += [
             ]},
         },
         "test_run": [run_tests("tests/bench/test_run.py", "1 passed"),
-                     {"title": "Start the server with the cache", "cmd": "python -m folio.server --device mps --runner cached", "explain": "Use `cuda` on Colab or `cpu` elsewhere. Leave it running.", "expect": "Uvicorn running on http://127.0.0.1:8000"},
+                     {"title": "Start the server with the cache", "cmd": "python -m folio.server --device mps --runner cached", "explain": "Use `cuda` on Colab or with an NVIDIA GPU, `cpu` elsewhere. Leave it running.", "expect": "Uvicorn running on http://127.0.0.1:8000"},
                      {"title": "Benchmark it", "cmd": "python -m folio.bench.run --name baseline-cached-rate0.5 --n 10 --rate 0.5", "explain": "10 ShareGPT requests at 0.5 per second.", "expect": "wrote results/baseline-cached-rate0.5.json"},
                      {"title": "Repeat without the cache", "cmd": "python -m folio.server --device mps --runner nocache\npython -m folio.bench.run --name baseline-nocache-rate0.5 --n 10 --rate 0.5",
                       "explain": "Stop the first server (Ctrl-C), start this one, then benchmark. Same rate and seed, so only the runner differs."},

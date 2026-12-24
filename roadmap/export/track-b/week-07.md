@@ -410,7 +410,7 @@ You should see:
 
 **2. See the startup check**
 
-Needs the downloaded weights. The server refuses to start and names each term. Try `--memory 2GiB` and open `http://localhost:8000/v1/engine/config` to see the breakdown (Ctrl+C to stop).
+Needs the downloaded weights. The server refuses to start and names each term. Try `--memory 3GiB` (on a CPU the float32 weights alone take 1,885 MiB) and open `http://localhost:8000/v1/engine/config` to see the breakdown (Ctrl+C to stop).
 
 ```bash
 python -m folio.server --runner paged --memory 1GiB
@@ -819,7 +819,7 @@ from folio.engine.engine import QueueFull, RequestTooLarge
 - 429 adds `Retry-After: 1`.
 - `check` asks the engine (the bridge, in the real server) before streaming starts. The fake engine has no `check`, so nothing changes there.
 
-**4. Completions** (lines 124–124)
+**4. Completions** (lines 125–125)
 
 ```python
         check(req.prompt, params)
@@ -827,7 +827,7 @@ from folio.engine.engine import QueueFull, RequestTooLarge
 
 - Checked first, then the stream starts.
 
-**5. Chat** (lines 155–155)
+**5. Chat** (lines 156–156)
 
 ```python
         check(prompt, params)
@@ -1076,15 +1076,26 @@ You should see:
 12 passed
 ```
 
-**2. See a 400 from the real server**
+**2. Start the real server**
 
-`&` runs the server in the background; `sleep 20` waits for it to load. The request asks for 4,000 tokens with a limit of 2,048. `kill %1` stops the server.
+Leave it running in this terminal. On a laptop CPU the weights are float32 and take 1,885 MiB, so the cap is 3 GiB here.
 
 ```bash
-python -m folio.server --runner paged --memory 2GiB --max-model-len 2048 &
-sleep 20
+python -m folio.server --runner paged --memory 3GiB --max-model-len 2048
+```
+
+You should see:
+
+```
+Uvicorn running on http://127.0.0.1:8000
+```
+
+**3. See a 400 from it**
+
+In a second terminal. The request asks for 4,000 tokens with a limit of 2,048. Afterwards, press Ctrl+C in the first terminal to stop the server.
+
+```bash
 curl -s localhost:8000/v1/completions -H 'Content-Type: application/json' -d '{"model":"q","prompt":"hi","max_tokens":4000}'
-kill %1
 ```
 
 You should see:
@@ -1093,7 +1104,7 @@ You should see:
 {"error":{"message":"... this server allows at most 2048 (max_model_len)","type":"invalid_request_error",...}}
 ```
 
-**3. Run every check CI runs**
+**4. Run every check CI runs**
 
 The whole test suite, the linter and the format check. If `ruff format --check` complains, run `ruff format .` and it fixes the formatting for you.
 
@@ -1269,7 +1280,7 @@ for seq in running (oldest first):
         block_manager.may_append(seq)
 ```
 
-**`preempt(seq)`:** `block_manager.free(seq)`; `seq.set_status(PREEMPTED)`; `seq.num_preemptions += 1`; remove it from `running`; put it at the **front** of `waiting` (so it resumes before newcomers). If several are preempted in one step, keep their relative order. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream.
+**`preempt(seq)`:** `block_manager.free(seq)`; `seq.set_status(PREEMPTED)`; `seq.num_preemptions += 1`; remove it from `running`; put it at the **front** of `waiting` (so it resumes before newcomers). If several are preempted in one step, keep their relative order. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream. The engine then calls `runner.preempt(seq)` for each: the runner drops any blocks it holds itself but keeps the sampler's random generator, so a seeded request continues the same random stream.
 
 **Resuming.** A PREEMPTED sequence is admitted like a new one, but its "prompt" for the prefill is `all_token_ids` (prompt + output so far). B's `make_inputs` already uses `all_token_ids` for prefill steps, and the PREEMPTED → RUNNING transition is in the table from Week 2. Its output so far is kept: the user already received those tokens, and the next token continues seamlessly.
 

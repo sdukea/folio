@@ -1966,8 +1966,16 @@ You should see:
 
 Use `cuda` on Colab (add `--peak-gbps 320` on a T4) or `cpu` on other laptops. Takes a few minutes.
 
+Mac:
+
 ```bash
 python scripts/bench_cache.py --device mps
+```
+
+Windows (Git Bash):
+
+```bash
+python scripts/bench_cache.py --device cpu
 ```
 
 You should see:

@@ -580,7 +580,7 @@ DAYS += [
                 ("from folio.server.chat import", ".", "Import the chat pieces", ["Renderers and the chat stream."]),
                 ("from folio.server.schemas import (", ")", "Import the models", ["One name per line, sorted."]),
                 ("renderer: Renderer | None = None,", ".", "A renderer setting", ["Which renderer turns messages into a prompt."]),
-                ("app.state.renderer = ", ".", "The default renderer", ["The fake app uses the hand-written format; a real app loads the tokenizer's template."]),
+                ("is_fake = ", "app.state.renderer = ", "The default renderer", ["With the fake engine, use the hand-written format, which needs no downloaded files, so CI can run these tests.", "With a real engine, load the tokenizer's own template."]),
                 ("text, usage, reason = await collect(request_id, req.prompt", "=)", "Completions now use `collect`", ["The collecting code moved into `collect` so both endpoints share it."]),
                 ("@app.post(\"/v1/chat/completions\"", None, "`POST /v1/chat/completions`", [
                     "Renders the messages into one prompt string, then either streams with `chat_stream` or collects the whole reply into a `ChatCompletionResponse`."]),

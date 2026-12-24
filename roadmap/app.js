@@ -228,16 +228,22 @@
   const renderDayBody = (day) => renderDayV2(day);
 
   /* ---------------- day format 2: one linear flow ---------------- */
+  const BOTH = "terminal · Mac, or Git Bash on Windows";
+  function cmdBlocks(c) {
+    if (!c.cmd) return "";
+    if (!c.cmd_windows) return codeBlock(c.cmd, BOTH);
+    return codeBlock(c.cmd, "terminal · Mac") + codeBlock(c.cmd_windows, `terminal · Windows (${c.shell_windows || "Git Bash"})`);
+  }
   function cmdCard(n, c) {
     return `<div class="cmd"><div class="cmd-head"><span class="cmd-n">${n}</span><b>${esc(c.title)}</b></div>
       <div class="prose">${md(c.explain)}</div>
-      ${c.cmd ? codeBlock(c.cmd, "terminal") : ""}
+      ${cmdBlocks(c)}
       ${c.expect ? `<div class="expect"><span class="eyebrow">You should see</span><pre>${esc(c.expect)}</pre></div>` : ""}</div>`;
   }
   function fileBlock(f, fi, nFiles) {
     if (f.action === "generate") {  // a chart or data file made by a command, not typed
       return `<div class="file"><div class="file-head"><span class="eyebrow">File ${fi + 1} of ${nFiles} · generated</span><code class="file-path">${esc(f.path)}</code></div>
-        <p class="file-purpose">${mdInline(f.purpose)}</p>${codeBlock(f.generated_by, "terminal")}</div>`;
+        <p class="file-purpose">${mdInline(f.purpose)}</p>${codeBlock(f.generated_by, BOTH)}</div>`;
     }
     const action = f.action === "create" ? "new file" : "edit this file";
     let html = `<div class="file"><div class="file-head"><span class="eyebrow">File ${fi + 1} of ${nFiles} · ${action}</span><code class="file-path">${esc(f.path)}</code></div>

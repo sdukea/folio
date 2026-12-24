@@ -70,6 +70,22 @@
       ],
       "start": [
         {
+          "title": "Install the tools (once per laptop)",
+          "cmd": "brew install git gh uv",
+          "cmd_windows": "winget install --id Git.Git -e\nwinget install --id GitHub.cli -e\nwinget install --id astral-sh.uv -e\nwinget install --id Microsoft.VCRedist.2015+.x64 -e\nsetx PYTHONUTF8 1",
+          "shell_windows": "PowerShell",
+          "explain": "Git, the GitHub CLI (`gh`) and [uv](https://docs.astral.sh/uv/), a fast Python installer. Skip any you already have. The Mac command needs [Homebrew](https://brew.sh). On Windows, the fourth line installs the Microsoft C++ libraries PyTorch needs, and the last makes Python read and write files as UTF-8, as it does on a Mac. This is the only step that uses PowerShell."
+        },
+        {
+          "title": "Windows only: use Git Bash as your terminal",
+          "explain": "Git Bash comes with Git and runs the same commands as a Mac terminal, so every page works for all three of you. Close and reopen VS Code, then: **Command Palette → Terminal: Select Default Profile → Git Bash**, and open a new terminal. In Settings, search for `files.eol` and choose `\\n`, so new files get the same line endings as on a Mac. Use Git Bash for every command from here on."
+        },
+        {
+          "title": "Log in to GitHub (once per laptop)",
+          "cmd": "gh auth login",
+          "explain": "Choose GitHub.com, HTTPS and **Login with a web browser**. This lets `git push` and `gh pr create` work from your terminal."
+        },
+        {
           "title": "Clone the repository",
           "cmd": "git clone https://github.com/sdukea/folio.git\ncd folio",
           "explain": "Downloads the project and moves into its folder. In VS Code you can also use **Command Palette → Git: Clone**.",
@@ -122,8 +138,9 @@
             {
               "title": "Create a Python environment",
               "cmd": "uv venv --python 3.12 .venv\nsource .venv/bin/activate\nuv pip install torch transformers numpy pyarrow",
-              "explain": "Makes a private Python 3.12 environment in `.venv` and installs what today's script needs. On Windows, activate with `.venv\\Scripts\\activate`. From tomorrow, C's `pyproject.toml` installs everything with one command.",
-              "expect": "Installed ... packages"
+              "explain": "Makes a private Python 3.12 environment in `.venv` and installs what today's script needs. `activate` applies to one terminal: run that line again in every new one. From tomorrow, C's `pyproject.toml` installs everything with one command.",
+              "expect": "Installed ... packages",
+              "cmd_windows": "uv venv --python 3.12 .venv\nsource .venv/Scripts/activate\nuv pip install torch transformers numpy pyarrow"
             },
             {
               "title": "Download the data and tokenizer",
@@ -367,8 +384,9 @@
             {
               "title": "Install the project",
               "cmd": "source .venv/bin/activate\nuv pip install -e \".[dev]\"",
-              "explain": "Installs Folio and its tools from `pyproject.toml`. `-e` (editable) means your code changes take effect without reinstalling. Run this whenever `pyproject.toml` changes.",
-              "expect": "Installed ... packages"
+              "explain": "Installs Folio and its tools from `pyproject.toml`. `-e` (editable) means your code changes take effect without reinstalling. The `activate` line is needed in every new terminal. Run the install again whenever `pyproject.toml` changes.",
+              "expect": "Installed ... packages",
+              "cmd_windows": "source .venv/Scripts/activate\nuv pip install -e \".[dev]\""
             }
           ],
           "files": [
@@ -6354,7 +6372,8 @@
               "title": "Measure",
               "cmd": "python scripts/bench_cache.py --device mps",
               "explain": "Use `cuda` on Colab (add `--peak-gbps 320` on a T4) or `cpu` on other laptops. Takes a few minutes.",
-              "expect": "{'runner': 'no cache', 'new_tokens': 64, 'tpot_ms': 36.79}\n{'runner': 'kv cache', 'new_tokens': 64, 'tpot_ms': 23.35, 'achieved_gbps': 42.3}\n{'runner': 'no cache', 'new_tokens': 256, 'tpot_ms': 61.08}\n{'runner': 'kv cache', 'new_tokens': 256, 'tpot_ms': 27.43, 'achieved_gbps': 36.1}"
+              "expect": "{'runner': 'no cache', 'new_tokens': 64, 'tpot_ms': 36.79}\n{'runner': 'kv cache', 'new_tokens': 64, 'tpot_ms': 23.35, 'achieved_gbps': 42.3}\n{'runner': 'no cache', 'new_tokens': 256, 'tpot_ms': 61.08}\n{'runner': 'kv cache', 'new_tokens': 256, 'tpot_ms': 27.43, 'achieved_gbps': 36.1}",
+              "cmd_windows": "python scripts/bench_cache.py --device cpu"
             },
             {
               "title": "Run every check CI runs",
@@ -11245,7 +11264,7 @@
           "key": "understand",
           "title": "Understand the idea",
           "minutes": 5,
-          "md": "**From table to hotspots.** For each candidate, write down: what operator(s), how much of the step it takes (percent of self time), why it's slow (many tiny calls? large copies? Python overhead?), and whether it's essential (the MLP matmuls are; a redundant copy isn't).\n\n**Two more profiler views** (today's reading):\n- **Tracing**: `prof.export_chrome_trace(\"trace.json\")` writes a timeline you can open in Perfetto (ui.perfetto.dev) or `chrome://tracing`. You see operators laid out in time, so gaps (Python overhead between kernels) and serial chains become visible.\n- **Stack traces**: `with_stack=True` plus `group_by_stack_n` attributes time to the Python line that launched it, which is how you find *which* Folio function causes a hotspot.\n\n**Typical cheap fixes in Folio's reference implementation:**\n- **repeat_kv without copying** (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix): use `expand` (a view) instead of `repeat_interleave` (a copy) where the following op accepts broadcast shapes, or let SDPA handle GQA directly where your PyTorch version supports `enable_gqa=True`.\n- **vectorized decode attention** (today's fix) (today's fix) (today's fix) (today's fix) (today's fix) (today's fix) (today's fix): replace the per-sequence Python loop with one padded batched computation for the batch (pad gathered K/V to the max length with a mask), trading some wasted FLOPs for far fewer kernel launches.\n- **avoid host-device syncs**: `.item()`, `.tolist()` and Python `int(tensor)` inside the step force waits on GPU; build metadata on CPU first, transfer once.\n- **precompute** what doesn't change per step (RoPE tables already are; position tensors can be built with one `torch.tensor` call per step).\n\n**Measure the fix properly.** Use C's protocol in miniature: same workload, warm-up, 3 repeats, before and after; report TPOT p50 with [[confidence-interval|confidence intervals]] (C-W6-D3's tool). Keep the change only if the intervals don't overlap. Then rerun the paged token-match tests: a speedup that changes outputs isn't a speedup.\n\n**The design doc.** `docs/design.md` gets a \"Profiling findings\" section: the hardware, the workload, the top 3 hotspots with percentages, what you changed and the measured before/after. This is interview gold: specific, measured, honest about what remains slow and why."
+          "md": "**From table to hotspots.** For each candidate, write down: what operator(s), how much of the step it takes (percent of self time), why it's slow (many tiny calls? large copies? Python overhead?), and whether it's essential (the MLP matmuls are; a redundant copy isn't).\n\n**Two more profiler views** (today's reading):\n- **Tracing**: `prof.export_chrome_trace(\"trace.json\")` writes a timeline you can open in Perfetto (ui.perfetto.dev) or `chrome://tracing`. You see operators laid out in time, so gaps (Python overhead between kernels) and serial chains become visible.\n- **Stack traces**: `with_stack=True` plus `group_by_stack_n` attributes time to the Python line that launched it, which is how you find *which* Folio function causes a hotspot.\n\n**Typical cheap fixes in Folio's reference implementation:**\n- **repeat_kv without copying** (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix) (part of today's fix): use `expand` (a view) instead of `repeat_interleave` (a copy) where the following op accepts broadcast shapes, or let SDPA handle GQA directly where your PyTorch version supports `enable_gqa=True`.\n- **vectorized decode attention** (today's fix) (today's fix) (today's fix) (today's fix) (today's fix) (today's fix) (today's fix) (today's fix) (today's fix) (today's fix): replace the per-sequence Python loop with one padded batched computation for the batch (pad gathered K/V to the max length with a mask), trading some wasted FLOPs for far fewer kernel launches.\n- **avoid host-device syncs**: `.item()`, `.tolist()` and Python `int(tensor)` inside the step force waits on GPU; build metadata on CPU first, transfer once.\n- **precompute** what doesn't change per step (RoPE tables already are; position tensors can be built with one `torch.tensor` call per step).\n\n**Measure the fix properly.** Use C's protocol in miniature: same workload, warm-up, 3 repeats, before and after; report TPOT p50 with [[confidence-interval|confidence intervals]] (C-W6-D3's tool). Keep the change only if the intervals don't overlap. Then rerun the paged token-match tests: a speedup that changes outputs isn't a speedup.\n\n**The design doc.** `docs/design.md` gets a \"Profiling findings\" section: the hardware, the workload, the top 3 hotspots with percentages, what you changed and the measured before/after. This is interview gold: specific, measured, honest about what remains slow and why."
         },
         {
           "key": "read",

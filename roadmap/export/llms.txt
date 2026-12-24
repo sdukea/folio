@@ -2,6 +2,8 @@
 
 Folio is a 3-person, 8-week project: an LLM inference server built from scratch around Qwen2.5-0.5B. Three tracks of 48 days each (6 days a week, day 6 is integration day). This folder is a plain Markdown copy of the interactive roadmap, generated from `roadmap/data/` by `roadmap/scripts/export_md.py`, so any person or AI tool can read it without running JavaScript.
 
+Terminal commands work on a Mac and in Git Bash on Windows; where they differ, both versions are shown.
+
 Each link below has a rendered GitHub page and a raw text version (best for AI tools).
 
 ## Project-wide

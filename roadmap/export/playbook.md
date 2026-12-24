@@ -53,8 +53,9 @@ echo "GitHub setup done for $REPO"
 
 ```bash
 git clone https://github.com/sdukea/folio.git && cd folio
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"                      # CPU or Apple-silicon torch is fine for development
+uv venv --python 3.12 .venv
+source .venv/bin/activate                    # Windows (Git Bash): source .venv/Scripts/activate
+uv pip install -e ".[dev]"                   # CPU or Apple-silicon torch is fine for development
 pytest -q                                    # the fast suite must pass before you start
 bash scripts/download_data.sh                # datasets + tokenizer/config into data/raw/ and models/
 bash scripts/download_data.sh --model        # also the 988 MB model weights (needed from Week 2)
@@ -75,6 +76,40 @@ Everything under `data/`, `models/` and `results/raw/` is gitignored: never comm
 Always check out the exact commit you're measuring, and write results incrementally (Colab sessions can end without warning). Copy results into the repo or Google Drive before closing the runtime.
 
 **Hugging Face downloads** use the public model `Qwen/Qwen2.5-0.5B-Instruct`; no token is needed for it.
+
+## Windows laptops: use Git Bash
+
+Every command in this roadmap is written for a Mac terminal. **Git Bash**, which comes with Git for Windows, runs the same commands, so Windows developers use it instead of PowerShell or Command Prompt. In PowerShell, commands like `source`, `touch` and `curl -d '{...}'` fail or mean something else.
+
+**Set up once.** Run this in PowerShell, then close and reopen VS Code:
+
+```powershell
+winget install --id Git.Git -e
+winget install --id GitHub.cli -e
+winget install --id astral-sh.uv -e
+winget install --id Microsoft.VCRedist.2015+.x64 -e
+setx PYTHONUTF8 1
+```
+
+Then, in VS Code:
+
+1. **Command Palette → Terminal: Select Default Profile → Git Bash**, and open a new terminal.
+2. In Settings, search for `files.eol` and choose `\n`, so new files get the same line endings as on a Mac.
+3. Once `.venv` exists: **Command Palette → Python: Select Interpreter**, and pick `.venv`.
+
+**What's different on Windows.** Day pages show both versions wherever a command differs. There are only two cases:
+
+| On a Mac | In Git Bash on Windows |
+|---|---|
+| `source .venv/bin/activate` | `source .venv/Scripts/activate` |
+| `--device mps` (Apple GPU) | `--device cpu`, or `--device cuda` with an NVIDIA GPU and the CUDA build of PyTorch |
+
+**If something goes wrong.**
+
+- `$'\r': command not found`: the script has Windows line endings. In VS Code, click **CRLF** in the status bar, choose **LF** and save.
+- `UnicodeDecodeError` or `UnicodeEncodeError`: `PYTHONUTF8` isn't set in this terminal. Run `export PYTHONUTF8=1`, then restart VS Code.
+- `python` opens the Microsoft Store or isn't found: the environment isn't active. Run `source .venv/Scripts/activate`.
+- `bash` complains about WSL: you're in PowerShell. Open a Git Bash terminal.
 
 ## Daily flow
 

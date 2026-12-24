@@ -52,7 +52,11 @@ def lang_of(path):
 def cmd_block(n, c):
     out = [f"**{n}. {text(c['title'])}**", "", text(c.get("explain", ""))]
     if c.get("cmd"):
-        out += ["", fence(c["cmd"], "bash")]
+        if c.get("cmd_windows"):
+            out += ["", "Mac:", "", fence(c["cmd"], "bash"), "",
+                    f"Windows ({c.get('shell_windows', 'Git Bash')}):", "", fence(c["cmd_windows"], "bash")]
+        else:
+            out += ["", fence(c["cmd"], "bash")]
     if c.get("expect"):
         out += ["", "You should see:", "", fence(c["expect"])]
     return "\n".join(out) + "\n"
@@ -181,6 +185,7 @@ def main():
              "Three tracks of 48 days each (6 days a week, day 6 is integration day). "
              "This folder is a plain Markdown copy of the interactive roadmap, generated from `roadmap/data/` by "
              "`roadmap/scripts/export_md.py`, so any person or AI tool can read it without running JavaScript.", "",
+             "Terminal commands work on a Mac and in Git Bash on Windows; where they differ, both versions are shown.", "",
              "Each link below has a rendered GitHub page and a raw text version (best for AI tools).", "",
              "## Project-wide", ""]
 

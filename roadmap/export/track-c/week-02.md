@@ -1431,15 +1431,17 @@ from folio.server.schemas import (
 
 - Which renderer turns messages into a prompt.
 
-**4. The default renderer** (lines 45–45)
+**4. The default renderer** (lines 45–46)
 
 ```python
-    app.state.renderer = renderer or (PlainRenderer() if fake else ChatRenderer())
+    is_fake = isinstance(app.state.engine, FakeEngine)  # needs no tokenizer files, so CI can run it
+    app.state.renderer = renderer or (PlainRenderer() if is_fake else ChatRenderer())
 ```
 
-- The fake app uses the hand-written format; a real app loads the tokenizer's template.
+- With the fake engine, use the hand-written format, which needs no downloaded files, so CI can run these tests.
+- With a real engine, load the tokenizer's own template.
 
-**5. Completions now use `collect`** (lines 61–67)
+**5. Completions now use `collect`** (lines 62–68)
 
 ```python
         text, usage, reason = await collect(request_id, req.prompt, params)
@@ -1453,7 +1455,7 @@ from folio.server.schemas import (
 
 - The collecting code moved into `collect` so both endpoints share it.
 
-**6. `POST /v1/chat/completions`** (lines 69–89)
+**6. `POST /v1/chat/completions`** (lines 70–90)
 
 ```python
     @app.post("/v1/chat/completions", response_model=None)
@@ -1481,7 +1483,7 @@ from folio.server.schemas import (
 
 - Renders the messages into one prompt string, then either streams with `chat_stream` or collects the whole reply into a `ChatCompletionResponse`.
 
-**7. `collect`** (lines 91–111)
+**7. `collect`** (lines 92–112)
 
 ```python
     async def collect(request_id: str, prompt: str, params) -> tuple[str, Usage, str | None]:
